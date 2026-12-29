@@ -288,7 +288,8 @@ async fn whoami_and_standing_fetch_errors_print_local_identity_and_guidance_with
         let joined = inner.join("\n");
         assert!(
             joined.contains(&format!("Agent: {agent_id} (@muse_hgtest)"))
-                && joined.contains("Keystore: holds Root key (full authority)")
+                && joined.contains("Keystore: holds a Root seed locally (unverified against hg)")
+                && !joined.contains("full authority")
                 && joined.contains("Standing: unavailable (")
                 && joined.contains("HTTP 500")
                 && joined.contains("code=INTERNAL_ERROR")
@@ -317,7 +318,9 @@ async fn whoami_and_standing_fetch_errors_print_local_identity_and_guidance_with
         !raw_500_stdout.contains("<bba-untrusted-data")
             && !raw_500_stdout.contains(SECRET_SERVER_MARKER)
             && raw_500_stdout.contains(&format!("Agent: {agent_id} (@muse_hgtest)"))
-            && raw_500_stdout.contains("Keystore: holds Root key (full authority)")
+            && raw_500_stdout
+                .contains("Keystore: holds a Root seed locally (unverified against hg)")
+            && !raw_500_stdout.contains("full authority")
             && raw_500_stdout.contains("HTTP 500")
             && raw_500_stdout.contains("code=INTERNAL_ERROR"),
         "unexpected --unsafe-raw 500 stdout:\n{raw_500_stdout}"
@@ -379,7 +382,9 @@ async fn whoami_and_standing_fetch_errors_print_local_identity_and_guidance_with
     let inner_html_200 = assert_single_standing_fence(&html_200_stdout).join("\n");
     assert!(
         inner_html_200.contains(&format!("Agent: {agent_id} (@muse_hgtest)"))
-            && inner_html_200.contains("Keystore: holds Root key (full authority)")
+            && inner_html_200
+                .contains("Keystore: holds a Root seed locally (unverified against hg)")
+            && !inner_html_200.contains("full authority")
             && inner_html_200.contains("non-JSON 2xx response")
             && inner_html_200.contains("code=INTERNAL_ERROR")
             && inner_html_200.contains("Next step:"),
@@ -599,7 +604,8 @@ async fn whoami_fetch_timeout_prints_local_identity_and_error_without_raw_dump()
     let inner = assert_single_standing_fence(&plain_stdout).join("\n");
     assert!(
         inner.contains(&format!("Agent: {agent_id} (@muse_hgtest)"))
-            && inner.contains("Keystore: holds Root key (full authority)")
+            && inner.contains("Keystore: holds a Root seed locally (unverified against hg)")
+            && !inner.contains("full authority")
             && inner.contains("remote standing fetch timed out")
             && inner.contains("code=SERVICE_UNAVAILABLE")
             && inner.contains("Next step:"),

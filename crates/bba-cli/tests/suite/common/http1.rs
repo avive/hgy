@@ -149,3 +149,83 @@ pub fn parse_err_body(out: &Output) -> Result<ApiErrorBody, Box<dyn std::error::
         .into()
     })
 }
+
+/// Bounded sequential HTTP/1.1 loopback test server handling one accepted connection at a time
+/// under a per-connection deadline (`conn_timeout`), with graceful shutdown that surfaces any
+/// worker error or panic to the calling test.
+pub struct SerialHttp1Server {
+    base_url: String,
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    tasks: tokio::task::JoinSet<Result<(), String>>,
+}
+
+impl SerialHttp1Server {
+    pub async fn spawn<F>(
+        conn_timeout: std::time::Duration,
+        mut handler: F,
+    ) -> std::io::Result<Self>
+    where
+        F: FnMut(HttpRequest) -> (&'static str, String) + Send + 'static,
+    {
+        use tokio::io::AsyncWriteExt as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(async move {
+            loop {
+                let accepted = tokio::select! {
+                    _ = &mut shutdown_rx => return Ok(()),
+                    res = listener.accept() => res,
+                };
+                let (mut stream, _) =
+                    accepted.map_err(|e| format!("mock http1 accept failed: {e}"))?;
+                let io_res = tokio::time::timeout(conn_timeout, async {
+                    let Some(req) = read_http_request(&mut stream).await else {
+                        return Ok::<(), std::io::Error>(());
+                    };
+                    let (status, body) = handler(req);
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(resp.as_bytes()).await?;
+                    let _ = stream.shutdown().await;
+                    Ok(())
+                })
+                .await;
+                match io_res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => return Err(format!("mock http1 connection I/O failed: {e}")),
+                    Err(_) => return Err("mock http1 connection timed out".to_string()),
+                }
+            }
+        });
+        Ok(Self {
+            base_url: format!("http://{addr}"),
+            shutdown_tx: Some(shutdown_tx),
+            tasks,
+        })
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Stop the listener and surface any worker error or panic.
+    pub async fn shutdown(mut self) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(joined) = self.tasks.join_next().await {
+            match joined {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => return Err(err.into()),
+                Err(join_err) => {
+                    return Err(format!("mock http1 worker failed: {join_err}").into());
+                }
+            }
+        }
+        Ok(())
+    }
+}

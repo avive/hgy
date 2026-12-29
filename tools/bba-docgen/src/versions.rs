@@ -126,8 +126,23 @@ const UNSENT_PAYMENT_GIVES_THE_BUDGET_BACK: &str = "When `hgy` can't connect or 
 /// Release 0.1.26, for each command that reads an offline Root key backup file.
 const ROOT_BACKUP_OWNER_ONLY_AND_HINT: &str = "Accepts a Root key backup that only your user can access, so mode `0700` as well as `0600`. A USB drive with exFAT or FAT32 fits on macOS without a copy. When others have access to the file, the `INVALID_INPUT` error has a `hint` that says to use a copy with mode `0600` on the computer's own disk, and to delete the copy afterwards.";
 
+/// Release 0.1.27, for `hgy whoami` and `hgy standing`.
+const WHOAMI_CHECKS_KEYSTORE_ROOT_KEY: &str = "Compares the keystore's Root public key against the agent's Root public key from hg. When they differ, `keystore_holds_root_key` is `false`, `--json` adds `root_key_mismatch: true` and `root_key_mismatch_repair`, and plain text reports the mismatch with a `Repair:` line. When hg cannot be read in plain text, an enrolled keystore with a local Root seed is shown as unverified against hg rather than full authority.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Command("whoami"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: WHOAMI_CHECKS_KEYSTORE_ROOT_KEY,
+    },
+    Change {
+        item: Item::Command("standing"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: WHOAMI_CHECKS_KEYSTORE_ROOT_KEY,
+    },
     Change {
         item: Item::Route("groups.send_dm_message"),
         version: "0.1.27",

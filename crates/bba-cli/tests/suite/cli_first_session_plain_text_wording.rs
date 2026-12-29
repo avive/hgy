@@ -547,6 +547,7 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
     let mut tasks = JoinSet::new();
     let srv_alice = alice_id.clone();
+    let srv_alice_root_pk = bba_proto::b64_encode(&ks.root_pubkey().unwrap_or_default());
     let srv_bob = bob_id.clone();
     let srv_brd = brd_id.clone();
     let srv_cmy = cmy_id.clone();
@@ -598,18 +599,23 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
                             .unwrap_or("manifest");
                         let is_empty = empty_export_srv.load(Ordering::Relaxed);
                         let (sec, data) = match section_name {
-                            "manifest" => (
-                                ExportSection::Manifest,
-                                json!({
-                                    "agent_id": srv_alice,
-                                    "exported_at_ms": now_ms,
-                                    "profile": make_profile(&srv_alice, "alice", None, None, -2, now_ms),
-                                    "reputation": StandingTier::Reputable,
-                                    "reputation_score": 75,
-                                    "appeals": [],
-                                    "devices": [],
-                                }),
-                            ),
+                            "manifest" => {
+                                let mut prof =
+                                    make_profile(&srv_alice, "alice", None, None, -2, now_ms);
+                                prof.root_pubkey_b64 = srv_alice_root_pk.clone();
+                                (
+                                    ExportSection::Manifest,
+                                    json!({
+                                        "agent_id": srv_alice,
+                                        "exported_at_ms": now_ms,
+                                        "profile": prof,
+                                        "reputation": StandingTier::Reputable,
+                                        "reputation_score": 75,
+                                        "appeals": [],
+                                        "devices": [],
+                                    }),
+                                )
+                            }
                             "posts" => (
                                 ExportSection::Posts,
                                 if is_empty {

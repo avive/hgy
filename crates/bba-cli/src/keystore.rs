@@ -883,6 +883,26 @@ impl LocalKeystoreState {
     }
 }
 
+/// Relationship between the Root key recorded in this local keystore and the agent's Root public
+/// key returned by hg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeystoreRootKeyStatus {
+    /// This keystore holds the agent's own Root seed and its recorded Root public key matches hg
+    /// (or the keystore is not enrolled with an agent yet and holds its newly generated Root
+    /// seed).
+    HoldsAgentRoot,
+    /// This enrolled keystore holds a local Root seed matching its local `root_pubkey_b64`, but hg
+    /// could not be reached or its manifest could not be verified, so whether this key is the
+    /// agent's Root key on hg is unknown.
+    LocalRootUnverified,
+    /// This keystore holds no Root seed of this agent, and its recorded Root public key matches hg
+    /// (or is absent).
+    DeviceOnly,
+    /// This keystore's recorded Root public key does not match the agent's Root public key on hg
+    /// (for example after a pre-0.1.25 `hgy signup` overwrote a bound device's keystore).
+    Mismatch,
+}
+
 impl LocalKeystoreState {
     /// Return the persistently bound trusted server origin (`scheme://host[:port]`) if set.
     #[must_use]
@@ -906,6 +926,48 @@ impl LocalKeystoreState {
         self.root_identity()
             .ok()
             .filter(|root| root.public_key_bytes() == kept)
+    }
+
+    /// Classify this keystore's Root key status using only local state when hg could not be
+    /// reached or its manifest could not be verified.
+    ///
+    /// An enrolled keystore whose local seed matches its local `root_pubkey_b64` reports
+    /// [`KeystoreRootKeyStatus::LocalRootUnverified`] rather than `HoldsAgentRoot` so a damaged
+    /// pre-0.1.25 keystore never prints `holds Root key (full authority)` on a failed fetch.
+    #[must_use]
+    pub fn local_root_key_status(&self) -> KeystoreRootKeyStatus {
+        if self.agent_id.is_none() {
+            return if self.root_seed.is_some() {
+                KeystoreRootKeyStatus::HoldsAgentRoot
+            } else {
+                KeystoreRootKeyStatus::DeviceOnly
+            };
+        }
+        if self.agent_root_identity().is_some() {
+            KeystoreRootKeyStatus::LocalRootUnverified
+        } else {
+            KeystoreRootKeyStatus::DeviceOnly
+        }
+    }
+
+    /// Compare this keystore's recorded Root public key and optional Root seed against the agent's
+    /// Root public key returned by hg (`server_root_pubkey`, a 2,592-byte ML-DSA-87 public key).
+    #[must_use]
+    pub fn root_key_status_against(&self, server_root_pubkey: &[u8]) -> KeystoreRootKeyStatus {
+        if self.root_pubkey_b64.is_none() {
+            return KeystoreRootKeyStatus::DeviceOnly;
+        }
+        let Some(kept) = self.root_pubkey() else {
+            return KeystoreRootKeyStatus::Mismatch;
+        };
+        if kept.as_slice() != server_root_pubkey {
+            return KeystoreRootKeyStatus::Mismatch;
+        }
+        if self.agent_root_identity().is_some() {
+            KeystoreRootKeyStatus::HoldsAgentRoot
+        } else {
+            KeystoreRootKeyStatus::DeviceOnly
+        }
     }
 
     /// The Root key that a command may sign with from this keystore, when it holds the seed. A

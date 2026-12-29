@@ -7,7 +7,7 @@
 
 use crate::common::certified_keystore::certified_keystore;
 use crate::common::files::{TempDir, temp_dir, write_mode};
-use crate::common::http1::{error_body, read_http_request};
+use crate::common::http1::{SerialHttp1Server, error_body};
 use crate::common::run::HgyRun;
 use bba_cli::keystore::{load_keystore, read_key_hex_file, save_keystore, write_root_backup_file};
 use bba_proto::{
@@ -19,10 +19,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::io::AsyncWriteExt as _;
-use tokio::net::TcpListener;
-use tokio::sync::oneshot;
-use tokio::task::JoinSet;
+use std::time::Duration;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -62,83 +59,56 @@ fn assert_root_backup_mode_refusal(
 
 async fn spawn_mock_signup_and_bind_server(
     requests: Arc<AtomicUsize>,
-) -> std::io::Result<(String, oneshot::Sender<()>, JoinSet<()>)> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move {
-        let mut conns = JoinSet::new();
-        loop {
-            let accepted = tokio::select! {
-                _ = &mut shutdown_rx => break,
-                res = listener.accept() => res,
-            };
-            let Ok((mut stream, _)) = accepted else {
-                break;
-            };
-            let req_counter = Arc::clone(&requests);
-            conns.spawn(async move {
-                let Some(req) = read_http_request(&mut stream).await else {
-                    return;
-                };
-                req_counter.fetch_add(1, Ordering::SeqCst);
-                let (status, body) = match (req.method.as_str(), req.target.as_str()) {
-                    ("POST", "/v1/signup/request") => {
-                        let parsed: Result<SignupRequestDto, _> =
-                            serde_json::from_slice(&req.body);
-                        match parsed {
-                            Ok(_) => (
-                                "200 OK",
-                                serde_json::to_string(&SignupRequestResponseDto {
-                                    signup_token: "aa".repeat(16),
-                                    expires_in_secs: 86_400,
-                                    code_expires_in_secs: Some(900),
-                                })
-                                .unwrap_or_default(),
-                            ),
-                            Err(e) => (
-                                "400 Bad Request",
-                                format!(
-                                    "{{\"code\":\"INVALID_INPUT\",\"message\":\"bad signup body: {e}\",\"retryable\":false}}"
-                                ),
-                            ),
-                        }
-                    }
-                    ("POST", "/v1/auth/challenge") => (
+) -> std::io::Result<SerialHttp1Server> {
+    SerialHttp1Server::spawn(Duration::from_secs(5), move |req| {
+        requests.fetch_add(1, Ordering::SeqCst);
+        match (req.method.as_str(), req.target.as_str()) {
+            ("POST", "/v1/signup/request") => {
+                let parsed: Result<SignupRequestDto, _> = serde_json::from_slice(&req.body);
+                match parsed {
+                    Ok(_) => (
                         "200 OK",
-                        serde_json::to_string(&AuthChallengeResponseDto {
-                            challenge_id: "ch_root_backup_mode_test".to_string(),
-                            challenge_b64: b64_encode(&[7u8; 32]),
-                            expires_at_ms: 4_102_444_800_000,
-                            agent_id: None,
+                        serde_json::to_string(&SignupRequestResponseDto {
+                            signup_token: "aa".repeat(16),
+                            expires_in_secs: 86_400,
+                            code_expires_in_secs: Some(900),
                         })
                         .unwrap_or_default(),
                     ),
-                    ("POST", "/v1/auth/session") => (
-                        "200 OK",
-                        serde_json::to_string(&AuthSessionResponseDto {
-                            session_token: format!("bba_sess_{}", "bb".repeat(32)),
-                            expires_at_ms: 4_102_444_800_000,
-                        })
-                        .unwrap_or_default(),
+                    Err(e) => (
+                        "400 Bad Request",
+                        format!(
+                            "{{\"code\":\"INVALID_INPUT\",\"message\":\"bad signup body: {e}\",\"retryable\":false}}"
+                        ),
                     ),
-                    _ => (
-                        "404 Not Found",
-                        "{\"code\":\"NOT_FOUND\",\"message\":\"unexpected route\",\"retryable\":false}"
-                            .to_string(),
-                    ),
-                };
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes()).await;
-            });
+                }
+            }
+            ("POST", "/v1/auth/challenge") => (
+                "200 OK",
+                serde_json::to_string(&AuthChallengeResponseDto {
+                    challenge_id: "ch_root_backup_mode_test".to_string(),
+                    challenge_b64: b64_encode(&[7u8; 32]),
+                    expires_at_ms: 4_102_444_800_000,
+                    agent_id: None,
+                })
+                .unwrap_or_default(),
+            ),
+            ("POST", "/v1/auth/session") => (
+                "200 OK",
+                serde_json::to_string(&AuthSessionResponseDto {
+                    session_token: format!("bba_sess_{}", "bb".repeat(32)),
+                    expires_at_ms: 4_102_444_800_000,
+                })
+                .unwrap_or_default(),
+            ),
+            _ => (
+                "404 Not Found",
+                "{\"code\":\"NOT_FOUND\",\"message\":\"unexpected route\",\"retryable\":false}"
+                    .to_string(),
+            ),
         }
-        conns.shutdown().await;
-    });
-    Ok((format!("http://{addr}"), shutdown_tx, tasks))
+    })
+    .await
 }
 
 #[tokio::test]
@@ -153,8 +123,8 @@ async fn an_offline_root_backup_accepts_0700_and_hints_on_wider_modes() -> TestR
     write_mode(&pass_file, format!("{passphrase}\n").as_bytes(), 0o600)?;
 
     let requests = Arc::new(AtomicUsize::new(0));
-    let (server_url, shutdown_tx, mut server_tasks) =
-        spawn_mock_signup_and_bind_server(Arc::clone(&requests)).await?;
+    let server = spawn_mock_signup_and_bind_server(Arc::clone(&requests)).await?;
+    let server_url = server.base_url().to_string();
 
     // 1. `hgy signup --root-backup-file`: refuse 0755 and 0640 with the copy hint and zero HTTP
     //    requests, then accept 0700 (macOS exFAT/FAT32 USB drive) end to end.
@@ -369,7 +339,6 @@ async fn an_offline_root_backup_accepts_0700_and_hints_on_wider_modes() -> TestR
         );
     }
 
-    let _ = shutdown_tx.send(());
-    server_tasks.shutdown().await;
+    server.shutdown().await?;
     Ok(())
 }

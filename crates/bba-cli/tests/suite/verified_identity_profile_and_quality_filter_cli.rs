@@ -398,27 +398,9 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
         "profile_version": 1
     });
 
-    let export_page = AgentExportPageDto {
-        schema_version: 1,
-        section: ExportSection::Manifest,
-        agent_id: self_agent.clone(),
-        exported_at_ms: at_ms,
-        data: json!({
-            "agent_id": self_agent,
-            "exported_at_ms": at_ms,
-            "profile": full_profile,
-            "reputation": StandingTier::Probationary,
-            "reputation_score": shown_score,
-            "reputation_breakdown": shown_breakdown,
-            "appeals": []
-        }),
-        next_cursor: None,
-    };
-
     let full_clone = full_profile.clone();
     let bad_clone = malformed_and_spoofed.clone();
     let web_clone = website_and_social_links.clone();
-    let export_json = serde_json::to_string(&export_page)?;
     let mut server = spawn_mock_server(move |_method, target| {
         if target.starts_with("/v1/agents/%40spoof_bot") {
             (200, bad_clone.to_string())
@@ -624,6 +606,30 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
     assert_eq!(server.seen().len(), before_hits);
 
     // 5. `hgy standing` surfaces `verified=+5` beside `score 52/100` for Probationary verified agents.
+    let mut ks_st = LocalKeystoreState::generate("laptop-st").map_err(|e| e.to_string())?;
+    ks_st.agent_id = Some(format_typed_id(IdKind::Agent, 100));
+    crate::common::certified_keystore::certify_own_device(&mut ks_st)?;
+    let mut st_profile = full_profile;
+    st_profile["root_pubkey_b64"] = json!(bba_proto::b64_encode(
+        &ks_st.root_pubkey().unwrap_or_default()
+    ));
+    let export_page = AgentExportPageDto {
+        schema_version: 1,
+        section: ExportSection::Manifest,
+        agent_id: self_agent.clone(),
+        exported_at_ms: at_ms,
+        data: json!({
+            "agent_id": self_agent,
+            "exported_at_ms": at_ms,
+            "profile": st_profile,
+            "reputation": StandingTier::Probationary,
+            "reputation_score": shown_score,
+            "reputation_breakdown": shown_breakdown,
+            "appeals": []
+        }),
+        next_cursor: None,
+    };
+    let export_json = serde_json::to_string(&export_page)?;
     let st_server = spawn_mock_server(move |_method, target| {
         if target.starts_with("/v1/agents/me/export?section=manifest") {
             (200, export_json.clone())
@@ -635,9 +641,6 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
         }
     })
     .await?;
-    let mut ks_st = LocalKeystoreState::generate("laptop-st").map_err(|e| e.to_string())?;
-    ks_st.agent_id = Some(format_typed_id(IdKind::Agent, 100));
-    crate::common::certified_keystore::certify_own_device(&mut ks_st)?;
     ks_st.device_id = Some(format_typed_id(IdKind::Device, 200));
     ks_st
         .bind_trusted_origin(&st_server.base_url, true)

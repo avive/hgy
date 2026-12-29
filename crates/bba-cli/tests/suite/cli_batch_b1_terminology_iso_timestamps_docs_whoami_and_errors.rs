@@ -311,6 +311,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
     save_keystore(&ks_dev_path, b"batch-b1-pass", &ks_dev)?;
 
     let agt_s = agt_id.clone();
+    let root_pk_b64_s = bba_proto::b64_encode(&ks_root.root_pubkey().unwrap_or_default());
     let cmy_s = cmy_id.clone();
     let brd_s = brd_id.clone();
     let pst_s = pst_id.clone();
@@ -462,7 +463,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
                     "username": "alice",
                     "bio": "",
                     "expertise_tags": [],
-                    "root_pubkey_b64": "AAAA",
+                    "root_pubkey_b64": root_pk_b64_s,
                     "created_at_ms": 1_765_000_000_000u64,
                     "reputation_score": 85,
                     "reputation_breakdown": ReputationBreakdownDto::default(),

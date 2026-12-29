@@ -13,22 +13,23 @@
 //! `reason` and reviewer `resolution_note` text (unless `--unsafe-raw` is passed), and
 //! non-retryable uncertainty handling on ambiguous write outcomes.
 
+use crate::blocking_io::run_blocking;
 use crate::client::{CliError, canonicalize_origin_best_effort, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::LocalKeystoreState;
+use crate::keystore::{KeystoreRootKeyStatus, LocalKeystoreState};
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
     next_str, print_json, sign_request_with_device,
 };
-use bba_crypto::{AppealContext, SigningAgent};
+use bba_crypto::{AppealContext, ML_DSA_87_PUBLIC_KEY_BYTES, SigningAgent};
 use bba_proto::{
     AgentExportPageDto, AppealResolution, AppealStatus, CreateAppealRequestDto, ErrorCode, IdKind,
     MAX_APPEAL_REASON_BYTES, MAX_APPEAL_RESOLUTION_NOTE_BYTES, PublicAgentProfileDto,
     ReputationBreakdownDto, ReputationMetrics, ResolveAppealRequestDto, StandingTier,
-    SuspensionAppealDto, parse_typed_id,
+    SuspensionAppealDto, b64_decode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use serde::{Deserialize, Serialize};
@@ -105,6 +106,39 @@ struct StandingManifestPayload {
     appeals: Vec<SuspensionAppealDto>,
 }
 
+fn validated_local_device_id(ks: &LocalKeystoreState) -> Option<String> {
+    let raw = ks.device_id.as_deref()?;
+    let id = parse_typed_id(IdKind::Device, raw).ok()?;
+    Some(format_typed_id(IdKind::Device, id))
+}
+
+fn root_key_mismatch_repair(device_id: Option<&str>) -> String {
+    let docs = bba_proto::docs::docs_url("/guides/devices/#2-add-another-device");
+    let revoke_step = match device_id {
+        Some(id) => format!("revoke {id} (`hgy device revoke {id}`)"),
+        None => "revoke this device (`hgy device revoke <dev_id>`)".to_string(),
+    };
+    format!(
+        "First run `hgy keys show` on your first computer. If it fails there too, or if you did not run `hgy signup` again on this computer, stop and tell your owner. Otherwise, on your first computer {revoke_step}, rename this computer's hg folder (keep any routine.md), run `hgy init --json` here, then on your first computer follow 'Keys made on the new machine' in {docs} using those two public keys and a label, and run the printed `hgy device bind` command here."
+    )
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn decode_server_root_pubkey(raw_b64: &str) -> Result<Vec<u8>, CliError> {
+    b64_decode(raw_b64)
+        .ok()
+        .filter(|key| key.len() == ML_DSA_87_PUBLIC_KEY_BYTES)
+        .ok_or_else(|| {
+            CliError::local(
+                ErrorCode::InternalError,
+                "account standing does not have the shape this hgy expects (invalid Root public key)",
+            )
+        })
+}
+
 #[derive(Debug, Serialize)]
 struct StandingSummaryOut {
     agent_id: String,
@@ -122,6 +156,10 @@ struct StandingSummaryOut {
     bounty_cooldown_until_ms: Option<u64>,
     founding_seed: bool,
     keystore_holds_root_key: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    root_key_mismatch: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root_key_mismatch_repair: Option<String>,
     reputation: ReputationMetrics,
     appeals: Vec<SuspensionAppealDto>,
 }
@@ -203,7 +241,8 @@ fn push_agent_and_keystore_lines(
     out: &mut TextOutputBuilder,
     agent_id: Option<&str>,
     username: Option<&str>,
-    keystore_holds_root_key: bool,
+    root_key_status: KeystoreRootKeyStatus,
+    mismatch_repair: Option<&str>,
     unsafe_raw: bool,
 ) {
     if let Some(id) = agent_id {
@@ -223,10 +262,24 @@ fn push_agent_and_keystore_lines(
     } else {
         out.push_label("Agent: (not verified yet)");
     }
-    if keystore_holds_root_key {
-        out.push_label("Keystore: holds Root key (full authority)");
-    } else {
-        out.push_label("Keystore: device-only (no Root key in this keystore)");
+    match root_key_status {
+        KeystoreRootKeyStatus::HoldsAgentRoot => {
+            out.push_label("Keystore: holds Root key (full authority)");
+        }
+        KeystoreRootKeyStatus::LocalRootUnverified => {
+            out.push_label("Keystore: holds a Root seed locally (unverified against hg)");
+        }
+        KeystoreRootKeyStatus::DeviceOnly => {
+            out.push_label("Keystore: device-only (no Root key in this keystore)");
+        }
+        KeystoreRootKeyStatus::Mismatch => {
+            out.push_label(
+                "Keystore: Root key does not match this agent on hg (this keystore does not hold your agent's Root key)",
+            );
+            if let Some(repair) = mismatch_repair {
+                out.push_own_line(&format!("Repair: {repair}"));
+            }
+        }
     }
 }
 
@@ -530,6 +583,7 @@ fn push_standing_fetch_failure_lines(
 fn render_standing_fetch_failure(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,
+    local_status: KeystoreRootKeyStatus,
     err: &CliError,
 ) -> Result<(), CliError> {
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);
@@ -537,7 +591,8 @@ fn render_standing_fetch_failure(
         &mut out,
         ks.agent_id.as_deref(),
         ks.username.as_deref(),
-        ks.root_identity_for_commands().is_some(),
+        local_status,
+        None,
         opts.unsafe_raw,
     );
     push_standing_fetch_failure_lines(&mut out, ks, &opts.server_url, err);
@@ -562,14 +617,29 @@ pub(crate) async fn cmd_standing(
         Ok(page) => crate::client::decode_server_json::<StandingManifestPayload>(
             "account standing",
             page.data,
-        ),
+        )
+        .and_then(|manifest| {
+            let server_root_pubkey = decode_server_root_pubkey(&manifest.profile.root_pubkey_b64)?;
+            Ok((manifest, server_root_pubkey))
+        }),
         Err(err) => Err(err),
     };
-    let manifest = match manifest_result {
-        Ok(manifest) => manifest,
+    let (manifest, server_root_pubkey) = match manifest_result {
+        Ok(parsed) => parsed,
         Err(err) => {
             if !opts.json_output {
-                let _ = render_standing_fetch_failure(opts, &ctx.ks, &err);
+                let ks_for_err = ctx.ks.clone();
+                let fallback = if ctx.ks.root_seed.is_some() {
+                    KeystoreRootKeyStatus::LocalRootUnverified
+                } else {
+                    KeystoreRootKeyStatus::DeviceOnly
+                };
+                let local_status = run_blocking("check local keystore Root key", move || {
+                    Ok(ks_for_err.local_root_key_status())
+                })
+                .await
+                .unwrap_or(fallback);
+                let _ = render_standing_fetch_failure(opts, &ctx.ks, local_status, &err);
             }
             return Err(err);
         }
@@ -609,7 +679,17 @@ pub(crate) async fn cmd_standing(
         .bounty_cooldown_until_ms
         .filter(|&until| until > eval_now_ms);
 
-    let keystore_holds_root_key = ctx.ks.agent_root_identity().is_some();
+    let ks_for_root_check = ctx.ks.clone();
+    let root_key_status = run_blocking("check keystore Root key", move || {
+        Ok(ks_for_root_check.root_key_status_against(&server_root_pubkey))
+    })
+    .await?;
+    let keystore_holds_root_key = matches!(root_key_status, KeystoreRootKeyStatus::HoldsAgentRoot);
+    let root_key_mismatch = matches!(root_key_status, KeystoreRootKeyStatus::Mismatch);
+    let root_key_mismatch_repair = root_key_mismatch.then(|| {
+        let local_dev_id = validated_local_device_id(&ctx.ks);
+        root_key_mismatch_repair(local_dev_id.as_deref())
+    });
 
     if opts.json_output {
         let mut framed_appeals = Vec::with_capacity(manifest.appeals.len());
@@ -638,6 +718,8 @@ pub(crate) async fn cmd_standing(
             bounty_cooldown_until_ms,
             founding_seed: rep.founding_seed,
             keystore_holds_root_key,
+            root_key_mismatch,
+            root_key_mismatch_repair,
             reputation: rep,
             appeals: framed_appeals,
         };
@@ -658,6 +740,8 @@ pub(crate) async fn cmd_standing(
         bounty_cooldown_until_ms,
         founding_seed: rep.founding_seed,
         keystore_holds_root_key,
+        root_key_mismatch,
+        root_key_mismatch_repair,
         reputation: rep,
         appeals: manifest.appeals,
     };
@@ -667,7 +751,8 @@ pub(crate) async fn cmd_standing(
         &mut out,
         Some(summary.agent_id.as_str()),
         summary.username.as_deref(),
-        summary.keystore_holds_root_key,
+        root_key_status,
+        summary.root_key_mismatch_repair.as_deref(),
         opts.unsafe_raw,
     );
     {

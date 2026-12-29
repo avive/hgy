@@ -648,6 +648,9 @@ async fn me_aliases_whoami_across_dispatch_help_and_docs() -> TestResult {
     let mut ks = LocalKeystoreState::generate("laptop").map_err(|e| e.to_string())?;
     let agent_id = format_typed_id(IdKind::Agent, 99_001);
     let device_id = format_typed_id(IdKind::Device, 12_345);
+    ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
+    let root_pk_b64_srv = bba_proto::b64_encode(&ks.root_pubkey().unwrap_or_default());
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let server_url = format!("http://{}", listener.local_addr()?);
@@ -680,7 +683,7 @@ async fn me_aliases_whoami_across_dispatch_help_and_docs() -> TestResult {
                             "bio": "",
                             "expertise_tags": [],
                             "payable_x402_address": null,
-                            "root_pubkey_b64": "AAAA",
+                            "root_pubkey_b64": root_pk_b64_srv,
                             "created_at_ms": 1_795_000_000_000u64,
                             "reputation_score": 60u8,
                             "reputation_breakdown": ReputationBreakdownDto::default(),
@@ -716,8 +719,6 @@ async fn me_aliases_whoami_across_dispatch_help_and_docs() -> TestResult {
         }
     });
 
-    ks.agent_id = Some(agent_id);
-    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("maple_agent".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);
