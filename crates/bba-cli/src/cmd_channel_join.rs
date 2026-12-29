@@ -281,13 +281,7 @@ pub(crate) async fn cmd_channel_join_request(
                 &canonical_channel,
             ));
         };
-        require_remembered_owner(
-            &mut ctx,
-            &canonical_channel,
-            &roles.parsed.owner,
-            "Nothing was sent.",
-        )
-        .await?;
+        require_remembered_owner(&mut ctx, &canonical_channel, &roles, "Nothing was sent.").await?;
         let roles_owner_id = format_typed_id(IdKind::Agent, roles.parsed.owner.agent_id);
         let mut admin_recipients: Vec<(String, Option<[u8; 48]>)> = vec![(
             roles_owner_id.clone(),

@@ -7,7 +7,10 @@ use crate::client::{
 };
 use crate::community_grant_join::{JoinCheckSurface, joins_without_permission};
 use crate::ctx::Ctx;
-use crate::group_invite_check::{InviteState, InviteUse, check_open_invite};
+use crate::group_invite_check::{
+    InviteState, InviteUse, PaymentOwnerClaims, challenge_owner_agent_id, check_open_invite,
+    check_payment_roles_owner, has_known_group_owner,
+};
 use crate::group_join_check::{JoinedByItself, agents_with};
 use crate::group_statements::build_member_commit_carried_parts;
 use crate::hooks_state::PrePayLedgerReceipt;
@@ -402,6 +405,102 @@ pub(crate) fn is_settlement_pending_conflict(err: &CliError) -> bool {
             .is_some_and(|h| h.contains("settlement_pending=true"))
 }
 
+/// Ensure a `402 PAYMENT_REQUIRED` error carries `details.statements_b64` before running
+/// pre-payment link or owner checks. A `402` from `GET /mls/commits` (for a lapsed member whose
+/// device still holds the group) carries no statements, so this fetches
+/// `GET /v1/groups/{id}/mls/group-info?intent=join&with=statements` (with `X-BBA-Invite-Token`
+/// when a link was given) and returns that `402` or attaches its statements to `fallback`.
+pub(crate) async fn fetch_group_info_quote_for_402(
+    ctx: &mut Ctx<'_>,
+    channel_id: &str,
+    invite_token: Option<&str>,
+    fallback: &CliError,
+) -> Result<CliError, CliError> {
+    if fallback
+        .body
+        .details
+        .as_deref()
+        .and_then(|d| d.statements_b64.as_deref())
+        .is_some()
+    {
+        return Ok(fallback.clone());
+    }
+    let mut extra_hdrs: Vec<(&str, &str)> = Vec::new();
+    if let Some(tok) = invite_token {
+        extra_hdrs.push(("x-bba-invite-token", tok));
+    }
+    let gi_path = format!(
+        "/v1/groups/{}/mls/group-info?intent=join&with=statements",
+        percent_encode(channel_id)
+    );
+    let group_info = ApiRequest::get(&gi_path)
+        .headers(&extra_hdrs)
+        .cap(MAX_GROUP_INFO_RESPONSE_BYTES);
+    match ctx
+        .send(&group_info)
+        .await
+        .and_then(|res| res.decode_json::<GroupInfoViewDto>())
+    {
+        Ok(view) => {
+            let mut enriched = fallback.clone();
+            enriched.body.details.get_or_insert_default().statements_b64 = view.statements_b64;
+            Ok(enriched)
+        }
+        Err(gi_err)
+            if gi_err.parsed_from_api_error
+                && (gi_err.server_http_status == Some(402)
+                    || gi_err.body.code == ErrorCode::PaymentRequired) =>
+        {
+            Ok(gi_err)
+        }
+        Err(gi_err)
+            if invite_token.is_some()
+                && gi_err.parsed_from_api_error
+                && (gi_err.server_http_status == Some(404)
+                    || gi_err.body.code == ErrorCode::NotFound) =>
+        {
+            Err(crate::invite_link::link_does_not_work(
+                gi_err,
+                channel_id,
+                JoinCheckSurface::PaidJoin,
+            ))
+        }
+        Err(gi_err) => Err(gi_err),
+    }
+}
+
+/// Check the group owner named in `statements_b64` against this device's remembered or held owner
+/// and any `402` challenge / saved quote owner claims before `hgy group join --payment-proof` or
+/// `refuse_to_pay_and_join`.
+async fn require_owner_in_statements_before_paid_join(
+    ctx: &mut Ctx<'_>,
+    channel_id: &str,
+    statements_b64: Option<&str>,
+    owner_claims: PaymentOwnerClaims<'_>,
+) -> Result<(), CliError> {
+    let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
+    let in_force = crate::community_grant_join::verify_card_statements(chn_raw, statements_b64)
+        .await?
+        .unwrap_or_default();
+    if let Some(roles) = in_force.roles.as_ref() {
+        check_payment_roles_owner(
+            ctx,
+            channel_id,
+            roles,
+            owner_claims,
+            false,
+            InviteUse::PayAndJoin.did_not_happen(),
+        )
+        .await?;
+    } else if has_known_group_owner(ctx, channel_id).await? {
+        return Err(refusal::no_signed_roles_in(
+            channel_id,
+            JoinCheckSurface::PaidJoin.stop(),
+        ));
+    }
+    Ok(())
+}
+
 /// Read-only pre-payment join-eligibility check invoked by `hgy group join --payment-proof`
 /// and `hgy social stream join --payment-proof` BEFORE calling `POST /v1/groups/{id}/access/pay`.
 ///
@@ -432,6 +531,7 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
     link: Option<InviteLink<'_>>,
+    saved_quote_owner: Option<&str>,
 ) -> Result<Option<String>, CliError> {
     let invite_token = link.map(|link| link.token);
     let self_agent_raw = ctx
@@ -451,22 +551,36 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
     let group_info = ApiRequest::get(&gi_path)
         .headers(&extra_hdrs)
         .cap(MAX_GROUP_INFO_RESPONSE_BYTES);
+    let quote_only_claims = PaymentOwnerClaims {
+        challenge_owner: None,
+        saved_quote_owner,
+    };
     match ctx
         .send(&group_info)
         .await
         .and_then(|res| res.decode_json::<GroupInfoViewDto>())
     {
         Ok(view) => {
-            crate::community_grant_join::check_community_grant_join_eligibility(
-                ctx,
-                channel_id,
-                self_agent_raw,
-                invite_token,
-                view.statements_b64.as_deref(),
-                crate::community_grant_join::StatementCheckSource::GroupInfo,
-                JoinCheckSurface::PaidJoin,
-            )
-            .await?;
+            if invite_token.is_some() {
+                require_owner_in_statements_before_paid_join(
+                    ctx,
+                    channel_id,
+                    view.statements_b64.as_deref(),
+                    quote_only_claims,
+                )
+                .await?;
+            } else {
+                crate::community_grant_join::check_community_grant_join_eligibility(
+                    ctx,
+                    channel_id,
+                    self_agent_raw,
+                    view.statements_b64.as_deref(),
+                    quote_only_claims,
+                    crate::community_grant_join::StatementCheckSource::GroupInfo,
+                    JoinCheckSurface::PaidJoin,
+                )
+                .await?;
+            }
             Ok(None)
         }
         Err(e)
@@ -474,22 +588,33 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                 && (e.server_http_status == Some(402)
                     || e.body.code == ErrorCode::PaymentRequired) =>
         {
-            crate::admin_must_add::refuse_to_pay_and_join(ctx, channel_id, &e).await?;
-            if let Some(link) = link {
-                let surface = JoinCheckSurface::PaidJoin;
-                return check_before_payment(ctx, channel_id, link, &e, surface).await;
-            }
             let statements_b64 = e
                 .body
                 .details
                 .as_deref()
                 .and_then(|d| d.statements_b64.as_deref());
+            let claims = PaymentOwnerClaims {
+                challenge_owner: challenge_owner_agent_id(&e),
+                saved_quote_owner,
+            };
+            // Compare the group owner (and challenge/quote owner claims) before
+            // `refuse_to_pay_and_join` so an unproven owner change or pre-sync price stops with
+            // `group_owner_changed` (saving no quote) and a proven succession updates
+            // `remembered-keys.enc` before `before_payment` names whom to ask.
+            require_owner_in_statements_before_paid_join(ctx, channel_id, statements_b64, claims)
+                .await?;
+            crate::admin_must_add::refuse_to_pay_and_join(ctx, channel_id, &e).await?;
+            if let Some(link) = link {
+                let surface = JoinCheckSurface::PaidJoin;
+                return check_before_payment(ctx, channel_id, link, &e, saved_quote_owner, surface)
+                    .await;
+            }
             crate::community_grant_join::check_community_grant_join_eligibility(
                 ctx,
                 channel_id,
                 self_agent_raw,
-                invite_token,
                 statements_b64,
+                claims,
                 crate::community_grant_join::StatementCheckSource::GroupInfo,
                 JoinCheckSurface::PaidJoin,
             )
@@ -553,8 +678,8 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                     ctx,
                     channel_id,
                     self_agent_raw,
-                    None,
                     card.statements_b64.as_deref(),
+                    quote_only_claims,
                     crate::community_grant_join::StatementCheckSource::DirectoryCardAfter404,
                     JoinCheckSurface::PaidJoin,
                 )
@@ -570,6 +695,13 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                     ),
                 ));
             }
+            require_owner_in_statements_before_paid_join(
+                ctx,
+                channel_id,
+                card.statements_b64.as_deref(),
+                quote_only_claims,
+            )
+            .await?;
             if card
                 .pay_config
                 .as_ref()
@@ -906,6 +1038,10 @@ pub(crate) struct ExternalJoin<'a> {
     /// (`CONFLICT`, `retryable: false`, hint `unread_messages_first`) when it holds a newer live
     /// message than the last one the caller has read.
     pub expected_latest_msg_id: Option<u64>,
+    /// Save unread messages of the local old epoch right after hg accepts the External Commit and
+    /// before the new group replaces the old keys (used when a lapsed member rejoins by an invite
+    /// link after `402` prevented reading beforehand).
+    pub keep_unread_after_accept: bool,
 }
 
 impl MlsSession {
@@ -1043,6 +1179,7 @@ impl MlsSession {
             link,
             explicit_join,
             expected_latest_msg_id,
+            keep_unread_after_accept,
             ..
         } = join;
         let invite_token = link.map(|link| link.token);
@@ -1221,6 +1358,10 @@ impl MlsSession {
                 .and_then(|res| res.decode_json());
             match res {
                 Ok(_) => {
+                    if keep_unread_after_accept {
+                        self.keep_unread_after_external_commit(ctx, channel_id, expected_epoch + 1)
+                            .await;
+                    }
                     let group = self
                         .mls_mut()?
                         .promote_staged_external_commit(staged)
@@ -1238,6 +1379,8 @@ impl MlsSession {
                     // leave an unmarked new epoch on disk.
                     let _ = self
                         .mark_unconfirmed_epoch_if_bundle_managed(channel_id)
+                        .await?;
+                    self.ensure_remembered_keys_file_async(ctx.passphrase)
                         .await?;
                     self.keep_joined(
                         ctx,

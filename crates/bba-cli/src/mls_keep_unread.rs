@@ -61,6 +61,10 @@ enum Stage {
     BeforeCommit,
     /// The server accepted our commit: save everything, or leave the commit unmerged.
     AfterAccepted,
+    /// The server accepted an External Commit that replaces the old keys (no staged commit can
+    /// defer to a later read): save everything including timer messages into the local kept store,
+    /// and still report how many were saved.
+    AfterExternalCommit,
     /// A read is running, or comes next, and prints what is saved.
     DuringRead,
 }
@@ -197,6 +201,55 @@ impl MlsSession {
         self.mls()?.merge_pending_commit(grp).internal_err()
     }
 
+    /// Save the unread messages of `channel_id`'s old epoch right after hg accepted an External
+    /// Commit that will replace its keys (for example when a lapsed member rejoins by a group
+    /// owner's `direct_join` link, where reads were refused with `402` until the accept).
+    ///
+    /// Retries retryable fetch errors up to [`ACCEPTED_TRIES`]. Because the External Commit is
+    /// already accepted and has no staged commit on the old group to defer to a later read, timer
+    /// messages are saved into the local kept store with their deadlines preserved rather than
+    /// refusing and losing the whole epoch. If saving still fails, warns on stderr so the caller
+    /// finishes promoting the accepted External Commit.
+    pub(crate) async fn keep_unread_after_external_commit(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        server_epoch: u64,
+    ) {
+        let mut old = match self.load_channel_group_async(channel_id).await {
+            Ok(Some(group)) if group.is_active() => Some(group),
+            Ok(_) => return,
+            Err(err) => {
+                crate::cli_eprintln!(
+                    "hgy mls: hg accepted the rejoin of {channel_id}, but this device could not load its earlier keys to save unread messages ({}); unread messages from the old epoch are lost",
+                    crate::cmd_channel::sanitize_single_line_warning(&err.body.message)
+                );
+                return;
+            }
+        };
+        let mut tries = 1;
+        while let Err(err) = self
+            .keep_unread(
+                ctx,
+                channel_id,
+                &mut old,
+                Stage::AfterExternalCommit,
+                server_epoch,
+            )
+            .await
+        {
+            if !err.body.retryable || tries == ACCEPTED_TRIES {
+                crate::cli_eprintln!(
+                    "hgy mls: hg accepted the rejoin of {channel_id}, but this device could not save its unread messages from the old epoch ({}); those unread messages are lost",
+                    crate::cmd_channel::sanitize_single_line_warning(&err.body.message)
+                );
+                return;
+            }
+            tries += 1;
+            tokio::time::sleep(ACCEPTED_RETRY_WAIT).await;
+        }
+    }
+
     /// Whether our accepted commit in `channel_id` waits for this device's next read.
     pub(crate) fn finishes_at_next_read(&self, channel_id: &str) -> bool {
         self.epoch_leave.pending.iter().any(|id| id == channel_id)
@@ -307,7 +360,7 @@ impl MlsSession {
                             .as_ref()
                             .is_some_and(|id| self.epoch_leave.removing.contains(id))
                 });
-                if timer_waits && stage != Stage::DuringRead {
+                if timer_waits && !matches!(stage, Stage::DuringRead | Stage::AfterExternalCommit) {
                     return Err(self
                         .read_first(ctx, &canon, "a message with its own timer waits")
                         .await);

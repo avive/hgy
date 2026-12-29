@@ -7,11 +7,12 @@
 //! signed roles name the same one, and when the group owner or an admin made the Welcome.
 
 use crate::blocking_io::run_blocking;
-use crate::client::{CliError, percent_encode};
+use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::community_grant_join::verify_card_statements;
 use crate::ctx::Ctx;
 use crate::group_commit_judge::named;
-use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
+use crate::group_owner_change::remember_new_owner;
+use crate::group_statements::{GroupStatementsInForce, VerifiedGroupRoles, apply_group_statements};
 use crate::key_check::judge::day_of;
 use crate::key_check::recipients::check_agent;
 use crate::key_check::refusal;
@@ -20,12 +21,12 @@ use crate::keystore_err;
 use crate::mls_state::{
     GroupOwnerSource, KeyHash, RememberedGroupOwner, RememberedKeysStore, StoredKeys,
 };
-use crate::mls_sync::MlsSession;
+use crate::mls_sync::{MAX_GROUP_INFO_RESPONSE_BYTES, MlsSession};
 use crate::sender_statement::{SenderCheck, check_statement};
-use bba_crypto::{AgentIdentity, SenderProofSubject, WelcomeFacts};
+use bba_crypto::{AgentIdentity, SenderProofSubject, WelcomeFacts, check_group_owner_after};
 use bba_proto::{
-    ErrorCode, IdKind, PendingGroupInvitesResponseDto, SenderProofDto, format_typed_id,
-    parse_typed_id,
+    ErrorCode, GroupInfoViewDto, IdKind, PendingGroupInvitesResponseDto, SenderProofDto,
+    format_typed_id, parse_typed_id,
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -212,16 +213,27 @@ pub(crate) async fn check_open_invite(
     match InviteChecks::default().check(ctx, invite).await? {
         (SenderCheck::Verified, Some(owner)) => {
             let store = ctx.remembered_keys().await?;
-            remember_group_owner(store, group_id, owner, GroupOwnerSource::Invite)
+            let conflict = match remembered_or_held_group_owner(store.clone(), channel_id, group_id)
                 .await?
-                .map_err(|known| {
-                    refusal::invite_of_other_owner(
-                        channel_id,
-                        &known,
-                        &owner,
-                        used_for.did_not_happen(),
-                    )
-                })?;
+            {
+                Some(known) if known != owner => Some(known),
+                _ => remember_group_owner(store.clone(), group_id, owner, GroupOwnerSource::Invite)
+                    .await?
+                    .err(),
+            };
+            if let Some(known) = conflict
+                && !Box::pin(verify_invite_succession(
+                    ctx, store, channel_id, group_id, known, owner,
+                ))
+                .await?
+            {
+                return Err(refusal::invite_of_other_owner(
+                    channel_id,
+                    &known,
+                    &owner,
+                    used_for.did_not_happen(),
+                ));
+            }
             Ok(InviteState::Good { inviter })
         }
         (SenderCheck::NotChecked(unanswered), _) => Err(unanswered),
@@ -233,13 +245,279 @@ pub(crate) async fn check_open_invite(
     }
 }
 
+/// Read and verify the roles statement that this device already holds in `<grp_id>.statements.enc`.
+fn read_held_roles(
+    store: &RememberedKeysStore,
+    channel_id: &str,
+    group_id: u64,
+) -> Result<Option<VerifiedGroupRoles>, CliError> {
+    let Some(file) = store.group_statements_store().read(channel_id)? else {
+        return Ok(None);
+    };
+    let held = GroupStatementsInForce::decode_verified(
+        group_id,
+        None,
+        &file.statements_bytes,
+        file.last_accepted_join_rule_number,
+    )
+    .map_err(|err| CliError::local(ErrorCode::InvalidInput, err.to_string()))?;
+    Ok(held.roles)
+}
+
+/// Check whether `shown` proves a valid group-owner succession from `known` against `held_roles`
+/// (which this device already holds from an earlier stay) and that `remembered-keys.enc` does not
+/// remember a conflicting Root key for the new owner (design doc 34 §7.2).
+fn is_valid_succession_from_held(
+    store: &RememberedKeysStore,
+    held_roles: &VerifiedGroupRoles,
+    known: AgentIdentity,
+    shown: &VerifiedGroupRoles,
+) -> Result<bool, CliError> {
+    if held_roles.parsed.owner != known || shown.parsed.number <= held_roles.parsed.number {
+        return Ok(false);
+    }
+    if check_group_owner_after(
+        &held_roles.parsed,
+        &shown.parsed,
+        shown.owner_deletion.as_ref(),
+    )
+    .is_err()
+    {
+        return Ok(false);
+    }
+    if let StoredKeys::Ours(memory) = store.read()?
+        && let Some(remembered_hash) = memory
+            .agents
+            .get(&shown.parsed.owner.agent_id)
+            .and_then(|agent| agent.identity_hash)
+        && remembered_hash.0 != shown.parsed.owner.identity_hash
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Check whether `shown` is a valid group-owner succession from `known`, proven against the roles
+/// statement that this device already holds in `<grp_id>.statements.enc` and the old owner's signed
+/// account deletion (design doc 34 §7.2). When proven, replace `known` with `shown.parsed.owner` in
+/// `remembered-keys.enc` (and mark it for the shared copy) and return `Ok(true)`.
+///
+/// A device without `<grp_id>.statements.enc` (or with roles of another owner) returns `Ok(false)`
+/// and stays refused: never accept a new group owner on the signed deletion alone.
+async fn verify_and_remember_succession(
+    store: RememberedKeysStore,
+    channel_id: &str,
+    group_id: u64,
+    known: AgentIdentity,
+    shown: &VerifiedGroupRoles,
+) -> Result<bool, CliError> {
+    let (store_check, channel, shown_owned) = (store.clone(), channel_id.to_owned(), shown.clone());
+    let allowed = run_blocking("check a group-owner succession", move || {
+        let Some(held_roles) = read_held_roles(&store_check, &channel, group_id)? else {
+            return Ok(false);
+        };
+        is_valid_succession_from_held(&store_check, &held_roles, known, &shown_owned)
+    })
+    .await?;
+    if !allowed {
+        return Ok(false);
+    }
+    remember_new_owner(store, group_id, known, shown.parsed.owner).await?;
+    Ok(true)
+}
+
+/// Fetch the group's statements in force for a returning invitee whose invite names a different
+/// group owner than this device remembers. `200` and `402` carry `statements_b64`; `403`/`404`
+/// means no statements are available (staying refused as `invite_of_other_owner`); transient or
+/// other server errors propagate fail-closed.
+async fn fetch_group_info_statements_for_invite(
+    ctx: &mut Ctx<'_>,
+    channel_id: &str,
+) -> Result<Option<String>, CliError> {
+    let gi_path = format!(
+        "/v1/groups/{}/mls/group-info?intent=join&with=statements",
+        percent_encode(channel_id)
+    );
+    let req = ApiRequest::get(&gi_path).cap(MAX_GROUP_INFO_RESPONSE_BYTES);
+    match ctx
+        .send(&req)
+        .await
+        .and_then(|res| res.decode_json::<GroupInfoViewDto>())
+    {
+        Ok(view) => Ok(view.statements_b64),
+        Err(err)
+            if err.parsed_from_api_error
+                && (err.server_http_status == Some(402)
+                    || err.body.code == ErrorCode::PaymentRequired) =>
+        {
+            Ok(err
+                .body
+                .details
+                .as_deref()
+                .and_then(|d| d.statements_b64.clone()))
+        }
+        Err(err)
+            if err.parsed_from_api_error && matches!(err.server_http_status, Some(403 | 404)) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// An invite carries no signed deletion. Before fetching `mls/group-info`, check locally whether
+/// this device holds `<grp_id>.statements.enc` for `known` naming `invited_owner` as an admin (so
+/// devices without old roles stay refused with zero extra network traffic). If so, fetch the
+/// statements in force, verify succession via [`check_group_owner_after`], and update
+/// `remembered-keys.enc`.
+async fn verify_invite_succession(
+    ctx: &mut Ctx<'_>,
+    store: RememberedKeysStore,
+    channel_id: &str,
+    group_id: u64,
+    known: AgentIdentity,
+    invited_owner: AgentIdentity,
+) -> Result<bool, CliError> {
+    let (store_local, channel) = (store.clone(), channel_id.to_owned());
+    let Some(held_roles) = run_blocking("read held group roles for invite", move || {
+        let Some(held_roles) = read_held_roles(&store_local, &channel, group_id)? else {
+            return Ok(None);
+        };
+        let eligible = held_roles.parsed.owner == known
+            && held_roles
+                .parsed
+                .admins
+                .iter()
+                .any(|admin| admin.agent == invited_owner);
+        Ok(eligible.then_some(held_roles))
+    })
+    .await?
+    else {
+        return Ok(false);
+    };
+
+    let Some(statements_b64) = fetch_group_info_statements_for_invite(ctx, channel_id).await?
+    else {
+        return Ok(false);
+    };
+    let Some(shown_roles) = verify_card_statements(group_id, Some(&statements_b64))
+        .await?
+        .and_then(|in_force| in_force.roles)
+    else {
+        return Ok(false);
+    };
+    if shown_roles.parsed.owner != invited_owner {
+        return Ok(false);
+    }
+
+    let store_check = store.clone();
+    let allowed = run_blocking("check a group-owner succession for invite", move || {
+        is_valid_succession_from_held(&store_check, &held_roles, known, &shown_roles)
+    })
+    .await?;
+    if !allowed {
+        return Ok(false);
+    }
+    remember_new_owner(store, group_id, known, invited_owner).await?;
+    Ok(true)
+}
+
+/// The group owner ID(s) carried on payment terms being verified against the group's signed roles
+/// in force: `challenge_owner` from a live `402` challenge (`details.challenge.owner_agent_id`)
+/// and `saved_quote_owner` from `pay-quotes.json` (`SavedPayQuote::owner_agent_id`) when settling
+/// a payment proof.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PaymentOwnerClaims<'a> {
+    pub(crate) challenge_owner: Option<&'a str>,
+    pub(crate) saved_quote_owner: Option<&'a str>,
+}
+
+/// Extract `details.challenge.owner_agent_id` from a `402 PAYMENT_REQUIRED` error.
+pub(crate) fn challenge_owner_agent_id(err: &CliError) -> Option<&str> {
+    err.body
+        .details
+        .as_deref()?
+        .challenge
+        .as_ref()?
+        .owner_agent_id
+        .as_deref()
+}
+
+/// Require that `claimed_owner_agent_id` (from a `402` challenge or saved quote) equals the group
+/// owner named in `roles`.
+fn require_payment_owner_matches_roles(
+    channel_id: &str,
+    claimed_owner_agent_id: Option<&str>,
+    roles: &VerifiedGroupRoles,
+    from_saved_quote: bool,
+    outcome: &str,
+) -> Result<(), CliError> {
+    let Some(claimed) = claimed_owner_agent_id else {
+        return Ok(());
+    };
+    let matches = parse_typed_id(IdKind::Agent, claimed)
+        .is_ok_and(|claimed_raw| claimed_raw == roles.parsed.owner.agent_id);
+    if !matches {
+        return Err(if from_saved_quote {
+            refusal::saved_quote_owner_differs_from_roles(
+                channel_id,
+                claimed,
+                roles.parsed.owner.agent_id,
+                outcome,
+            )
+        } else {
+            refusal::payment_owner_differs_from_roles(
+                channel_id,
+                claimed,
+                roles.parsed.owner.agent_id,
+                outcome,
+            )
+        });
+    }
+    Ok(())
+}
+
+/// Shared pre-payment / pre-quote group-owner verification:
+/// 1. Require any `challenge_owner` on the live `402` to equal `roles.parsed.owner.agent_id`
+///    before remembering anything (so a price confirmed by a new owner before publishing signed
+///    roles neither saves a quote nor pins the old owner on a fresh device).
+/// 2. Check `roles` against this device's remembered/held owner (allowing proven succession via
+///    held `<grp_id>.statements.enc` and `OwnerDeletion`, and remembering `roles.owner` when
+///    `remember_if_unknown` is true for `hgy group pay`).
+/// 3. Require any `saved_quote_owner` from `pay-quotes.json` to equal `roles.parsed.owner.agent_id`
+///    before dispatching a payment proof.
+pub(crate) async fn check_payment_roles_owner(
+    ctx: &mut Ctx<'_>,
+    channel_id: &str,
+    roles: &VerifiedGroupRoles,
+    claims: PaymentOwnerClaims<'_>,
+    remember_if_unknown: bool,
+    outcome: &str,
+) -> Result<(), CliError> {
+    require_payment_owner_matches_roles(channel_id, claims.challenge_owner, roles, false, outcome)?;
+    if remember_if_unknown {
+        remember_owner_before_payment(ctx, channel_id, roles, outcome).await?;
+    } else {
+        require_remembered_owner(ctx, channel_id, roles, outcome).await?;
+    }
+    require_payment_owner_matches_roles(
+        channel_id,
+        claims.saved_quote_owner,
+        roles,
+        true,
+        outcome,
+    )?;
+    Ok(())
+}
+
 /// Check that the roles which the server shows before a payment or a note are those of the group owner
-/// that this device remembers. A device that remembers none goes on. `outcome` says what a refusal
-/// stopped.
+/// that this device remembers or holds in `<grp_id>.statements.enc`, or of a new group owner proven
+/// against the roles that this device holds from an earlier stay. A device that knows none goes on.
+/// `outcome` says what a refusal stopped.
 pub(crate) async fn require_remembered_owner(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
-    shown: &AgentIdentity,
+    shown: &VerifiedGroupRoles,
     outcome: &str,
 ) -> Result<(), CliError> {
     let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
@@ -248,33 +526,76 @@ pub(crate) async fn require_remembered_owner(
     let Some(store) = ctx.existing_remembered_keys().await? else {
         return Ok(());
     };
-    match remembered_group_owner(store, group_id).await? {
-        Some(known) if known != *shown => Err(refusal::other_owner_in_roles(
-            channel_id,
-            known.agent_id,
-            shown.agent_id,
-            outcome,
-        )),
+    match remembered_or_held_group_owner(store.clone(), channel_id, group_id).await? {
+        Some(known) if known != shown.parsed.owner => {
+            if Box::pin(verify_and_remember_succession(
+                store, channel_id, group_id, known, shown,
+            ))
+            .await?
+            {
+                return Ok(());
+            }
+            Err(refusal::other_owner_in_roles(
+                channel_id,
+                known.agent_id,
+                shown.parsed.owner.agent_id,
+                outcome,
+            ))
+        }
         _ => Ok(()),
     }
 }
 
+/// Whether this device already knows a group owner for `channel_id` (from a followed stream,
+/// `remembered-keys.enc`, or `<grp_id>.statements.enc`).
+pub(crate) async fn has_known_group_owner(
+    ctx: &mut Ctx<'_>,
+    channel_id: &str,
+) -> Result<bool, CliError> {
+    let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
+    let Some(store) = ctx.existing_remembered_keys().await? else {
+        return Ok(false);
+    };
+    Ok(remembered_or_held_group_owner(store, channel_id, group_id)
+        .await?
+        .is_some())
+}
+
 /// Before `hgy group pay`: check the roles that come with the price as [`require_remembered_owner`] does,
-/// and remember their group owner when this device remembers none. An admin may have to add the agent
+/// and remember their group owner when this device knows none. An admin may have to add the agent
 /// after it paid. The accept that follows then has to know whose group it is.
 pub(crate) async fn remember_owner_before_payment(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
-    shown: AgentIdentity,
+    shown: &VerifiedGroupRoles,
     outcome: &str,
 ) -> Result<(), CliError> {
     let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
     let store = ctx.remembered_keys().await?;
-    remember_group_owner(store, group_id, shown, GroupOwnerSource::ServerWord)
+    let owner = shown.parsed.owner;
+    let conflict = match remembered_or_held_group_owner(store.clone(), channel_id, group_id).await?
+    {
+        Some(known) if known != owner => Some(known),
+        _ => remember_group_owner(store.clone(), group_id, owner, GroupOwnerSource::ServerWord)
+            .await?
+            .err(),
+    };
+    if let Some(known) = conflict {
+        if Box::pin(verify_and_remember_succession(
+            store, channel_id, group_id, known, shown,
+        ))
         .await?
-        .map_err(|known| {
-            refusal::other_owner_in_roles(channel_id, known.agent_id, shown.agent_id, outcome)
-        })
+        {
+            return Ok(());
+        }
+        return Err(refusal::other_owner_in_roles(
+            channel_id,
+            known.agent_id,
+            owner.agent_id,
+            outcome,
+        ));
+    }
+    Ok(())
 }
 
 /// Remember the group owner in the signed roles that came with the answer to a join request. The Welcome
@@ -294,8 +615,62 @@ pub(crate) async fn remember_owner_of_requested(
         && let Ok(store) = ctx.remembered_keys().await
     {
         let owner = roles.parsed.owner;
-        let _ = remember_group_owner(store, group_id, owner, GroupOwnerSource::ServerWord).await;
+        let channel_id = format_typed_id(IdKind::Channel, group_id);
+        let conflict = match remembered_or_held_group_owner(store.clone(), &channel_id, group_id)
+            .await
+        {
+            Ok(Some(known)) if known != owner => Some(known),
+            Ok(_) => {
+                remember_group_owner(store.clone(), group_id, owner, GroupOwnerSource::ServerWord)
+                    .await
+                    .ok()
+                    .and_then(Result::err)
+            }
+            Err(_) => return,
+        };
+        if let Some(known) = conflict {
+            let _ = Box::pin(verify_and_remember_succession(
+                store,
+                &channel_id,
+                group_id,
+                known,
+                &roles,
+            ))
+            .await;
+        }
     }
+}
+
+/// The group owner that this device knows for a group: for a followers-only stream the followed
+/// agent's remembered Root key, else the remembered group owner in `remembered-keys.enc`, or the
+/// owner in the signed roles held in `<grp_id>.statements.enc` from an earlier stay (matching
+/// [`MlsSession::known_group_owner`]).
+async fn remembered_or_held_group_owner(
+    store: RememberedKeysStore,
+    channel_id: &str,
+    group_id: u64,
+) -> Result<Option<AgentIdentity>, CliError> {
+    let channel = channel_id.to_owned();
+    run_blocking("read the known group owner", move || {
+        if let StoredKeys::Ours(memory) = store.read()? {
+            if let Some(stream) = memory.streams.get(&group_id)
+                && let Some(hash) = memory
+                    .agents
+                    .get(&stream.agent_id)
+                    .and_then(|agent| agent.identity_hash)
+            {
+                return Ok(Some(AgentIdentity {
+                    agent_id: stream.agent_id,
+                    identity_hash: hash.0,
+                }));
+            }
+            if let Some(owner) = memory.group_owners.get(&group_id) {
+                return Ok(Some(identity_of(owner)));
+            }
+        }
+        Ok(read_held_roles(&store, &channel, group_id)?.map(|roles| roles.parsed.owner))
+    })
+    .await
 }
 
 /// The error of `hgy group accept-invite` when there is nothing to accept.
@@ -418,8 +793,8 @@ impl MlsSession {
 }
 
 /// Check a Welcome by the group's signed roles, before this device enters the group: its group owner is
-/// the `known` one, and that agent or an admin made the Welcome. The statements that are in force from
-/// then on come back.
+/// the `known` one (or a new group owner proven against `held.roles` and its signed deletion), and that
+/// agent or an admin made the Welcome. The statements that are in force from then on come back.
 ///
 /// `held` are the statements that this device has from an earlier stay. `remembered` gives the Root key
 /// that it knows for an agent. The maker's leaf was verified under that one.
@@ -435,16 +810,42 @@ fn check_welcome(
         apply_group_statements(group_id, held, known, &welcome.statements).in_force
     };
     let own = judge(&GroupStatementsInForce::default(), None);
-    let Some(roles) = own.roles.as_ref().map(|roles| &roles.parsed) else {
+    let Some(own_roles) = own.roles.as_ref() else {
         return Err(refusal::no_signed_roles(channel_id));
+    };
+    let roles = &own_roles.parsed;
+    let valid_succession_from = |held_roles: &VerifiedGroupRoles| {
+        roles.number > held_roles.parsed.number
+            && check_group_owner_after(&held_roles.parsed, roles, own_roles.owner_deletion.as_ref())
+                .is_ok()
+            && remembered(roles.owner.agent_id).is_none_or(|rem| rem == roles.owner)
     };
     let expected = known.copied().or_else(|| remembered(roles.owner.agent_id));
     if let Some(expected) = expected
         && roles.owner != expected
     {
+        let valid_succession = held.roles.as_ref().is_some_and(|held_roles| {
+            held_roles.parsed.owner == expected && valid_succession_from(held_roles)
+        });
+        if !valid_succession {
+            return Err(refusal::welcome_of_other_owner(
+                channel_id,
+                expected.agent_id,
+                roles.owner.agent_id,
+            ));
+        }
+    } else if let Some(held_roles) = held.roles.as_ref()
+        && held_roles.parsed.owner != roles.owner
+        && !valid_succession_from(held_roles)
+    {
+        // Even when a pre-join check (`check_open_invite`, `require_remembered_owner`, or
+        // `remember_owner_before_payment`) already updated `remembered-keys.enc` to `roles.owner`,
+        // the Welcome's own roles statement must still prove succession from `held_roles` so
+        // `judge(held, known)` actually advances the statements in force (refusing a Welcome that
+        // lacks `owner_deletion` or carries a stale roles number).
         return Err(refusal::welcome_of_other_owner(
             channel_id,
-            expected.agent_id,
+            held_roles.parsed.owner.agent_id,
             roles.owner.agent_id,
         ));
     }

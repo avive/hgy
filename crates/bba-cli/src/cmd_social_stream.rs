@@ -553,13 +553,17 @@ async fn discover_stream_pay_challenge(ctx: &mut Ctx<'_>, channel_id: &str) -> O
                     .details
                     .as_deref()
                     .and_then(|d| d.statements_b64.as_deref());
+                let owner_claims = crate::group_invite_check::PaymentOwnerClaims {
+                    challenge_owner: crate::group_invite_check::challenge_owner_agent_id(&disc_err),
+                    saved_quote_owner: None,
+                };
                 if let Err(refusal) =
                     crate::community_grant_join::check_community_grant_join_eligibility(
                         ctx,
                         channel_id,
                         payer_raw,
-                        None,
                         statements_b64,
+                        owner_claims,
                         crate::community_grant_join::StatementCheckSource::AccessPay402,
                         crate::community_grant_join::JoinCheckSurface::PaidJoin,
                     )
@@ -834,10 +838,12 @@ async fn cmd_stream_join(
                 session
                     .validate_local_group_before_fresh_pay(&view.group_id)
                     .await?;
+                session.lend_remembered_keys_async(&mut ctx).await?;
                 crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
                     &mut ctx,
                     &view.group_id,
                     None,
+                    Some(&quote.owner_agent_id),
                 )
                 .await?;
                 let pay_opts = InlinePayOpts {
@@ -1011,6 +1017,7 @@ async fn cmd_stream_join(
                     && err.body.code == ErrorCode::PaymentRequired
                     && err.payment_required().is_none() =>
             {
+                session.lend_remembered_keys_async(&mut ctx).await?;
                 if let Some(disc_err) =
                     discover_stream_pay_challenge(&mut ctx, &view.group_id).await
                 {
@@ -1018,7 +1025,7 @@ async fn cmd_stream_join(
                 }
                 return Err(err);
             }
-            Err(err) => {
+            Err(mut err) => {
                 if settled_pass.is_none()
                     && err.parsed_from_api_error
                     && (err.server_http_status == Some(402)
@@ -1029,17 +1036,29 @@ async fn cmd_stream_join(
                         .as_deref()
                         .and_then(|s| parse_typed_id(IdKind::Agent, s).ok())
                 {
+                    session.lend_remembered_keys_async(&mut ctx).await?;
+                    err = crate::mls_sync_commits::fetch_group_info_quote_for_402(
+                        &mut ctx,
+                        &view.group_id,
+                        None,
+                        &err,
+                    )
+                    .await?;
                     let statements_b64 = err
                         .body
                         .details
                         .as_deref()
                         .and_then(|d| d.statements_b64.as_deref());
+                    let owner_claims = crate::group_invite_check::PaymentOwnerClaims {
+                        challenge_owner: crate::group_invite_check::challenge_owner_agent_id(&err),
+                        saved_quote_owner: None,
+                    };
                     crate::community_grant_join::check_community_grant_join_eligibility(
                         &mut ctx,
                         &view.group_id,
                         payer_raw,
-                        None,
                         statements_b64,
+                        owner_claims,
                         crate::community_grant_join::StatementCheckSource::GroupInfo,
                         crate::community_grant_join::JoinCheckSurface::PaidJoin,
                     )

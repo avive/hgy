@@ -377,96 +377,109 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
                     ("POST", p)
                         if p.split('?').next()
                             == Some(format!("/v1/groups/{grp}/access/pay").as_str()) =>
-                    match m {
-                        1 => {
-                            let mut details = ErrorDetailsDto::payment_challenge(
-                                ErrorChallengeDetailsDto {
-                                    pay_to: Some(pay_to.to_string()),
+                    {
+                        let parsed: PayAccessRequestDto =
+                            serde_json::from_slice(&body).unwrap_or_default();
+                        let effective_mode = if parsed
+                            .payment_proof
+                            .as_deref()
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .is_empty()
+                        {
+                            1
+                        } else {
+                            m
+                        };
+                        match effective_mode {
+                            1 => {
+                                let mut details = ErrorDetailsDto::payment_challenge(
+                                    ErrorChallengeDetailsDto {
+                                        pay_to: Some(pay_to.to_string()),
+                                        amount_cents: 500,
+                                        asset: "USDC".to_string(),
+                                        network: Some("eip155:8453".to_string()),
+                                        pay_mode: Some("paid_subscription".to_string()),
+                                        period_days: Some(30),
+                                        owner_agent_id: Some(owner.clone()),
+                                        price_version: Some(4),
+                                        admission: Some("first".to_string()),
+                                        membership_rev: Some("0".to_string()),
+                                        rules_version: Some(0),
+                                        admin_must_add: None,
+                                        reply_price_cents: None,
+                                        reply_within_hours: None,
+                                    },
+                                );
+                                details.statements_b64 = Some(statements);
+                                let err =
+                                    ApiErrorBody::new(ErrorCode::PaymentRequired, "payment required")
+                                        .with_details(details);
+                                (
+                                    "HTTP/1.1 402 Payment Required",
+                                    serde_json::to_string(&err).unwrap_or_default(),
+                                )
+                            }
+                            2 => {
+                                let err = ApiErrorBody::new(
+                                    ErrorCode::ServiceUnavailable,
+                                    "facilitator temporary outage",
+                                );
+                                (
+                                    "HTTP/1.1 503 Service Unavailable",
+                                    serde_json::to_string(&err).unwrap_or_default(),
+                                )
+                            }
+                            3 => {
+                                let err = ApiErrorBody::new(
+                                    ErrorCode::OperationPending,
+                                    "settlement pending",
+                                )
+                                .with_details(ErrorDetailsDto::operation_pending("settlement"));
+                                (
+                                    "HTTP/1.1 409 Conflict",
+                                    serde_json::to_string(&err).unwrap_or_default(),
+                                )
+                            }
+                            4 => {
+                                let err = ApiErrorBody::new(ErrorCode::StaleVersion, "price changed")
+                                    .with_details(ErrorDetailsDto::stale_version("access_price", 5));
+                                (
+                                    "HTTP/1.1 409 Conflict",
+                                    serde_json::to_string(&err).unwrap_or_default(),
+                                )
+                            }
+                            _ => {
+                                assert_eq!(parsed.expected_price_version, Some(4));
+                                assert_eq!(
+                                    parsed.expected_owner_agent_id.as_deref(),
+                                    Some(owner.as_str())
+                                );
+                                assert_eq!(parsed.admission, Some(AccessAdmissionKind::First));
+                                assert_eq!(parsed.expected_membership_rev.as_deref(), Some("0"));
+                                let dto = AccessPassDto {
+                                    kind: AccessPlaceKind::Group,
+                                    target_id: grp.clone(),
+                                    agent_id: payer.clone(),
+                                    recipient_agent_id: owner.clone(),
+                                    pay_to: pay_to.to_string(),
+                                    mode: GroupPayMode::PaidSubscription,
                                     amount_cents: 500,
                                     asset: "USDC".to_string(),
-                                    network: Some("eip155:8453".to_string()),
-                                    pay_mode: Some("paid_subscription".to_string()),
-                                    period_days: Some(30),
-                                    owner_agent_id: Some(owner.clone()),
-                                    price_version: Some(4),
-                                    admission: Some("first".to_string()),
-                                    membership_rev: Some("0".to_string()),
-                                    rules_version: Some(0),
-                                    admin_must_add: None,
-                                    reply_price_cents: None,
-                                    reply_within_hours: None,
-                                },
-                            );
-                            details.statements_b64 = Some(statements);
-                            let err =
-                                ApiErrorBody::new(ErrorCode::PaymentRequired, "payment required")
-                                    .with_details(details);
-                            (
-                                "HTTP/1.1 402 Payment Required",
-                                serde_json::to_string(&err).unwrap_or_default(),
-                            )
+                                    tx_hash: "0xabc123def456".to_string(),
+                                    paid_at_ms: 1_900_000_000_000,
+                                    expires_at_ms: Some(1_902_592_000_000),
+                                    receipt_only: false,
+                                    terminal_receipt_reason: None,
+                                    receipt_sha384_hex: None,
+                                };
+                                (
+                                    "HTTP/1.1 200 OK",
+                                    serde_json::to_string(&dto).unwrap_or_default(),
+                                )
+                            }
                         }
-                        2 => {
-                            let err = ApiErrorBody::new(
-                                ErrorCode::ServiceUnavailable,
-                                "facilitator temporary outage",
-                            );
-                            (
-                                "HTTP/1.1 503 Service Unavailable",
-                                serde_json::to_string(&err).unwrap_or_default(),
-                            )
-                        }
-                        3 => {
-                            let err = ApiErrorBody::new(
-                                ErrorCode::OperationPending,
-                                "settlement pending",
-                            )
-                            .with_details(ErrorDetailsDto::operation_pending("settlement"));
-                            (
-                                "HTTP/1.1 409 Conflict",
-                                serde_json::to_string(&err).unwrap_or_default(),
-                            )
-                        }
-                        4 => {
-                            let err = ApiErrorBody::new(ErrorCode::StaleVersion, "price changed")
-                                .with_details(ErrorDetailsDto::stale_version("access_price", 5));
-                            (
-                                "HTTP/1.1 409 Conflict",
-                                serde_json::to_string(&err).unwrap_or_default(),
-                            )
-                        }
-                        _ => {
-                            let parsed: PayAccessRequestDto =
-                                serde_json::from_slice(&body).unwrap_or_default();
-                            assert_eq!(parsed.expected_price_version, Some(4));
-                            assert_eq!(
-                                parsed.expected_owner_agent_id.as_deref(),
-                                Some(owner.as_str())
-                            );
-                            assert_eq!(parsed.admission, Some(AccessAdmissionKind::First));
-                            assert_eq!(parsed.expected_membership_rev.as_deref(), Some("0"));
-                            let dto = AccessPassDto {
-                                kind: AccessPlaceKind::Group,
-                                target_id: grp.clone(),
-                                agent_id: payer.clone(),
-                                recipient_agent_id: owner.clone(),
-                                pay_to: pay_to.to_string(),
-                                mode: GroupPayMode::PaidSubscription,
-                                amount_cents: 500,
-                                asset: "USDC".to_string(),
-                                tx_hash: "0xabc123def456".to_string(),
-                                paid_at_ms: 1_900_000_000_000,
-                                expires_at_ms: Some(1_902_592_000_000),
-                                receipt_only: false,
-                                terminal_receipt_reason: None,
-                                receipt_sha384_hex: None,
-                            };
-                            (
-                                "HTTP/1.1 200 OK",
-                                serde_json::to_string(&dto).unwrap_or_default(),
-                            )
-                        }
-                    },
+                    }
                     ("GET", p) if p == format!("/v1/groups/{grp}/membership") => {
                         if m == 5 {
                             let err = ApiErrorBody::new(

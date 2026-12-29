@@ -1,8 +1,9 @@
 //! What this device checks about the group that hg hands it, before it joins by itself with an
 //! External Commit, and what it says after such a join.
 //!
-//! 1. The group's statements are signed by the group owner that this device knows, and are no older
-//!    than the ones that it holds.
+//! 1. The group's statements are signed by the group owner that this device knows, or by an admin that
+//!    took over when that one deleted its account (proven against the roles this device holds). They
+//!    are no older than the ones that it holds.
 //! 2. A device that still has the group's state, and that nobody told to join, accounts for every
 //!    device in the group. Otherwise the server could say that the history is gone, and hand out the
 //!    group that a refused commit made.
@@ -17,6 +18,7 @@ use crate::blocking_io::run_blocking;
 use crate::client::CliError;
 use crate::community_grant_join::verify_rejoin_agent_community_grant;
 use crate::ctx::Ctx;
+use crate::group_commit_judge::named;
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
 use crate::key_check::judge::{AcceptedAs, LeafVerdict};
 use crate::key_check::refusal::{self, listed};
@@ -25,7 +27,7 @@ use crate::mls_sync::MlsSession;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_crypto::{
     AgentIdentity, CommunityRuleAdmits, MlsDeviceBindingCredential, MlsParts,
-    MlsTreeLeafCredential, SigningDevice, verify_bound_mls_credential,
+    MlsTreeLeafCredential, SigningDevice, check_group_owner_after, verify_bound_mls_credential,
 };
 use bba_proto::{IdKind, format_typed_id, parse_typed_id};
 use serde_json::{Value, json};
@@ -55,20 +57,61 @@ enum Handed {
     },
 }
 
-fn compare(group_id: u64, held: &GroupStatementsInForce, handed: &MlsParts) -> Handed {
+fn compare(
+    group_id: u64,
+    held: &GroupStatementsInForce,
+    known: Option<&AgentIdentity>,
+    remembered: impl Fn(u64) -> Option<AgentIdentity>,
+    handed: &MlsParts,
+) -> Handed {
     let shown = apply_group_statements(group_id, &GroupStatementsInForce::default(), None, handed);
     let shown = shown.in_force;
     let (known_roles, shown_roles) = match (&held.roles, &shown.roles) {
         (None, None) => return Handed::NoRoles,
         (Some(_), None) => return Handed::Older,
-        (None, Some(_)) => return Handed::InForce(Box::new(shown)),
+        (None, Some(shown_roles)) => {
+            if let Some(expected) = known
+                && shown_roles.parsed.owner != *expected
+            {
+                return Handed::OtherOwner {
+                    known: *expected,
+                    shown: shown_roles.parsed.owner,
+                };
+            }
+            return Handed::InForce(Box::new(shown));
+        }
         (Some(known), Some(shown)) => (known, shown),
     };
-    if known_roles.parsed.owner != shown_roles.parsed.owner {
-        return Handed::OtherOwner {
-            known: known_roles.parsed.owner,
-            shown: shown_roles.parsed.owner,
-        };
+    if known_roles.parsed.owner == shown_roles.parsed.owner {
+        if let Some(expected) = known
+            && *expected != shown_roles.parsed.owner
+        {
+            return Handed::OtherOwner {
+                known: *expected,
+                shown: shown_roles.parsed.owner,
+            };
+        }
+    } else {
+        if let Some(expected) = known
+            && *expected != known_roles.parsed.owner
+            && *expected != shown_roles.parsed.owner
+        {
+            return Handed::OtherOwner {
+                known: *expected,
+                shown: shown_roles.parsed.owner,
+            };
+        }
+        let deletion = shown_roles.owner_deletion.as_ref();
+        let remembered_ok = remembered(shown_roles.parsed.owner.agent_id)
+            .is_none_or(|rem| rem == shown_roles.parsed.owner);
+        if !remembered_ok
+            || check_group_owner_after(&known_roles.parsed, &shown_roles.parsed, deletion).is_err()
+        {
+            return Handed::OtherOwner {
+                known: known_roles.parsed.owner,
+                shown: shown_roles.parsed.owner,
+            };
+        }
     }
     // The newest of both. When that isn't what the GroupInfo carries, the GroupInfo is behind.
     let newest = apply_group_statements(group_id, held, None, handed).in_force;
@@ -158,10 +201,19 @@ impl MlsSession {
         handed: &MlsParts,
     ) -> Result<GroupStatementsInForce, CliError> {
         let held = self.statements_in_force(channel_id).await?;
+        let known = self.known_group_owner(channel_id, &held).await?;
         let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
+        let keys = self.remembered_identities.clone();
         let handed = handed.clone();
         let compared = run_blocking("compare the statements of a group", move || {
-            Ok(compare(group_id, &held, &handed))
+            let remembered = |agent| Some(named(agent, *keys.get(&agent)?));
+            Ok(compare(
+                group_id,
+                &held,
+                known.as_ref(),
+                remembered,
+                &handed,
+            ))
         })
         .await?;
         match compared {

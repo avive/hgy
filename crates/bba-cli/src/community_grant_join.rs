@@ -6,7 +6,8 @@ use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::group_invite_check::{
-    InviteUse, remember_owner_before_payment, require_remembered_owner,
+    InviteUse, PaymentOwnerClaims, challenge_owner_agent_id, check_payment_roles_owner,
+    has_known_group_owner,
 };
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements, local_device_proof};
 use crate::key_check::refusal::{self, StoppedCommand};
@@ -285,14 +286,11 @@ pub(crate) async fn check_community_grant_join_eligibility(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
     self_agent_raw: u64,
-    invite_token: Option<&str>,
     statements_b64: Option<&str>,
+    owner_claims: PaymentOwnerClaims<'_>,
     source: StatementCheckSource,
     surface: JoinCheckSurface,
 ) -> Result<(), CliError> {
-    if invite_token.is_some() {
-        return Ok(());
-    }
     let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
     let in_force = verify_card_statements(chn_raw, statements_b64)
         .await?
@@ -304,7 +302,7 @@ pub(crate) async fn check_community_grant_join_eligibility(
                     ctx,
                     channel_id,
                     self_agent_raw,
-                    None,
+                    owner_claims,
                     false,
                     false,
                     surface,
@@ -312,22 +310,35 @@ pub(crate) async fn check_community_grant_join_eligibility(
                 .await
             }
             StatementCheckSource::GroupInfo => {
+                if surface.pays().is_some() && has_known_group_owner(ctx, channel_id).await? {
+                    return Err(refusal::no_signed_roles_in(channel_id, surface.stop()));
+                }
                 if has_independent_way_in(ctx, channel_id).await? {
                     return Ok(());
                 }
                 Err(refusal::no_signed_roles_in(channel_id, surface.stop()))
             }
-            StatementCheckSource::DirectoryCardAfter404 => Ok(()),
+            StatementCheckSource::DirectoryCardAfter404 => {
+                if surface.pays().is_some() && has_known_group_owner(ctx, channel_id).await? {
+                    return Err(refusal::no_signed_roles_in(channel_id, surface.stop()));
+                }
+                Ok(())
+            }
         };
     };
     if let Some(used_for) = surface.pays() {
-        let (owner, outcome) = (roles.parsed.owner, used_for.did_not_happen());
-        if surface == JoinCheckSurface::GroupPay {
-            remember_owner_before_payment(ctx, channel_id, owner, outcome).await?;
-        } else {
-            // The join that follows the payment remembers it.
-            require_remembered_owner(ctx, channel_id, &owner, outcome).await?;
-        }
+        let outcome = used_for.did_not_happen();
+        // `GroupPay` remembers an unknown owner before payment; `PaidJoin` lets the join that
+        // follows remember it.
+        check_payment_roles_owner(
+            ctx,
+            channel_id,
+            roles,
+            owner_claims,
+            surface == JoinCheckSurface::GroupPay,
+            outcome,
+        )
+        .await?;
     }
     if roles.parsed.holder_of(self_agent_raw, 0).is_some()
         || in_force
@@ -341,7 +352,7 @@ pub(crate) async fn check_community_grant_join_eligibility(
             ctx,
             channel_id,
             self_agent_raw,
-            None,
+            owner_claims,
             false,
             false,
             surface,
@@ -400,14 +411,11 @@ pub(crate) async fn check_group_pay_community_grant_via_group_info(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
     self_agent_raw: u64,
-    invite_token: Option<&str>,
+    owner_claims: PaymentOwnerClaims<'_>,
     allow_directory_fallback: bool,
     allow_settlement_pending: bool,
     surface: JoinCheckSurface,
 ) -> Result<(), CliError> {
-    if invite_token.is_some() {
-        return Ok(());
-    }
     let gi_path = format!(
         "/v1/groups/{}/mls/group-info?intent=join&with=statements",
         percent_encode(channel_id)
@@ -423,8 +431,8 @@ pub(crate) async fn check_group_pay_community_grant_via_group_info(
                 ctx,
                 channel_id,
                 self_agent_raw,
-                None,
                 view.statements_b64.as_deref(),
+                owner_claims,
                 StatementCheckSource::GroupInfo,
                 surface,
             )
@@ -440,12 +448,18 @@ pub(crate) async fn check_group_pay_community_grant_via_group_info(
                 .details
                 .as_deref()
                 .and_then(|d| d.statements_b64.as_deref());
+            let gi_claims = PaymentOwnerClaims {
+                challenge_owner: owner_claims
+                    .challenge_owner
+                    .or_else(|| challenge_owner_agent_id(&err)),
+                saved_quote_owner: owner_claims.saved_quote_owner,
+            };
             check_community_grant_join_eligibility(
                 ctx,
                 channel_id,
                 self_agent_raw,
-                None,
                 statements_b64,
+                gi_claims,
                 StatementCheckSource::GroupInfo,
                 surface,
             )
@@ -467,6 +481,7 @@ pub(crate) async fn check_group_pay_community_grant_via_group_info(
                     ctx,
                     channel_id,
                     self_agent_raw,
+                    owner_claims,
                     false,
                     surface,
                 )
@@ -488,6 +503,7 @@ pub(crate) async fn check_directory_card_community_grant(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
     self_agent_raw: u64,
+    owner_claims: PaymentOwnerClaims<'_>,
     include_request_to_join: bool,
     surface: JoinCheckSurface,
 ) -> Result<(), CliError> {
@@ -509,6 +525,25 @@ pub(crate) async fn check_directory_card_community_grant(
         }
         Err(err) => return Err(err),
     };
+    if let Some(used_for) = surface.pays() {
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
+        let in_force = verify_card_statements(chn_raw, card.statements_b64.as_deref())
+            .await?
+            .unwrap_or_default();
+        if let Some(roles) = in_force.roles.as_ref() {
+            check_payment_roles_owner(
+                ctx,
+                channel_id,
+                roles,
+                owner_claims,
+                false,
+                used_for.did_not_happen(),
+            )
+            .await?;
+        } else if has_known_group_owner(ctx, channel_id).await? {
+            return Err(refusal::no_signed_roles_in(channel_id, surface.stop()));
+        }
+    }
     if !include_request_to_join && card.directory_join_mode == DirectoryJoinMode::RequestToJoin {
         return Ok(());
     }
@@ -528,8 +563,8 @@ pub(crate) async fn check_directory_card_community_grant(
         ctx,
         channel_id,
         self_agent_raw,
-        None,
         card.statements_b64.as_deref(),
+        owner_claims,
         StatementCheckSource::DirectoryCardAfter404,
         surface,
     )

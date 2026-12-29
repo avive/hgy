@@ -24,13 +24,18 @@
 //!
 //! **A rejoin by External Commit**
 //! 1. and 2. Done before the commit, when the walk that merges found a gap, a commit it can't apply
-//!    or its own removal, unless `--skip-unread` gave the messages up. These rejoins skip them, and
-//!    the unread messages of the old epoch are lost: from the walk that defers, by `group join` and
-//!    `social stream join`, of a group that is inactive here, and after pruned history. hg refuses the
-//!    rejoin of a state bundle while a newer message waits.
+//!    or its own removal, unless `--skip-unread` gave the messages up. These rejoins skip them
+//!    before the commit, and the unread messages of the old epoch are lost: from the walk that
+//!    defers, by `group join` (except a lapsed member's rejoin by an invite link, which saves the
+//!    old epoch's unread messages in step 5 once hg accepts the commit, because hg refused reads
+//!    with `402` before that) and `social stream join`, of a group that is inactive here, and
+//!    after pruned history. hg refuses the rejoin of a state bundle while a newer message waits.
 //! 3. Capture the documents.
 //! 4. Decrypt the staged messages.
-//! 5. Post, on a separate copy of the state.
+//! 5. Post, on a separate copy of the state. When a lapsed member rejoins by an invite link after
+//!    a `402`, do 1 and 2 here with the old keys once hg answers `200` (saving timer messages into
+//!    the local kept store as well, since no staged commit can defer to a read); if fetching still
+//!    fails after retries, warn on stderr and go on.
 //! 6. Take over the new group. Mark the state bundle.
 //! 7. Save. Decrypt the staged messages of the new epoch, mark the documents, save again.
 //!

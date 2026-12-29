@@ -383,6 +383,8 @@ async fn vote_note_pay_device_and_item_writes_emit_plain_text_and_neutralize_hos
     let srv_clean_pass = clean_pass_dto.clone();
     let srv_terminal_pass = terminal_pass_dto.clone();
     let srv_clean_membership = clean_membership_dto.clone();
+    let srv_group_statements =
+        crate::common::owned_group::mock_open_group_statements_b64(&bob_id, &grp_id);
 
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
     let mut tasks = JoinSet::new();
@@ -497,13 +499,23 @@ async fn vote_note_pay_device_and_item_writes_emit_plain_text_and_neutralize_hos
                     } else if method == "POST"
                         && path_no_query == format!("/v1/groups/{srv_grp}/access/pay")
                     {
-                        match srv_pay_mode.load(Ordering::SeqCst) {
+                        let parsed: bba_proto::PayAccessRequestDto =
+                            serde_json::from_slice(&body_buf).unwrap_or_default();
+                        let empty_proof = parsed
+                            .payment_proof
+                            .as_deref()
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .is_empty();
+                        let mode_now = srv_pay_mode.load(Ordering::SeqCst);
+                        let effective_mode = if empty_proof && matches!(mode_now, 2 | 3) {
+                            1
+                        } else {
+                            mode_now
+                        };
+                        match effective_mode {
                             1 => {
-                                let err = ApiErrorBody::new(
-                                    ErrorCode::PaymentRequired,
-                                    "payment required",
-                                )
-                                .with_details(ErrorDetailsDto::payment_challenge(
+                                let mut details = ErrorDetailsDto::payment_challenge(
                                     ErrorChallengeDetailsDto {
                                         pay_to: Some(pay_to.to_string()),
                                         amount_cents: 500,
@@ -520,7 +532,13 @@ async fn vote_note_pay_device_and_item_writes_emit_plain_text_and_neutralize_hos
                                         reply_price_cents: None,
                                         reply_within_hours: None,
                                     },
-                                ));
+                                );
+                                details.statements_b64 = Some(srv_group_statements.clone());
+                                let err = ApiErrorBody::new(
+                                    ErrorCode::PaymentRequired,
+                                    "payment required",
+                                )
+                                .with_details(details);
                                 (402, serde_json::to_vec(&err).unwrap_or_default())
                             }
                             3 => {

@@ -201,6 +201,10 @@ async fn spawn_mock(
     let (stop_tx, mut stop_rx) = mpsc::channel::<()>(4);
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
+        let pay_statements_b64 = crate::common::owned_group::mock_open_group_statements_b64(
+            &cfg.pay_pass.recipient_agent_id,
+            &cfg.pay_channel_id,
+        );
         loop {
             let mut stream = tokio::select! {
                 _ = stop_rx.recv() => break,
@@ -310,11 +314,37 @@ async fn spawn_mock(
                     .unwrap_or_default(),
                 ),
                 ("POST", p) if p == pay_path => {
-                    extra_headers = format!("PAYMENT-RESPONSE: {}\r\n", cfg.payment_response_b64);
-                    (
-                        StatusCode::OK,
-                        serde_json::to_vec(&cfg.pay_pass).unwrap_or_default(),
+                    let parsed = serde_json::from_slice::<bba_proto::PayAccessRequestDto>(
+                        &buf[body_start..body_start + content_len],
                     )
+                    .unwrap_or_default();
+                    if parsed
+                        .payment_proof
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                    {
+                        (
+                            StatusCode::PAYMENT_REQUIRED,
+                            serde_json::to_vec(&json!({
+                                "code": "PAYMENT_REQUIRED",
+                                "message": "payment required",
+                                "retryable": false,
+                                "details": {
+                                    "statements_b64": pay_statements_b64,
+                                },
+                            }))
+                            .unwrap_or_default(),
+                        )
+                    } else {
+                        extra_headers =
+                            format!("PAYMENT-RESPONSE: {}\r\n", cfg.payment_response_b64);
+                        (
+                            StatusCode::OK,
+                            serde_json::to_vec(&cfg.pay_pass).unwrap_or_default(),
+                        )
+                    }
                 }
                 ("GET", "/v1/groups/invites") => (StatusCode::OK, br#"{"invites":[]}"#.to_vec()),
                 ("GET", p) if p == membership_path => (

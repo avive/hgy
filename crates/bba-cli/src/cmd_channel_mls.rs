@@ -583,8 +583,8 @@ pub(crate) async fn cmd_channel_join(
                     session
                         .validate_local_group_before_fresh_pay(&channel_id)
                         .await?;
+                    session.lend_remembered_keys_async(&mut ctx).await?;
                     if link.is_none() {
-                        session.lend_remembered_keys_async(&mut ctx).await?;
                         check_open_invite(&mut ctx, &channel_id, InviteUse::PayAndJoin).await?;
                     }
                     let link_proof =
@@ -592,6 +592,7 @@ pub(crate) async fn cmd_channel_join(
                             &mut ctx,
                             &channel_id,
                             link,
+                            Some(&pay.quote.owner_agent_id),
                         )
                         .await
                         {
@@ -674,42 +675,72 @@ pub(crate) async fn cmd_channel_join(
             if is_explained {
                 return Err(err);
             }
-            if link.is_none()
-                && err.parsed_from_api_error
-                && let Some(payer_raw) = ctx
+            if err.parsed_from_api_error
+                && (err.server_http_status == Some(402)
+                    || err.body.code == ErrorCode::PaymentRequired)
+            {
+                session.lend_remembered_keys_async(&mut ctx).await?;
+                err = crate::mls_sync_commits::fetch_group_info_quote_for_402(
+                    &mut ctx,
+                    &channel_id,
+                    link.map(|link| link.token),
+                    &err,
+                )
+                .await?;
+                if let Some(link) = link {
+                    crate::invite_link::check_before_payment(
+                        &mut ctx,
+                        &channel_id,
+                        link,
+                        &err,
+                        None,
+                        JoinCheckSurface::PaidJoin,
+                    )
+                    .await?;
+                } else if let Some(payer_raw) = ctx
                     .ks
                     .agent_id
                     .as_deref()
                     .and_then(|s| parse_typed_id(IdKind::Agent, s).ok())
-            {
-                if err.server_http_status == Some(402)
-                    || err.body.code == ErrorCode::PaymentRequired
                 {
                     let statements_b64 = err
                         .body
                         .details
                         .as_deref()
                         .and_then(|d| d.statements_b64.as_deref());
+                    let owner_claims = crate::group_invite_check::PaymentOwnerClaims {
+                        challenge_owner: crate::group_invite_check::challenge_owner_agent_id(&err),
+                        saved_quote_owner: None,
+                    };
                     crate::community_grant_join::check_community_grant_join_eligibility(
                         &mut ctx,
                         &channel_id,
                         payer_raw,
-                        None,
                         statements_b64,
+                        owner_claims,
                         crate::community_grant_join::StatementCheckSource::GroupInfo,
                         crate::community_grant_join::JoinCheckSurface::PaidJoin,
                     )
                     .await?;
-                } else if matches!(err.server_http_status, Some(403 | 404)) {
-                    crate::community_grant_join::check_directory_card_community_grant(
-                        &mut ctx,
-                        &channel_id,
-                        payer_raw,
-                        true,
-                        crate::community_grant_join::JoinCheckSurface::FreeJoin,
-                    )
-                    .await?;
                 }
+            } else if link.is_none()
+                && err.parsed_from_api_error
+                && matches!(err.server_http_status, Some(403 | 404))
+                && let Some(payer_raw) = ctx
+                    .ks
+                    .agent_id
+                    .as_deref()
+                    .and_then(|s| parse_typed_id(IdKind::Agent, s).ok())
+            {
+                crate::community_grant_join::check_directory_card_community_grant(
+                    &mut ctx,
+                    &channel_id,
+                    payer_raw,
+                    crate::group_invite_check::PaymentOwnerClaims::default(),
+                    true,
+                    crate::community_grant_join::JoinCheckSurface::FreeJoin,
+                )
+                .await?;
             }
             crate::admin_must_add::say_it_in_the_quote(
                 &mut ctx,
@@ -956,16 +987,36 @@ pub(crate) async fn join_channel_mls_group(
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
                 (g, "external_commit")
             }
-            Err(err) if is_no_longer_in_group(&err) => {
+            Err(err)
+                if is_no_longer_in_group(&err)
+                    || (join.link.is_some()
+                        && err.parsed_from_api_error
+                        && (err.server_http_status == Some(402)
+                            || err.body.code == ErrorCode::PaymentRequired)) =>
+            {
                 // Local `mls-state.enc` holds a stale pre-removal or pruned-epoch state for this
-                // group; capture any live docs at the outgoing epoch first, then rejoin cleanly
-                // at the latest epoch via External Commit. (Outer signature failures or
-                // unsupported signing_domain remain fail-closed.)
+                // group (or a lapsed local state while the caller supplied an invite link, which
+                // `/mls/commits` never sees). Capture any live docs at the outgoing epoch first,
+                // then rejoin via External Commit so `GET /mls/group-info` carries
+                // `X-BBA-Invite-Token` — admitting a complimentary owner link directly or
+                // returning the link-specific `402` (with statements and accurate
+                // `admin_must_add`). (Outer signature failures or unsupported signing_domain
+                // remain fail-closed.)
+                let mut rejoin = join;
+                if err.parsed_from_api_error
+                    && (err.server_http_status == Some(402)
+                        || err.body.code == ErrorCode::PaymentRequired)
+                {
+                    // Reads were refused with `402` until hg accepts a complimentary invite-link
+                    // External Commit; save the old epoch's unread messages right after `200 OK`
+                    // before the new group replaces the old keys.
+                    rejoin.keep_unread_after_accept = true;
+                }
                 let staged_doc_marks = session
                     .capture_docs_before_external_commit(ctx, channel_id)
                     .await?;
                 let g = session
-                    .replace_group_by_external_commit(ctx, channel_id, &staged_doc_marks, join)
+                    .replace_group_by_external_commit(ctx, channel_id, &staged_doc_marks, rejoin)
                     .await?
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
                 (g, "external_commit")

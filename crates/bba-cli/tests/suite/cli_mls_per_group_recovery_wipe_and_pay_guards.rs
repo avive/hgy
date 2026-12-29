@@ -949,7 +949,16 @@ async fn paid_join_validates_indexed_target_group_before_pay_and_releases_spend_
         loaded.persist_self_groups_locked(&gmap, pass, 10_050, &lock)?;
     }
 
+    let group_statements_b64 = bba_proto::b64_encode(
+        &bba_crypto::encode_group_statements(&crate::common::signed_group::first_statements(
+            &own_ks,
+            &chn_group,
+            bba_crypto::JoinSetting::Open,
+        ))
+        .expect("encode chn_group statements"),
+    );
     let owner_c = owner_agent_id.clone();
+    let chn_group_c = chn_group.clone();
     let chn_stream_c = chn_stream.clone();
     let chn_unindexed_c = chn_unindexed.clone();
     let agent_c = agent_id.clone();
@@ -959,6 +968,8 @@ async fn paid_join_validates_indexed_target_group_before_pay_and_releases_spend_
         while let Ok((mut stream, _)) = listener.accept().await {
             let req_tx = req_tx.clone();
             let owner = owner_c.clone();
+            let chn_group = chn_group_c.clone();
+            let chn_group_statements = group_statements_b64.clone();
             let chn_stream = chn_stream_c.clone();
             let chn_unindexed = chn_unindexed_c.clone();
             let agent = agent_c.clone();
@@ -1009,10 +1020,13 @@ async fn paid_join_validates_indexed_target_group_before_pay_and_releases_spend_
                             .strip_prefix("/v1/groups/")
                             .and_then(|rest| rest.split('/').next())
                             .unwrap_or(&chn_unindexed);
-                        let statements_b64 =
+                        let statements_b64 = if req_chn == chn_group {
+                            chn_group_statements
+                        } else {
                             crate::common::owned_group::mock_open_group_statements_b64(
                                 &owner, req_chn,
-                            );
+                            )
+                        };
                         (
                             "HTTP/1.1 402 Payment Required",
                             serde_json::json!({
@@ -1085,7 +1099,7 @@ async fn paid_join_validates_indexed_target_group_before_pay_and_releases_spend_
         Ok(())
     };
 
-    let seed_group_quote = |target_id: &str| {
+    let seed_group_quote = |target_id: &str, quote_owner: &str| {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -1098,7 +1112,7 @@ async fn paid_join_validates_indexed_target_group_before_pay_and_releases_spend_
                 place_kind: AccessPlaceKind::Group,
                 target_id: target_id.to_string(),
                 target_slug: None,
-                owner_agent_id: owner_agent_id.clone(),
+                owner_agent_id: quote_owner.to_string(),
                 price_version: 1,
                 mode: GroupPayMode::PayToJoin,
                 period_days: None,
@@ -1116,9 +1130,9 @@ async fn paid_join_validates_indexed_target_group_before_pay_and_releases_spend_
             now,
         )
     };
-    seed_group_quote(&chn_group).map_err(|e| e.to_string())?;
-    seed_group_quote(&chn_stream).map_err(|e| e.to_string())?;
-    seed_group_quote(&chn_unindexed).map_err(|e| e.to_string())?;
+    seed_group_quote(&chn_group, &agent_id).map_err(|e| e.to_string())?;
+    seed_group_quote(&chn_stream, &owner_agent_id).map_err(|e| e.to_string())?;
+    seed_group_quote(&chn_unindexed, &owner_agent_id).map_err(|e| e.to_string())?;
 
     // Case 1: `hgy group join` on indexed `chn_group` whose `<grp>.enc` is missing ->
     // receipt-lookup runs first, then local lazy target validation fails BEFORE `/access/pay`

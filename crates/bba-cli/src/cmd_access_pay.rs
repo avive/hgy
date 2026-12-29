@@ -24,12 +24,16 @@ use crate::client::{
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_community::{normalize_community_target, now_unix_ms, push_fixed_badges};
 use crate::cmd_social_stream::own_stream;
-use crate::community_grant_join::JoinCheckSurface;
+use crate::community_grant_join::{JoinCheckSurface, verify_card_statements};
 use crate::ctx::Ctx;
-use crate::group_invite_check::{InviteUse, check_open_invite};
+use crate::group_invite_check::{
+    InviteUse, PaymentOwnerClaims, challenge_owner_agent_id, check_open_invite,
+    check_payment_roles_owner,
+};
 use crate::group_settings_statements::send_setting;
 use crate::group_statement_changes::SettingsChange;
 use crate::invite_link::{InviteLinkFlags, check_before_payment};
+use crate::key_check::refusal;
 use crate::mls_statements::ShownIn;
 use crate::pay_quotes::{
     keep_quote, load_and_verify_quote_for_proof_async, remove_pay_quote_async,
@@ -698,7 +702,7 @@ pub(crate) async fn cmd_access_pay(
                     && is_quote(&err)
                 {
                     let surface = JoinCheckSurface::GroupPay;
-                    check_before_payment(&mut ctx, &target_id, link, &err, surface).await?;
+                    check_before_payment(&mut ctx, &target_id, link, &err, None, surface).await?;
                 }
                 if place_kind == AccessPlaceKind::Group && link.is_none() {
                     if err.parsed_from_api_error
@@ -711,12 +715,16 @@ pub(crate) async fn cmd_access_pay(
                             .details
                             .as_deref()
                             .and_then(|d| d.statements_b64.as_deref());
+                        let owner_claims = PaymentOwnerClaims {
+                            challenge_owner: challenge_owner_agent_id(&err),
+                            saved_quote_owner: None,
+                        };
                         crate::community_grant_join::check_community_grant_join_eligibility(
                             &mut ctx,
                             &target_id,
                             payer_raw,
-                            None,
                             statements_b64,
+                            owner_claims,
                             crate::community_grant_join::StatementCheckSource::AccessPay402,
                             crate::community_grant_join::JoinCheckSurface::GroupPay,
                         )
@@ -728,6 +736,7 @@ pub(crate) async fn cmd_access_pay(
                             &mut ctx,
                             &target_id,
                             payer_raw,
+                            PaymentOwnerClaims::default(),
                             true,
                             crate::community_grant_join::JoinCheckSurface::GroupPay,
                         )
@@ -800,19 +809,19 @@ pub(crate) async fn cmd_access_pay(
             AccessPlaceKind::Group => parse_typed_id(IdKind::Channel, &quote.target_id),
             AccessPlaceKind::Community => parse_typed_id(IdKind::Community, &quote.target_id),
         }?;
-        // For a fresh group admission without an invite link, verify that a required signed community
-        // grant counts before reserving or settling payment (design doc 34 §5.3, design doc 35 §5).
-        // A quote that promised a renewal is asked again: the agent's keys may have been removed since,
-        // and then an admin must add it after the payment. For a payment by a link the server is asked
-        // again too: its answer has the statements that the link is checked against.
+        // For every group payment that has not already settled, re-read the terms of now (with
+        // signed statements) before dispatching the payment proof so:
+        // - invite-link proofs are checked against the current join rule and known owner,
+        // - renewals (including `admin_must_add`) and first payments without a link verify the
+        //   group owner in force (`remember_owner_before_payment`) before money moves, and
+        // - a quote that promised a renewal without `admin_must_add` stops if an admin must add
+        //   the agent by now.
+        // For a fresh group admission without an invite link, also verify open invites and any
+        // required signed community grant before settling (design doc 34 §5.3, design doc 35 §5).
         // Already-settled receipts skip these pre-checks so retries always recover their receipt.
         let needs_a_grant = link.is_none() && quote.admission == AccessAdmissionKind::First;
-        let promised_a_renewal =
-            quote.admission == AccessAdmissionKind::Renewal && !quote.admin_must_add;
         let mut link_proof = None;
-        if place_kind == AccessPlaceKind::Group
-            && (needs_a_grant || promised_a_renewal || link.is_some())
-        {
+        if place_kind == AccessPlaceKind::Group {
             let already_settled = crate::mls_sync_commits::lookup_channel_access_pay_receipt(
                 &mut ctx,
                 Some(&quote.target_id),
@@ -820,24 +829,67 @@ pub(crate) async fn cmd_access_pay(
             )
             .await?
             .is_some();
-            if !already_settled && (promised_a_renewal || link.is_some()) {
+            if !already_settled {
                 let place = (place_kind, quote.target_id.as_str(), target_raw);
-                if let Err(now) = ask_for_terms(&mut ctx, place, payer_raw, &extra_headers).await {
-                    let now = explained(&mut ctx, &quote.target_id, given_link, now).await;
-                    if let Some(link) = link
-                        && is_quote(&now)
-                    {
-                        let (id, surface) = (&quote.target_id, JoinCheckSurface::GroupPay);
-                        link_proof =
-                            check_before_payment(&mut ctx, id, link, &now, surface).await?;
+                match ask_for_terms(&mut ctx, place, payer_raw, &extra_headers).await {
+                    Ok(_) => {
+                        return Err(refusal::no_signed_roles_in(
+                            &quote.target_id,
+                            JoinCheckSurface::GroupPay.stop(),
+                        ));
                     }
-                    crate::admin_must_add::check_older_quote(
-                        &mut ctx,
-                        &quote.target_id,
-                        quote.admin_must_add,
-                        now,
-                    )
-                    .await?;
+                    Err(now) => {
+                        let now = explained(&mut ctx, &quote.target_id, given_link, now).await;
+                        if let Some(link) = link
+                            && is_quote(&now)
+                        {
+                            let (id, surface) = (&quote.target_id, JoinCheckSurface::GroupPay);
+                            link_proof = check_before_payment(
+                                &mut ctx,
+                                id,
+                                link,
+                                &now,
+                                Some(&quote.owner_agent_id),
+                                surface,
+                            )
+                            .await?;
+                        } else if link.is_none() && is_quote(&now) {
+                            let statements = now
+                                .body
+                                .details
+                                .as_deref()
+                                .and_then(|d| d.statements_b64.as_deref());
+                            let in_force = verify_card_statements(target_raw, statements)
+                                .await?
+                                .unwrap_or_default();
+                            let Some(roles) = in_force.roles.as_ref() else {
+                                return Err(refusal::no_signed_roles_in(
+                                    &quote.target_id,
+                                    JoinCheckSurface::GroupPay.stop(),
+                                ));
+                            };
+                            let owner_claims = PaymentOwnerClaims {
+                                challenge_owner: challenge_owner_agent_id(&now),
+                                saved_quote_owner: Some(&quote.owner_agent_id),
+                            };
+                            check_payment_roles_owner(
+                                &mut ctx,
+                                &quote.target_id,
+                                roles,
+                                owner_claims,
+                                true,
+                                InviteUse::Pay.did_not_happen(),
+                            )
+                            .await?;
+                        }
+                        crate::admin_must_add::check_older_quote(
+                            &mut ctx,
+                            &quote.target_id,
+                            quote.admin_must_add,
+                            now,
+                        )
+                        .await?;
+                    }
                 }
             }
             if !already_settled && needs_a_grant {
@@ -846,7 +898,10 @@ pub(crate) async fn cmd_access_pay(
                     &mut ctx,
                     &quote.target_id,
                     payer_raw,
-                    None,
+                    PaymentOwnerClaims {
+                        challenge_owner: None,
+                        saved_quote_owner: Some(&quote.owner_agent_id),
+                    },
                     true,
                     true,
                     crate::community_grant_join::JoinCheckSurface::GroupPay,

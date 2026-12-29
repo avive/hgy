@@ -5833,9 +5833,9 @@ impl MlsSession {
                                 ctx.passphrase,
                             )
                             .await?;
-                        self.keep_joined(ctx, &w.group_id, &in_force, &member_devices, None)
-                            .await?;
                         self.ensure_remembered_keys_file_async(ctx.passphrase)
+                            .await?;
+                        self.keep_joined(ctx, &w.group_id, &in_force, &member_devices, None)
                             .await?;
                         self.remember_owner_of_joined(&w.group_id, &in_force)
                             .await?;

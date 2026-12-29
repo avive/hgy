@@ -11,6 +11,9 @@ use crate::cmd_channel_join::{
 };
 use crate::community_grant_join::{JoinCheckSurface, verify_card_statements};
 use crate::ctx::Ctx;
+use crate::group_invite_check::{
+    PaymentOwnerClaims, challenge_owner_agent_id, check_payment_roles_owner, has_known_group_owner,
+};
 use crate::group_link::{derive_link_key, join_rule_names_link, joining_device, sign_link_join};
 use crate::group_statements::{GroupStatementsInForce, local_device_proof};
 use crate::key_check::judge::day_of;
@@ -163,6 +166,7 @@ pub(crate) async fn check_before_payment(
     channel_id: &str,
     link: InviteLink<'_>,
     quote: &CliError,
+    saved_quote_owner: Option<&str>,
     surface: JoinCheckSurface,
 ) -> Result<Option<String>, CliError> {
     let details = quote.body.details.as_deref();
@@ -170,29 +174,46 @@ pub(crate) async fn check_before_payment(
         .and_then(|details| details.challenge.as_ref())
         .and_then(|challenge| challenge.admission.as_deref())
         == Some("first");
+    let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
+    let statements = details.and_then(|details| details.statements_b64.as_deref());
+    let in_force = verify_card_statements(group_id, statements)
+        .await?
+        .unwrap_or_default();
+    let claims = PaymentOwnerClaims {
+        challenge_owner: challenge_owner_agent_id(quote),
+        saved_quote_owner,
+    };
+    let outcome = surface.stop().what_did_not_happen();
     if !is_first && link.secret.is_none() {
         if surface == JoinCheckSurface::PaidJoin
             && only_the_link_lets_it_in(ctx, channel_id).await?
         {
             return Err(secret_is_missing(surface));
         }
+        if let Some(roles) = in_force.roles.as_ref() {
+            check_payment_roles_owner(ctx, channel_id, roles, claims, false, outcome).await?;
+        } else if has_known_group_owner(ctx, channel_id).await? {
+            return Err(refusal::no_signed_roles_in(channel_id, surface.stop()));
+        }
         return Ok(None);
     }
-    let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
-    let statements = details.and_then(|details| details.statements_b64.as_deref());
-    let in_force = verify_card_statements(group_id, statements)
-        .await?
-        .unwrap_or_default();
     let Some(proven) = link.prove(&ctx.ks, group_id, &in_force, surface).await? else {
         let refused = refusal::link_not_in_join_rule(channel_id, surface.stop());
         if is_first || surface != JoinCheckSurface::GroupPay {
             return Err(refused);
         }
         if knows_owner(ctx, group_id, &in_force).await? {
+            if let Some(roles) = in_force.roles.as_ref() {
+                check_payment_roles_owner(ctx, channel_id, roles, claims, false, outcome).await?;
+            }
             return Ok(None);
         }
         return Err(refused.with_hint(RENEW_WITHOUT_THE_LINK));
     };
+    let Some(roles) = in_force.roles.as_ref() else {
+        return Err(refusal::no_signed_roles_in(channel_id, surface.stop()));
+    };
+    check_payment_roles_owner(ctx, channel_id, roles, claims, false, outcome).await?;
     if surface == JoinCheckSurface::GroupPay {
         // The join remembers it by itself, and its session holds this device's state.
         let store = ctx.remembered_keys().await?;

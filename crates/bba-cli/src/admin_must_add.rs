@@ -11,6 +11,7 @@ use crate::community_grant_join::JoinCheckSurface;
 use crate::ctx::Ctx;
 use crate::group_statements::GroupStatementsInForce;
 use crate::invite_link::{link_does_not_work, membership};
+use crate::mls_state::StoredKeys;
 use crate::mls_sync_commits::{
     ADMIN_ADD, channel_join_retry_without_proof_cmd, is_settlement_pending_conflict,
 };
@@ -122,7 +123,7 @@ fn if_a_request_waits(ctx: &Ctx<'_>, group_id: &str) -> String {
 }
 
 /// Whom the agent asks. It names the group owner only from the signed statements that this device has
-/// kept, never from an answer of the server.
+/// kept (or a succession verified against them), never from an unverified answer of the server.
 async fn whom_to_ask(ctx: &mut Ctx<'_>, group_id: &str) -> String {
     match kept_group_owner(ctx, group_id).await {
         Some(owner) => format!("Ask the group owner, `{owner}`,"),
@@ -135,7 +136,7 @@ async fn kept_group_owner(ctx: &mut Ctx<'_>, group_id: &str) -> Option<String> {
     let group_id = group_id.to_owned();
     let read = move || {
         let group_raw = parse_typed_id(IdKind::Channel, &group_id)?;
-        let owner = store
+        let Some(stmt_owner) = store
             .group_statements_store()
             .read(&group_id)?
             .and_then(|kept| {
@@ -148,8 +149,24 @@ async fn kept_group_owner(ctx: &mut Ctx<'_>, group_id: &str) -> Option<String> {
                 .ok()
             })
             .and_then(|in_force| in_force.roles)
-            .map(|roles| format_typed_id(IdKind::Agent, roles.parsed.owner.agent_id));
-        Ok::<_, CliError>(owner)
+            .map(|roles| roles.parsed.owner.agent_id)
+        else {
+            return Ok::<_, CliError>(None);
+        };
+        // If this device has already verified a group-owner succession against `<grp_id>.statements.enc`
+        // before re-entering the group, name the verified new owner rather than the deleted account.
+        let owner_id = match store.read()? {
+            StoredKeys::Ours(memory)
+                if memory.shared.group_owners_replaced.contains(&group_raw) =>
+            {
+                memory
+                    .group_owners
+                    .get(&group_raw)
+                    .map_or(stmt_owner, |owner| owner.agent_id)
+            }
+            _ => stmt_owner,
+        };
+        Ok(Some(format_typed_id(IdKind::Agent, owner_id)))
     };
     crate::blocking_io::run_blocking("the group owner", read)
         .await

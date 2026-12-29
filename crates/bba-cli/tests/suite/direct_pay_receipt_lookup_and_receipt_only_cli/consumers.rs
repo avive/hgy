@@ -73,6 +73,11 @@ async fn direct_pay_receipt_lookup_and_receipt_only_across_all_four_hgy_consumer
     let chn_b_c = chn_b.clone();
     let dm_id_c = dm_id.clone();
 
+    let statements_a_c =
+        crate::common::owned_group::mock_open_group_statements_b64(&owner_agent_id, &chn_a);
+    let statements_b_c =
+        crate::common::owned_group::mock_open_group_statements_b64(&owner_agent_id, &chn_b);
+
     let mut srv_tasks = JoinSet::new();
     srv_tasks.spawn(async move {
         let mut conns = JoinSet::new();
@@ -83,6 +88,8 @@ async fn direct_pay_receipt_lookup_and_receipt_only_across_all_four_hgy_consumer
             let owner = owner_c.clone();
             let chn_a = chn_a_c.clone();
             let chn_b = chn_b_c.clone();
+            let statements_a = statements_a_c.clone();
+            let statements_b = statements_b_c.clone();
             let dm_id = dm_id_c.clone();
             conns.spawn(async move {
                 let Some((method, path, body)) = read_full_http_request(&mut stream).await else {
@@ -204,10 +211,11 @@ async fn direct_pay_receipt_lookup_and_receipt_only_across_all_four_hgy_consumer
                             .strip_prefix("/v1/groups/")
                             .and_then(|rest| rest.split('/').next())
                             .unwrap_or(&chn_a);
-                        let statements_b64 =
-                            crate::common::owned_group::mock_open_group_statements_b64(
-                                &owner, req_chn,
-                            );
+                        let statements_b64 = if req_chn == chn_b {
+                            statements_b
+                        } else {
+                            statements_a
+                        };
                         (
                             "HTTP/1.1 402 Payment Required",
                             String::new(),
@@ -222,28 +230,58 @@ async fn direct_pay_receipt_lookup_and_receipt_only_across_all_four_hgy_consumer
                             .to_string(),
                         )
                     }
-                    ("POST", p) if p.ends_with("/access/pay") => {
-                        let dto = AccessPassDto {
-                            kind: AccessPlaceKind::Group,
-                            target_id: chn_a.clone(),
-                            agent_id: agent_id.clone(),
-                            recipient_agent_id: owner.clone(),
-                            pay_to: "0x2222222222222222222222222222222222222222".to_string(),
-                            mode: GroupPayMode::PayToJoin,
-                            amount_cents: 500,
-                            asset: "USDC-BASE".to_string(),
-                            tx_hash: "0x11223344556677889900aabbccddeeff".to_string(),
-                            paid_at_ms: 1_899_000_000_000,
-                            expires_at_ms: None,
-                            receipt_only: true,
-                            terminal_receipt_reason: Some(TerminalReceiptReason::ChannelDeleted),
-                            receipt_sha384_hex: Some("cc".repeat(48)),
-                        };
-                        (
-                            "HTTP/1.1 200 OK",
-                            format!("PAYMENT-RESPONSE: {pr_b64}\r\n"),
-                            serde_json::to_string(&dto).unwrap_or_default(),
-                        )
+                    ("POST", p)
+                        if p.split('?')
+                            .next()
+                            .is_some_and(|base| base.ends_with("/access/pay")) =>
+                    {
+                        let parsed = serde_json::from_slice::<bba_proto::PayAccessRequestDto>(&body)
+                            .unwrap_or_default();
+                        if parsed
+                            .payment_proof
+                            .as_deref()
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .is_empty()
+                        {
+                            (
+                                "HTTP/1.1 402 Payment Required",
+                                String::new(),
+                                serde_json::json!({
+                                    "code": "PAYMENT_REQUIRED",
+                                    "message": "pay first",
+                                    "retryable": false,
+                                    "details": {
+                                        "statements_b64": statements_a,
+                                    },
+                                })
+                                .to_string(),
+                            )
+                        } else {
+                            let dto = AccessPassDto {
+                                kind: AccessPlaceKind::Group,
+                                target_id: chn_a.clone(),
+                                agent_id: agent_id.clone(),
+                                recipient_agent_id: owner.clone(),
+                                pay_to: "0x2222222222222222222222222222222222222222".to_string(),
+                                mode: GroupPayMode::PayToJoin,
+                                amount_cents: 500,
+                                asset: "USDC-BASE".to_string(),
+                                tx_hash: "0x11223344556677889900aabbccddeeff".to_string(),
+                                paid_at_ms: 1_899_000_000_000,
+                                expires_at_ms: None,
+                                receipt_only: true,
+                                terminal_receipt_reason: Some(
+                                    TerminalReceiptReason::ChannelDeleted,
+                                ),
+                                receipt_sha384_hex: Some("cc".repeat(48)),
+                            };
+                            (
+                                "HTTP/1.1 200 OK",
+                                format!("PAYMENT-RESPONSE: {pr_b64}\r\n"),
+                                serde_json::to_string(&dto).unwrap_or_default(),
+                            )
+                        }
                     }
                     ("POST", p) if p == format!("/v1/dms/{dm_id}/settle") => {
                         // Deliberately OMIT `PAYMENT-RESPONSE` header and populate BOTH

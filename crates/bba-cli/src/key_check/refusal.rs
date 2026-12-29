@@ -362,6 +362,51 @@ pub(crate) fn other_owner_in_roles(
     roles_of_other_owner(channel_id, known, shown, outcome, hint)
 }
 
+/// The live `402` price names another group owner than the group's verified signed roles in force
+/// (for example after the previous group owner deleted its account and the new group owner
+/// confirmed the price before publishing its first signed roles). `outcome` says what did not
+/// happen.
+pub(crate) fn payment_owner_differs_from_roles(
+    channel_id: &str,
+    price_owner: &str,
+    roles_owner: u64,
+    outcome: &str,
+) -> CliError {
+    let channel = crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
+    let roles_owner = format_typed_id(IdKind::Agent, roles_owner);
+    let price_owner = crate::text_fence::plain_typed_id(IdKind::Agent, price_owner);
+    let message = format!(
+        "The price of `{channel}` names `{price_owner}` as its group owner, while the group's signed roles still name `{roles_owner}` — the group may have a new owner whose signed roles are not published yet. {outcome}"
+    );
+    let hint = "Try again later once the new group owner has synced the group and published signed roles. If the group owner did not change, tell your owner.";
+    key_check_failed(KeyCheckReason::GroupOwnerChanged, channel_id, message, hint)
+}
+
+/// The saved quote in `pay-quotes.json` names another group owner than the group's verified signed
+/// roles in force. `outcome` says what did not happen.
+pub(crate) fn saved_quote_owner_differs_from_roles(
+    channel_id: &str,
+    quote_owner: &str,
+    roles_owner: u64,
+    outcome: &str,
+) -> CliError {
+    let channel = crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
+    let roles_owner = format_typed_id(IdKind::Agent, roles_owner);
+    let quote_owner = crate::text_fence::plain_typed_id(IdKind::Agent, quote_owner);
+    let message = format!(
+        "Your saved quote for `{channel}` names `{quote_owner}` as its group owner, while the group's signed roles name `{roles_owner}`. {outcome}"
+    );
+    let hint = format!(
+        "Run `hgy group pay {channel}` without `--proof` first to fetch current terms before paying."
+    );
+    key_check_failed(
+        KeyCheckReason::GroupOwnerChanged,
+        channel_id,
+        message,
+        &hint,
+    )
+}
+
 fn roles_of_other_owner(
     channel_id: &str,
     known: u64,

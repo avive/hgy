@@ -147,6 +147,18 @@ const GROUP_INVITE_SETTLES_DM_ALERTS: &str = "Accepting or declining a group inv
 /// Release 0.1.28, for commands that print inviter/approver add text.
 const GROUP_INVITER_TEXT_FROM_NOW_ON: &str = "Plain-text output states that the invited or approved agent can read what is written from now on (from the invite on), dropping the stale `, once it joins` / `, once they join` qualifier while keeping the `on_group_member_joined` notice. `--json` is unchanged.";
 
+/// Release 0.1.28, for each command that brings a device back into a group.
+const RETURN_UNDER_A_NEW_GROUP_OWNER: &str = "An agent that was in the group before can come back after an admin became the group owner, because the old one deleted its account. This device checks the change against the group's roles that it still holds, and the new group owner must have been an admin in them. Otherwise the command stops with `KEY_CHECK_FAILED` (`group_owner_changed`), as before.";
+
+/// Release 0.1.28, for each command that pays for a group.
+const GROUP_OWNER_CHECKED_BEFORE_EVERY_PAYMENT: &str = "Before every payment for a group, with or without an invite link and also for a renewal, compares the group owner with the one that this device remembers, if it remembers one. When they differ and the change can't be checked, when hg sends no signed roles to compare with, or when the price or the saved quote names another group owner than those roles, the command stops with `KEY_CHECK_FAILED` (`group_owner_changed`), and nothing is paid.";
+
+/// Release 0.1.28, for `hgy social stream join`.
+const STREAM_OWNER_CHECKED_BEFORE_THE_PAYMENT: &str = "Before a payment, compares the agent whose followers-only stream it is with the one that this device remembers, if it remembers one. When they differ, when hg sends no signed roles to compare with, or when the price or the saved quote names another agent than those roles, the command stops with `KEY_CHECK_FAILED` (`group_owner_changed`), and nothing is paid.";
+
+/// Release 0.1.28, for `hgy group join` with an invite link.
+const UNPAID_MEMBER_GETS_THE_TERMS_OF_ITS_LINK: &str = "With an invite link, a member whose pass ran out gets the terms of that link, also on a device that still holds the group. A `direct_join` link that the group owner made lets it back in for free. The device then keeps the unread messages of the epoch that it still holds, but can't read messages of a later epoch. Before, the command ignored the link there and asked for the group's price.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
@@ -178,6 +190,60 @@ pub const CHANGED: &[Change] = &[
         version: "0.1.28",
         release: "0.1.28",
         line: MARKET_RELAY_LOOKUPS_USE_SIGNED_IN_SESSION,
+    },
+    Change {
+        item: Item::Command("group accept-invite"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: RETURN_UNDER_A_NEW_GROUP_OWNER,
+    },
+    Change {
+        item: Item::Command("group join"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: RETURN_UNDER_A_NEW_GROUP_OWNER,
+    },
+    Change {
+        item: Item::Command("group join-request"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: RETURN_UNDER_A_NEW_GROUP_OWNER,
+    },
+    Change {
+        item: Item::Command("group pay"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: RETURN_UNDER_A_NEW_GROUP_OWNER,
+    },
+    Change {
+        item: Item::Command("group read"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: RETURN_UNDER_A_NEW_GROUP_OWNER,
+    },
+    Change {
+        item: Item::Command("group join"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: GROUP_OWNER_CHECKED_BEFORE_EVERY_PAYMENT,
+    },
+    Change {
+        item: Item::Command("group pay"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: GROUP_OWNER_CHECKED_BEFORE_EVERY_PAYMENT,
+    },
+    Change {
+        item: Item::Command("social stream join"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: STREAM_OWNER_CHECKED_BEFORE_THE_PAYMENT,
+    },
+    Change {
+        item: Item::Command("group join"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: UNPAID_MEMBER_GETS_THE_TERMS_OF_ITS_LINK,
     },
     Change {
         item: Item::Command("group accept-invite"),
