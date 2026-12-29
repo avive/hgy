@@ -507,3 +507,209 @@ async fn live_dm_channel_lookup_avoids_double_fetch_and_negative_cache_poisoning
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn dlq_replay_pass1_decodes_sealed_items_once_off_async_thread_and_collects_live_groups() {
+    use bba_cli::hooks_state::{CallbackFailureRow, DlqMlsReplay, DlqRowBody, WatchDlqEntry};
+    use bba_cli::watch_dlq_copy::DlqSealedItemAuth;
+    use bba_cli::{PreopenedMlsRow, ServerClockAnchor, prepare_replay_dlq_pass1_async};
+    use bba_crypto::InboxRecoveryKeyCache;
+    use std::future::Future as _;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll, Waker};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let now_ms = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_millis(),
+    )
+    .expect("unix ms fits u64");
+    let origin = "https://hyperground.net";
+    let agent = format_typed_id(IdKind::Agent, 71_001);
+    let device = format_typed_id(IdKind::Device, 71_002);
+    let grp_live = format_typed_id(IdKind::Channel, 71_101);
+    let grp_expired = format_typed_id(IdKind::Channel, 71_102);
+    let evt_burned = format_typed_id(IdKind::Event, 71_201);
+    let msg_burned = format_typed_id(IdKind::Event, 71_202);
+    let evt_expired = format_typed_id(IdKind::Event, 71_203);
+    let evt_bad_body = format_typed_id(IdKind::Event, 71_204);
+    let pass = b"dlq-pass1-test-passphrase";
+
+    let mut seal_cache = InboxRecoveryKeyCache::default();
+    let make_sealed_row = |event_id: &str,
+                           body: String,
+                           retain_until_ms: Option<u64>,
+                           server_retain_until_ms: Option<u64>,
+                           cache: &mut InboxRecoveryKeyCache|
+     -> WatchDlqEntry {
+        let mut entry = WatchDlqEntry::callback_failure(CallbackFailureRow {
+            server_url: origin.to_string(),
+            agent_id: agent.clone(),
+            device_id: device.clone(),
+            event_id: event_id.to_string(),
+            route: "on_group_message".to_string(),
+            lane: "dm".to_string(),
+            prompt_injection_warnings: Vec::new(),
+            off_platform: Vec::new(),
+            body: DlqRowBody::SealedMls(body),
+            retain_until_ms,
+            server_retain_until_ms,
+            error: "hook exited 1".to_string(),
+            failed_at_ms: now_ms.saturating_sub(1_000),
+        });
+        let seal = DlqSealedItemAuth::seal_for(&entry, pass, Some(cache)).expect("seal deadlines");
+        entry.mls_replay = Some(DlqMlsReplay::SealedItem {
+            deadlines_seal: Some(seal),
+        });
+        entry
+    };
+
+    let burned_envelope = fenced(
+        &json!({
+            "event_id": evt_burned,
+            "lane": "dm",
+            "silent": false,
+            "created_at_ms": now_ms.saturating_sub(2_000),
+            "expires_at_ms": now_ms + 300_000,
+            "cipher_suite": "MlsPqCnsa2Level5",
+            "encapsulated_key_b64": "",
+            "ciphertext_b64": "AAEC",
+            "envelope_kind": "mls_group",
+            "context_id": grp_live,
+            "msg_id": msg_burned,
+            "burned_on_read": true,
+        })
+        .to_string(),
+    );
+    let expired_envelope = fenced(
+        &json!({
+            "event_id": evt_expired,
+            "lane": "dm",
+            "silent": false,
+            "created_at_ms": now_ms.saturating_sub(60_000),
+            "expires_at_ms": now_ms.saturating_sub(10_000),
+            "cipher_suite": "MlsPqCnsa2Level5",
+            "encapsulated_key_b64": "",
+            "ciphertext_b64": "AAEC",
+            "envelope_kind": "mls_group",
+            "context_id": grp_expired,
+            "burned_on_read": true,
+        })
+        .to_string(),
+    );
+
+    let earlier_deadline = now_ms + 60_000;
+    let later_deadline = now_ms + 120_000;
+    let live_primary = make_sealed_row(
+        &evt_burned,
+        burned_envelope.clone(),
+        Some(later_deadline),
+        Some(later_deadline),
+        &mut seal_cache,
+    );
+    let live_dup = make_sealed_row(
+        &evt_burned,
+        burned_envelope,
+        Some(earlier_deadline),
+        Some(earlier_deadline),
+        &mut seal_cache,
+    );
+    let live_dup_id = live_dup.entry_id.clone();
+    let expired_row = make_sealed_row(
+        &evt_expired,
+        expired_envelope,
+        Some(now_ms.saturating_sub(5_000)),
+        Some(now_ms.saturating_sub(5_000)),
+        &mut seal_cache,
+    );
+    let expired_row_id = expired_row.entry_id.clone();
+    // Authentic `deadlines_seal`, but `fenced_body` is plain text rather than a sealed MLS item:
+    // Pass 1 must still keep the row with `sealed: None` so Pass 2 refuses it fail-closed.
+    let bad_body_row = make_sealed_row(
+        &evt_bad_body,
+        fenced("not a sealed mls envelope"),
+        Some(later_deadline),
+        Some(later_deadline),
+        &mut seal_cache,
+    );
+
+    let mut replay_cache = InboxRecoveryKeyCache::default();
+    let clock = Some(ServerClockAnchor::from_unix_ms(now_ms));
+
+    // Poll once on the `current_thread` runtime before awaiting: a `spawn_blocking` worker yields
+    // `Poll::Pending` so sibling tasks keep making progress instead of blocking the async thread.
+    let sibling_ticks = Arc::new(AtomicUsize::new(0));
+    let ticks_bg = Arc::clone(&sibling_ticks);
+    let fut = prepare_replay_dlq_pass1_async(
+        vec![live_primary, live_dup, expired_row, bad_body_row],
+        pass,
+        clock,
+        &mut replay_cache,
+    );
+    tokio::pin!(fut);
+    let noop = Waker::noop();
+    let mut cx = Context::from_waker(noop);
+    let first_poll = fut.as_mut().poll(&mut cx);
+    assert!(
+        matches!(first_poll, Poll::Pending),
+        "Pass 1 DLQ batch decode/auth must run in spawn_blocking and yield Poll::Pending"
+    );
+
+    let (pass1_res, ()) = tokio::join!(fut, async move {
+        for _ in 0..8 {
+            ticks_bg.fetch_add(1, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+        }
+    });
+    assert_eq!(sibling_ticks.load(Ordering::SeqCst), 8);
+    let pass1 = pass1_res.expect("Pass 1 batch succeeds");
+
+    // Only live decoded `SealedItem` groups enter `mls_groups` (deduplicated; expired excluded).
+    assert_eq!(pass1.mls_groups, vec![grp_live.clone()]);
+    assert_eq!(pass1.expired_before_dispatch, 1);
+    assert!(pass1.removed_ids.contains(&expired_row_id));
+    assert_eq!(
+        pass1.finished_burned_watch_items,
+        vec![(grp_expired, evt_expired)]
+    );
+
+    assert_eq!(pass1.ready_items.len(), 2);
+    // Representative burned row carries the single pre-decoded `SealedInboxItemDto`, tightened
+    // earlier deadlines from its duplicate, and the duplicate's entry ID for joint retirement.
+    let rep = &pass1.ready_items[0];
+    assert_eq!(rep.entry.event_id, evt_burned);
+    assert_eq!(rep.duplicate_entry_ids, vec![live_dup_id]);
+    assert_eq!(
+        rep.burned_watch_item,
+        Some((grp_live.clone(), evt_burned.clone()))
+    );
+    match &rep.preopened {
+        PreopenedMlsRow::SealedItem {
+            deadlines,
+            checked,
+            sealed,
+        } => {
+            assert_eq!(deadlines.retain_until_ms, Some(earlier_deadline));
+            assert_eq!(deadlines.server_retain_until_ms, Some(earlier_deadline));
+            assert_eq!(checked.retain_until_ms, Some(earlier_deadline));
+            let dto = sealed.as_deref().expect("pre-decoded SealedInboxItemDto");
+            assert_eq!(dto.event_id, evt_burned);
+            assert_eq!(dto.context_id.as_deref(), Some(grp_live.as_str()));
+            assert_eq!(dto.msg_id.as_deref(), Some(msg_burned.as_str()));
+            assert_eq!(dto.burned_on_read, Some(true));
+        }
+        _ => panic!("expected PreopenedMlsRow::SealedItem for live burned row"),
+    }
+
+    // Mismatched-body row stays in `ready_items` with `sealed: None` so Pass 2 refuses fail-closed.
+    let bad = &pass1.ready_items[1];
+    assert_eq!(bad.entry.event_id, evt_bad_body);
+    assert_eq!(bad.burned_watch_item, None);
+    match &bad.preopened {
+        PreopenedMlsRow::SealedItem { sealed, .. } => assert!(sealed.is_none()),
+        _ => panic!("expected PreopenedMlsRow::SealedItem with sealed: None"),
+    }
+}

@@ -207,6 +207,10 @@ pub use cmd_commitments::run_commitments_terms_to_with_keychain_for_test;
 pub use cmd_device::{format_device_recover_plain, format_device_revoke_plain};
 #[cfg(feature = "test-doubles")]
 pub use cmd_market_trust::run_market_get_with_keychain_for_test;
+pub use cmd_watch::{
+    BurnedDedupKey, PreopenedMlsRow, QuarantineDeliveryKey, ReadyReplayItem, ReplayPass1Outcome,
+    prepare_replay_dlq_pass1_async,
+};
 pub use hooks_config::{
     DEFAULT_WAKE_DEBOUNCE_MS, WatchPayloadFormat, WatchRouteConfig, WatchRouteTarget,
     derive_wake_cursor_path, expand_user_path, expand_user_path_with_homes,
@@ -218,6 +222,7 @@ pub use hooks_runtime::{
     derive_wake_routine_path, dispatch_watch_route, generate_wake_id,
     resolve_authoritative_payment_details, resolve_watch_route_name,
 };
+pub use http_date::ServerClockAnchor;
 pub use inbox_decrypt::{
     InboxDecryptContext, is_mls_past_generation_error, is_mls_secret_reuse_or_own_error,
     mls_replay_pointer_text, mls_replay_pointer_text_for, mls_watch_pointer_text,
