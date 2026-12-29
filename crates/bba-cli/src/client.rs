@@ -5,11 +5,11 @@
 pub mod proxy_connect;
 pub use proxy_connect::{NetworkErrorKind, ProxyBypassReason, ProxyConfig, ProxyResolution};
 
+use crate::derive_pubkey_and_sign_request_in_worker;
 use crate::keystore::{
     LocalKeystoreState, normalize_server_origin, try_update_keystore_if_changed_within,
     update_keystore_if_changed,
 };
-use crate::sign_request_with_device;
 use bba_crypto::{
     ChallengeContext, CliCaBundleInspect, PqTlsProfile, TlsIssuerSlot, TlsLeafIssuer,
     build_cli_pq_tls_client_config, find_tls_unknown_issuer_error, inspect_cli_tls_ca_candidate,
@@ -2647,26 +2647,32 @@ impl BbaHttpClient {
             )
         })?;
 
-        let expected_signing_pubkey = ks
-            .device_signer()
-            .map_err(crate::keystore_err)?
-            .public_key_bytes()
-            .to_vec();
-
-        let sess_client = self.scoped_until(deadline)?;
-        let mut sess_req = AuthSessionRequestDto {
+        let _ = self
+            .scoped_until(deadline)
+            .map_err(CliError::mark_from_auth_ceremony)?;
+        let sess_req = AuthSessionRequestDto {
             challenge_id: chal.challenge_id,
             agent_id: agent_id_str.clone(),
             device_id: device_id_str.clone(),
             ..Default::default()
         };
-        sign_request_with_device(
+        let sign_fut = derive_pubkey_and_sign_request_in_worker(
             ks,
-            &mut sess_req,
-            &ChallengeContext {
+            sess_req,
+            ChallengeContext {
                 challenge_bytes: chal_bytes,
             },
-        )?;
+        );
+        let (expected_signing_pubkey, sess_req) = match deadline {
+            Some(dl) => tokio::time::timeout_at(tokio::time::Instant::from_std(dl), sign_fut)
+                .await
+                .unwrap_or_else(|_| Err(Self::client_deadline_timeout_error())),
+            None => sign_fut.await,
+        }
+        .map_err(CliError::mark_from_auth_ceremony)?;
+        let sess_client = self
+            .scoped_until(deadline)
+            .map_err(CliError::mark_from_auth_ceremony)?;
         let sess_fut = sess_client
             .post_json_trusted_auth::<_, AuthSessionResponseDto>("/v1/auth/session", &sess_req);
         let sess: AuthSessionResponseDto = match deadline {

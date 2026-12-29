@@ -148,6 +148,7 @@ mod commitments_terms_dm_bounds;
 mod common;
 mod community_grant_numbers_and_checksum;
 mod community_update_pre_send_and_board_section_fencing;
+mod device_signing_workers_run_off_async_thread;
 mod direct_pay_receipt_lookup_and_receipt_only_cli;
 mod directory_search_says_when_no_entry_has_all_the_main_words;
 mod directory_search_text_flag_hint;

@@ -976,9 +976,9 @@ pub(crate) fn sign_request_parts_with_device<B: bba_crypto::MultiSignedRequest>(
     bba_crypto::sign_request_parts(body, ctx, &signer).internal_err()
 }
 
-/// [`sign_request_with_device`] in a blocking worker, for a request that a running `hgy watch` makes
-/// by itself.
-pub(crate) async fn sign_request_in_worker<B>(
+/// [`sign_request_with_device`] in a blocking worker, copying only the 32-byte device signing seed
+/// (wiped on drop) instead of cloning the full keystore.
+pub async fn sign_request_in_worker<B>(
     ks: &LocalKeystoreState,
     mut body: B,
     ctx: B::Context,
@@ -986,16 +986,17 @@ pub(crate) async fn sign_request_in_worker<B>(
 where
     B: bba_crypto::SignedRequest<Context: Send> + Send + 'static,
 {
-    let ks = ks.clone();
+    let seed = Zeroizing::new(ks.device.signing_seed);
     crate::blocking_io::run_blocking("sign a request", move || {
-        sign_request_with_device(&ks, &mut body, &ctx)?;
+        let signer = RootIdentity::from_seed(*seed).map_err(|e| keystore_err(e.to_string()))?;
+        bba_crypto::sign_request(&mut body, &ctx, &signer).internal_err()?;
         Ok(body)
     })
     .await
 }
 
 /// [`sign_request_parts_with_device`] in a blocking worker, like [`sign_request_in_worker`].
-pub(crate) async fn sign_request_parts_in_worker<B>(
+pub async fn sign_request_parts_in_worker<B>(
     ks: &LocalKeystoreState,
     mut body: B,
     ctx: B::Context,
@@ -1003,10 +1004,42 @@ pub(crate) async fn sign_request_parts_in_worker<B>(
 where
     B: bba_crypto::MultiSignedRequest<Context: Send> + Send + 'static,
 {
-    let ks = ks.clone();
+    let seed = Zeroizing::new(ks.device.signing_seed);
     crate::blocking_io::run_blocking("sign a commit request", move || {
-        sign_request_parts_with_device(&ks, &mut body, &ctx)?;
+        let signer = RootIdentity::from_seed(*seed).map_err(|e| keystore_err(e.to_string()))?;
+        bba_crypto::sign_request_parts(&mut body, &ctx, &signer).internal_err()?;
         Ok(body)
+    })
+    .await
+}
+
+/// Derive the raw ML-DSA-87 public key bytes of this keystore's device key in a blocking worker,
+/// copying only the 32-byte signing seed (wiped on drop).
+pub async fn device_signing_pubkey_in_worker(ks: &LocalKeystoreState) -> Result<Vec<u8>, CliError> {
+    let seed = Zeroizing::new(ks.device.signing_seed);
+    crate::blocking_io::run_blocking("derive device signing public key", move || {
+        let signer = RootIdentity::from_seed(*seed).map_err(|e| keystore_err(e.to_string()))?;
+        Ok(signer.public_key_bytes().to_vec())
+    })
+    .await
+}
+
+/// Derive the device ML-DSA-87 keypair once in a blocking worker and return both its raw public
+/// key bytes and the signed request body (avoiding deriving ML-DSA-87 twice on auth/verify paths).
+pub async fn derive_pubkey_and_sign_request_in_worker<B>(
+    ks: &LocalKeystoreState,
+    mut body: B,
+    ctx: B::Context,
+) -> Result<(Vec<u8>, B), CliError>
+where
+    B: bba_crypto::SignedRequest<Context: Send> + Send + 'static,
+{
+    let seed = Zeroizing::new(ks.device.signing_seed);
+    crate::blocking_io::run_blocking("derive device key and sign a request", move || {
+        let signer = RootIdentity::from_seed(*seed).map_err(|e| keystore_err(e.to_string()))?;
+        let pubkey = signer.public_key_bytes().to_vec();
+        bba_crypto::sign_request(&mut body, &ctx, &signer).internal_err()?;
+        Ok((pubkey, body))
     })
     .await
 }
@@ -5186,8 +5219,6 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     };
     let submitted_token = signup_token.clone();
 
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let expected_signing_pubkey = dev_signer.public_key_bytes().to_vec();
     let initial_enrolled_pair: Option<(String, String)> = ks
         .agent_id
         .as_ref()
@@ -5197,14 +5228,15 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         VerifyMode::Code(code_str) => (PROTOCOL_VERSION, Some(code_str.clone())),
         VerifyMode::Wait { .. } => (WIRE_PROTOCOL_VERSION_V2, None),
     };
-    let mut verify_dto = SignupVerifyDto {
+    let verify_dto = SignupVerifyDto {
         protocol_version,
         signature_suite: CipherSuiteId::MlDsa87,
         signup_token,
         verification_code,
         device_signature_b64: String::new(),
     };
-    sign_request_with_device(&ks, &mut verify_dto, &())?;
+    let (expected_signing_pubkey, verify_dto) =
+        derive_pubkey_and_sign_request_in_worker(&ks, verify_dto, ()).await?;
 
     let verify_result: Result<SignupVerifyResponseDto, CliError> = match verify_mode {
         VerifyMode::Code(_) => {
@@ -5225,9 +5257,6 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             let mut last_state: Option<String> = None;
             let mut last_409_details: Option<Box<bba_proto::ErrorDetailsDto>> = None;
             let mut poll_index: usize = 0;
-            let initial_enrolled_ref = initial_enrolled_pair
-                .as_ref()
-                .map(|(a, d)| (a.as_str(), d.as_str()));
             loop {
                 let remaining_before_recheck =
                     wait_deadline.saturating_duration_since(std::time::Instant::now());
@@ -5239,49 +5268,60 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                     ));
                 }
                 if poll_index > 0 {
-                    // Bound both `.bba-keystore.lock` acquisition and keystore decryption strictly
-                    // within `wait_deadline` so a lock-holding peer process cannot stretch `--timeout`
-                    // up to the 10-second keystore lock ceiling or convert timeout into UNAUTHORIZED/3.
+                    // Bound both `.bba-keystore.lock` acquisition and keystore decryption +
+                    // ML-DSA-87 key revalidation strictly within `wait_deadline` in the blocking
+                    // worker so a lock-holding peer process cannot stretch `--timeout` up to the
+                    // 10-second keystore lock ceiling or run key derivation on the async thread.
                     let ks_path_recheck = opts.keystore_path.clone();
                     let pass_recheck = zeroize::Zeroizing::new(pass.to_vec());
-                    let recheck_fut = tokio::task::spawn_blocking(move || {
-                        crate::keystore::try_load_keystore_within(
-                            &ks_path_recheck,
-                            &pass_recheck,
-                            remaining_before_recheck,
-                        )
-                    });
-                    let current_ks =
-                        match tokio::time::timeout_at(wait_deadline_tokio, recheck_fut).await {
-                            Ok(Ok(Ok(Some(ks)))) => ks,
-                            Ok(Ok(Ok(None))) | Err(_) => {
-                                break Err(stopped_wait.error(
-                                    last_state.as_deref(),
-                                    last_409_details.as_deref(),
-                                    false,
-                                ));
-                            }
-                            Ok(Ok(Err(e))) => break Err(keystore_err(e)),
-                            Ok(Err(join_err)) => {
-                                break Err(CliError::local(
-                                    ErrorCode::InternalError,
-                                    format!("keystore revalidation task failed: {join_err}"),
-                                ));
-                            }
-                        };
-                    if let signup_pending::StaleVerifyCheck::Stale(hint, msg) =
-                        signup_pending::check_verify_state_current(
-                            &current_ks,
-                            &submitted_token,
-                            explicit_token_used,
-                            &expected_origin,
-                            &expected_signing_pubkey,
-                            initial_enrolled_ref,
-                        )
-                    {
-                        let mut err = CliError::local(ErrorCode::Conflict, msg).with_hint(hint);
-                        err.body.retryable = false;
-                        break Err(err);
+                    let submitted_token_recheck = submitted_token.clone();
+                    let expected_origin_recheck = expected_origin.clone();
+                    let expected_pk_recheck = expected_signing_pubkey.clone();
+                    let initial_enrolled_recheck = initial_enrolled_pair.clone();
+                    let recheck_fut = tokio::task::spawn_blocking(
+                        move || -> Result<Option<signup_pending::StaleVerifyCheck>, String> {
+                            let Some(current_ks) = crate::keystore::try_load_keystore_within(
+                                &ks_path_recheck,
+                                &pass_recheck,
+                                remaining_before_recheck,
+                            )?
+                            else {
+                                return Ok(None);
+                            };
+                            let expected_enrolled_ref = initial_enrolled_recheck
+                                .as_ref()
+                                .map(|(a, d)| (a.as_str(), d.as_str()));
+                            Ok(Some(signup_pending::check_verify_state_current(
+                                &current_ks,
+                                &submitted_token_recheck,
+                                explicit_token_used,
+                                &expected_origin_recheck,
+                                &expected_pk_recheck,
+                                expected_enrolled_ref,
+                            )))
+                        },
+                    );
+                    match tokio::time::timeout_at(wait_deadline_tokio, recheck_fut).await {
+                        Ok(Ok(Ok(Some(signup_pending::StaleVerifyCheck::Current)))) => {}
+                        Ok(Ok(Ok(Some(signup_pending::StaleVerifyCheck::Stale(hint, msg))))) => {
+                            let mut err = CliError::local(ErrorCode::Conflict, msg).with_hint(hint);
+                            err.body.retryable = false;
+                            break Err(err);
+                        }
+                        Ok(Ok(Ok(None))) | Err(_) => {
+                            break Err(stopped_wait.error(
+                                last_state.as_deref(),
+                                last_409_details.as_deref(),
+                                false,
+                            ));
+                        }
+                        Ok(Ok(Err(e))) => break Err(keystore_err(e)),
+                        Ok(Err(join_err)) => {
+                            break Err(CliError::local(
+                                ErrorCode::InternalError,
+                                format!("keystore revalidation task failed: {join_err}"),
+                            ));
+                        }
                     }
                 }
                 let remaining = wait_deadline.saturating_duration_since(std::time::Instant::now());
@@ -5564,19 +5604,20 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                         "invalid challenge_b64 from server",
                     )
                 })?;
-            let mut sess_req = AuthSessionRequestDto {
+            let sess_req = AuthSessionRequestDto {
                 challenge_id: chal.challenge_id,
                 agent_id: recovered_agent_id.clone(),
                 device_id: recovered_device_id.clone(),
                 ..Default::default()
             };
-            sign_request_with_device(
+            let sess_req = sign_request_in_worker(
                 &ks,
-                &mut sess_req,
-                &ChallengeContext {
+                sess_req,
+                ChallengeContext {
                     challenge_bytes: chal_bytes,
                 },
-            )?;
+            )
+            .await?;
             let sess: AuthSessionResponseDto = client
                 .post_json_trusted_auth("/v1/auth/session", &sess_req)
                 .await?;
@@ -6483,7 +6524,7 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         Vec::new()
     };
 
-    let mut req = CreatePostRequestDto {
+    let req = CreatePostRequestDto {
         kind,
         title: clean_title,
         markdown_body: clean_body,
@@ -6504,13 +6545,14 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         blind_quorum,
         ..Default::default()
     };
-    sign_request_with_device(
+    let req = sign_request_in_worker(
         &ctx.ks,
-        &mut req,
-        &BoardPostContext {
+        req,
+        BoardPostContext {
             board_slug_lower: slug.clone(),
         },
-    )?;
+    )
+    .await?;
     let view: PostViewDto = ctx
         .post_json(&format!("/v1/boards/{}/posts", percent_encode(&slug)), &req)
         .await
@@ -6655,20 +6697,21 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
-    let mut req = CreateReplyRequestDto {
+    let req = CreateReplyRequestDto {
         parent_reply_id,
         markdown_body: clean_body,
         grounding,
         ..Default::default()
     };
-    sign_request_with_device(
+    let req = sign_request_in_worker(
         &ctx.ks,
-        &mut req,
-        &PostContext {
+        req,
+        PostContext {
             agent_id: agent_raw,
             post_id: parent_raw,
         },
-    )?;
+    )
+    .await?;
 
     let view: PostViewDto = ctx
         .post_json(
@@ -6730,17 +6773,18 @@ async fn cmd_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         crate::parse_cli_typed_id_any_of(&[IdKind::Post, IdKind::Reply], &target)?;
 
     let mut ctx = Ctx::open_async(opts).await?;
-    let mut req = VoteRequestDto {
+    let req = VoteRequestDto {
         direction,
         ..Default::default()
     };
-    sign_request_with_device(
+    let req = sign_request_in_worker(
         &ctx.ks,
-        &mut req,
-        &TargetContext {
+        req,
+        TargetContext {
             target_id: target_raw,
         },
-    )?;
+    )
+    .await?;
 
     let resp: Value = ctx
         .post_json(
