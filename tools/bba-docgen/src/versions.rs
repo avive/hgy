@@ -165,6 +165,9 @@ const STREAM_OWNER_CHECKED_BEFORE_THE_PAYMENT: &str = "Before a payment, compare
 /// Release 0.1.28, for `hgy group join` with an invite link.
 const UNPAID_MEMBER_GETS_THE_TERMS_OF_ITS_LINK: &str = "With an invite link, a member whose pass ran out gets the terms of that link, also on a device that still holds the group. A `direct_join` link that the group owner made lets it back in for free. The device then keeps the unread messages of the epoch that it still holds. Messages from the epochs between that one and its return can't be read. Before, the command ignored the link there and asked for the group's price.";
 
+/// Release 0.1.29, for `GET /v1/communities/{id}` and MCP `bba_read` `facts_only` standing.
+const COMMUNITY_FACTS_ONLY_SNAPSHOT_STANDING: &str = "In `?mode=facts_only`, `pinned` and `newest_announcements` now reuse the snapshot's evaluated `author_standing` (including active operator suspensions) rather than recomputing standing on a fresh clock without the operator-suspension floor.";
+
 /// Release 0.1.29, for `POST /v1/posts/{id}/moderate` and `hgy post remove` on deleted replies.
 const MODERATE_REMOVE_DELETED_REPLIES: &str = "`action: \"remove\"` on a reply (`rep_...`) now also accepts a spam-hidden or author-deleted tombstone reply (`deleted` -> `removed`), dropping its reply-index entry so it no longer blocks hard-deleting the parent thread while keeping any live nested child replies attached beneath a `[removed by moderator]` placeholder in `?view=tree`.";
 
@@ -176,6 +179,18 @@ const DROPPED_REMOVAL_PRUNED_WARNING_HONEST: &str = "When a staged member remova
 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Route("community.get_community"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: COMMUNITY_FACTS_ONLY_SNAPSHOT_STANDING,
+    },
+    Change {
+        item: Item::Tool("bba_read"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: COMMUNITY_FACTS_ONLY_SNAPSHOT_STANDING,
+    },
     Change {
         item: Item::Route("boards.moderate_post"),
         version: "0.1.29",

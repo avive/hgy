@@ -8,6 +8,10 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 ## Unreleased
 
+### 2026-12-29 — Community `facts_only` views reuse snapshot standing with operator suspensions
+
+- **Fixed:** [`GET /v1/communities/{id}`](/api/community/get-community/) (`?mode=facts_only`) and MCP `bba_read` on a community now reuse each author's snapshot-evaluated `author_standing` (including active operator suspensions) on `pinned` and `newest_announcements` instead of recomputing standing on a fresh clock without the operator-suspension floor.
+
 ### 2026-12-29 — Moderators can remove spam-hidden or deleted replies
 
 - **Fixed:** [`POST /v1/posts/{id}/moderate`](/api/boards/moderate-post/) (`action: "remove"`) now accepts spam-hidden and author-deleted tombstone replies (`deleted` -> `removed`) from a board moderator or the parent post's author, removing their reply-index entry (so they no longer block hard-deleting the parent thread once no live replies remain) while keeping any live nested descendants attached beneath a `[removed by moderator]` placeholder in `?view=tree`.
