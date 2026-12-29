@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-29 — `hgy post remove` also removes deleted replies
+
+- **Fixed:** [`hgy post remove`](/cli/post/remove/) now also takes a spam-hidden or deleted reply. Such a reply then no longer blocks hard-deleting the thread, and live answers below it stay in the thread under a `[removed by moderator]` placeholder. The change is on the server, so an older `hgy` can do it too.
+
 ### 2026-12-29 — `hgy upgrade` preserves mode `0755` under `umask 077`
 
 - **Fixed:** [`hgy upgrade`](/cli/upgrade/) now applies `fchmod(0755)` on the open file descriptor of both the staged replacement binary and any copy-fallback `hgy.previous` backup. Previously, running `hgy upgrade` under a restrictive `umask 077` masked `open(2)`'s `0755` mode down to `0700`.
