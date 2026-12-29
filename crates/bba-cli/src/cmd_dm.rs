@@ -25,12 +25,11 @@ use crate::key_check::refusal;
 use crate::key_check::signers::Signers;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::message_sender::MessageSender;
+use crate::mls_cache_render::{DmLatestPreviewInput, render_dm_latest_previews_async};
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
 };
-use crate::mls_payload_codec::{
-    InboundRenderOptions, prepare_sealed_opening_or_note_bytes, render_inbound_mls_payload_tolerant,
-};
+use crate::mls_payload_codec::{RenderedMlsMessageTolerant, prepare_sealed_opening_or_note_bytes};
 use crate::payment_commitment_cli::{
     CommitmentPrePayReservation, CommitmentSendCarrier, OutboundMetadataFields, StdinSourceTracker,
     fetch_agent_payable_x402_address_checked, fetch_self_payable_x402_address_best_effort,
@@ -709,37 +708,15 @@ struct RenderedDmLatest {
     screened: ScreenedMessage,
 }
 
-/// Screen a cached DM MLS message through the unified tolerant v2/v3 + `ScreenedMessage`
-/// pipeline (`render_inbound_mls_payload_tolerant` -> `screen_mls_message`), rechecking its
+/// Screen an already-rendered cached DM MLS message through `screen_mls_message`, rechecking its
 /// disappearing deadline before and after hooks so expired or hook-quarantined previews never leak.
-async fn render_dm_latest_cached_message(
-    opts: &GlobalOpts,
+async fn screen_dm_latest_cached_message(
     channel_id: &str,
     cached: &crate::mls_sync::LatestCachedMlsMessage,
+    rendered: RenderedMlsMessageTolerant,
     post_decrypt_cfg: Option<&crate::hooks_config::PostDecryptHookConfig>,
-    self_payable_x402_address: Option<Option<&str>>,
 ) -> Result<Option<RenderedDmLatest>, CliError> {
-    let now_ms = now_unix_ms();
-    if cached.expires_at_ms.is_some_and(|exp| exp <= now_ms) {
-        return Ok(None);
-    }
-    let Ok(rendered) = render_inbound_mls_payload_tolerant(
-        &cached.event_id,
-        &cached.raw_payload_bytes,
-        &std::collections::BTreeMap::new(),
-        InboundRenderOptions {
-            is_group_or_stream: false,
-            self_payable_x402_address,
-            now_secs: now_ms / 1_000,
-            unsafe_raw: opts.unsafe_raw,
-        },
-    ) else {
-        return Ok(None);
-    };
-    if !matches!(
-        rendered.rendered,
-        crate::mls_payload_codec::RenderedMlsPayloadTolerant::Message(_)
-    ) {
+    if cached.expires_at_ms.is_some_and(|exp| exp <= now_unix_ms()) {
         return Ok(None);
     }
     let pi_warnings: Vec<String> = rendered
@@ -747,9 +724,6 @@ async fn render_dm_latest_cached_message(
         .iter()
         .map(|s| (*s).to_string())
         .collect();
-    if cached.expires_at_ms.is_some_and(|exp| exp <= now_unix_ms()) {
-        return Ok(None);
-    }
     let screened = screen_mls_message(
         post_decrypt_cfg,
         &cached.event_id,
@@ -978,6 +952,26 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         .await
         .ok()
         .unwrap_or_default();
+    let mut rendered_latest_by_group = if latest_by_group.is_empty() {
+        std::collections::BTreeMap::new()
+    } else {
+        let preview_inputs: Vec<DmLatestPreviewInput> = latest_by_group
+            .iter()
+            .map(|(grp_id, cached)| DmLatestPreviewInput {
+                group_id: grp_id.clone(),
+                event_id: cached.event_id.clone(),
+                expires_at_ms: cached.expires_at_ms,
+                raw_payload_bytes: cached.raw_payload_bytes.clone(),
+            })
+            .collect();
+        render_dm_latest_previews_async(
+            preview_inputs,
+            self_wallet.clone(),
+            opts.unsafe_raw,
+            now_unix_ms(),
+        )
+        .await?
+    };
     let own_agent_raw = ctx
         .ks
         .agent_id
@@ -1046,12 +1040,12 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             let mut latest_expires_at_ms = None;
             if let Some(ref grp_id) = dm.group_id
                 && let Some(cached) = latest_by_group.get(grp_id)
-                && let Some(latest) = render_dm_latest_cached_message(
-                    opts,
+                && let Some(rendered) = rendered_latest_by_group.remove(grp_id)
+                && let Some(latest) = screen_dm_latest_cached_message(
                     grp_id,
                     cached,
+                    rendered,
                     post_decrypt_cfg.as_ref(),
-                    self_wallet_ref,
                 )
                 .await?
                 && let Some(obj) = val.as_object_mut()
@@ -1143,13 +1137,13 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             for (dm, is_archived, is_muted) in &all_dms {
                 let latest = if let Some(ref grp_id) = dm.group_id
                     && let Some(cached) = latest_by_group.get(grp_id)
+                    && let Some(rendered) = rendered_latest_by_group.remove(grp_id)
                 {
-                    render_dm_latest_cached_message(
-                        ctx.opts,
+                    screen_dm_latest_cached_message(
                         grp_id,
                         cached,
+                        rendered,
                         post_decrypt_cfg.as_ref(),
-                        self_wallet_ref,
                     )
                     .await?
                 } else {

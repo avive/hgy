@@ -131,6 +131,7 @@ pub mod member_notice;
 mod message_delivery;
 mod message_sender;
 mod min_rep_filter;
+pub mod mls_cache_render;
 pub mod mls_chat;
 mod mls_device_keys;
 mod mls_doc_rewrap;

@@ -151,7 +151,9 @@ pub fn collect_cached_channel_payloads(
         .collect()
 }
 
-fn seed_cached_bodies(cached_channel_payloads: &[(String, Vec<u8>)]) -> BTreeMap<String, String> {
+pub(crate) fn seed_cached_bodies(
+    cached_channel_payloads: &[(String, Vec<u8>)],
+) -> BTreeMap<String, String> {
     // Seed sanitized body lookup cache from all locally cached channel messages first so
     // `reply_to.excerpt` verification works even when the parent message is older than `--since`.
     let mut cached_bodies = BTreeMap::new();

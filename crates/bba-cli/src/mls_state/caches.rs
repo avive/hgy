@@ -487,6 +487,99 @@ pub fn is_kept_pending_entry_expired(
     false
 }
 
+/// Pre-parsed metadata for one [`PersistedPendingUndecryptedMessage`] prepared inside a
+/// `spawn_blocking` worker so async callers never re-parse `wire_dto_json` on Tokio threads.
+#[derive(Debug, Clone)]
+pub struct PreparedPendingMlsEntry {
+    pub msg_id: String,
+    pub dto: EncryptedGroupMessageViewDto,
+    pub has_decrypted_plaintext: bool,
+    pub hook_deferred: bool,
+    pub is_past_gen_unreadable: bool,
+    pub retain_until_ms: u64,
+    pub kept_server_retain_until_ms: Option<u64>,
+    pub reconstructed_dar0_hard_local_deadline_ms: Option<u64>,
+}
+
+impl PreparedPendingMlsEntry {
+    /// Return `true` when this prepared kept entry has expired under local `retain_until_ms <=
+    /// now_ms` or server-clock bounds, matching [`is_kept_pending_entry_expired`] without
+    /// re-parsing `wire_dto_json`.
+    #[must_use]
+    pub fn is_expired(&self, now_ms: u64, server_now_ms: Option<u64>) -> bool {
+        if self.retain_until_ms <= now_ms {
+            return true;
+        }
+        if let Some(srv_now) = server_now_ms {
+            if self
+                .kept_server_retain_until_ms
+                .is_some_and(|dl| srv_now > dl)
+            {
+                return true;
+            }
+            if is_dto_hard_or_wire_expired_on_server(&self.dto, srv_now) {
+                return true;
+            }
+        } else if self.kept_server_retain_until_ms.is_none() {
+            if is_dto_hard_or_wire_expired_on_server(&self.dto, now_ms) {
+                return true;
+            }
+        } else if self
+            .reconstructed_dar0_hard_local_deadline_ms
+            .is_some_and(|reconstructed_local| reconstructed_local <= now_ms)
+        {
+            return true;
+        }
+        false
+    }
+}
+
+/// Parse one [`PersistedPendingUndecryptedMessage`]'s `wire_dto_json` once into a
+/// [`PreparedPendingMlsEntry`], returning `None` for unparseable wire JSON or staged burned
+/// deliveries (`hgy-watch-burned` / `hgy-inbox-burned*`). Intended for use inside a
+/// `spawn_blocking` worker.
+#[must_use]
+pub fn prepare_pending_mls_entry(
+    entry: &PersistedPendingUndecryptedMessage,
+) -> Option<PreparedPendingMlsEntry> {
+    let wire_val: serde_json::Value = serde_json::from_slice(&entry.wire_dto_json).ok()?;
+    let past_gen_flag = wire_val
+        .get(KEPT_PAST_GEN_UNREADABLE_KEY)
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    let kept_server_retain_until_ms = wire_val
+        .get(KEPT_SERVER_RETAIN_UNTIL_MS_KEY)
+        .and_then(serde_json::Value::as_u64);
+    let dto: EncryptedGroupMessageViewDto = serde_json::from_value(wire_val).ok()?;
+    if is_staged_burned_kept_wire(&dto) {
+        return None;
+    }
+    let has_decrypted_plaintext = entry.decrypted_plaintext.is_some();
+    let is_past_gen_unreadable = !has_decrypted_plaintext && !entry.hook_deferred && past_gen_flag;
+    let reconstructed_dar0_hard_local_deadline_ms = if dto.delete_after_read_ms == Some(0) {
+        hard_expiry_server_deadline_ms(&dto)
+            .zip(kept_server_retain_until_ms)
+            .filter(|(hard_srv, kept_srv)| kept_srv > hard_srv)
+            .map(|(hard_srv, kept_srv)| {
+                entry
+                    .retain_until_ms
+                    .saturating_sub(kept_srv.saturating_sub(hard_srv))
+            })
+    } else {
+        None
+    };
+    Some(PreparedPendingMlsEntry {
+        msg_id: entry.msg_id.clone(),
+        dto,
+        has_decrypted_plaintext,
+        hook_deferred: entry.hook_deferred,
+        is_past_gen_unreadable,
+        retain_until_ms: entry.retain_until_ms,
+        kept_server_retain_until_ms,
+        reconstructed_dar0_hard_local_deadline_ms,
+    })
+}
+
 fn compute_kept_dlq_deadlines(
     dto: &EncryptedGroupMessageViewDto,
     now_ms: u64,

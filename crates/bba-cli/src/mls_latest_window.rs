@@ -5,11 +5,13 @@
 //! begins. When the pages run out, what is missing is therefore always the oldest part, and what
 //! is printed has no hole in it.
 
-use crate::inbox_filter::InboxFilterEngine;
-use crate::mls_chat::is_cached_message_readable_and_unmuted;
+use crate::client::CliError;
+use crate::inbox_filter::LocalUnreadFilterSnapshot;
+use crate::mls_cache_render::{CachedHistoryInputRow, classify_cached_history_async};
 use crate::mls_state::LocalMlsStateV2;
 use bba_proto::{IdKind, parse_typed_id};
 use std::collections::{BTreeSet, HashSet};
+use zeroize::Zeroizing;
 
 /// One cached message of the group or DM.
 struct CachedRow {
@@ -17,6 +19,12 @@ struct CachedRow {
     msg_id: String,
     /// A chat message (not a reaction) that the mutes let through.
     showable: bool,
+}
+
+/// Owned, read-only snapshot of a channel's cached rows ready for off-thread classification.
+pub(crate) struct CachedHistoryInputs {
+    rows: Vec<CachedHistoryInputRow>,
+    oldest_unpinned_raw: u64,
 }
 
 /// The messages this device's cache holds for one group or DM.
@@ -64,15 +72,14 @@ pub(crate) struct WindowRequest<'a> {
 }
 
 impl CachedHistory {
-    pub(crate) fn load(
+    /// Snapshot the channel's non-expired, non-scheduled cached rows and eviction horizon under
+    /// `state` (zero payload decoding), so callers can drop `MlsSession` before classifying in a
+    /// `spawn_blocking` leaf worker.
+    pub(crate) fn snapshot_inputs(
         state: &LocalMlsStateV2,
         channel_id: &str,
-        is_dm: bool,
-        filter_engine: Option<&InboxFilterEngine>,
-        include_filtered: bool,
-        no_filter: bool,
         now_ms: u64,
-    ) -> Self {
+    ) -> CachedHistoryInputs {
         // A message `--latest` skipped is no sign of a gap, so it counts as one eviction could
         // have taken. Whatever is missing between two of them was printed before.
         let latest_pinned = state.latest_pinned_ids();
@@ -84,7 +91,7 @@ impl CachedHistory {
             .collect();
         let commitment_pinned = state.commitment_cache_pins.active_pinned_event_ids(now_ms);
         let mut oldest_unpinned_raw: Option<u64> = None;
-        let mut rows: Vec<CachedRow> = Vec::new();
+        let mut rows: Vec<CachedHistoryInputRow> = Vec::new();
         for cached in state.cached_messages.values() {
             if cached.channel_id != channel_id
                 || cached.is_scheduled_placeholder
@@ -101,24 +108,49 @@ impl CachedHistory {
             {
                 oldest_unpinned_raw = Some(oldest_unpinned_raw.map_or(raw, |o| o.min(raw)));
             }
-            rows.push(CachedRow {
+            rows.push(CachedHistoryInputRow {
                 raw,
                 msg_id: cached.event_id.clone(),
-                showable: is_cached_message_readable_and_unmuted(
-                    cached,
-                    is_dm,
-                    filter_engine,
-                    include_filtered,
-                    no_filter,
-                    now_ms,
-                ),
+                sender_agent_id: cached.sender_agent_id.clone(),
+                raw_payload_bytes: Zeroizing::new(cached.raw_payload_bytes.clone()),
             });
         }
-        rows.sort_by_key(|r| r.raw);
-        Self {
+        CachedHistoryInputs {
             rows,
             oldest_unpinned_raw: oldest_unpinned_raw.unwrap_or(0),
         }
+    }
+
+    /// Classify the snapshotted cached rows off the async thread in one `spawn_blocking` worker.
+    pub(crate) async fn load_from_inputs_async(
+        inputs: CachedHistoryInputs,
+        is_dm: bool,
+        filter_snapshot: Option<LocalUnreadFilterSnapshot>,
+        include_filtered: bool,
+        no_filter: bool,
+        now_ms: u64,
+    ) -> Result<Self, CliError> {
+        let classified = classify_cached_history_async(
+            inputs.rows,
+            is_dm,
+            filter_snapshot,
+            include_filtered,
+            no_filter,
+            now_ms,
+        )
+        .await?;
+        let rows = classified
+            .into_iter()
+            .map(|row| CachedRow {
+                raw: row.raw,
+                msg_id: row.msg_id,
+                showable: row.showable,
+            })
+            .collect();
+        Ok(Self {
+            rows,
+            oldest_unpinned_raw: inputs.oldest_unpinned_raw,
+        })
     }
 
     pub(crate) fn is_empty(&self) -> bool {

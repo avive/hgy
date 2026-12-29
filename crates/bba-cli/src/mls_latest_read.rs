@@ -17,6 +17,7 @@ use crate::inbox_filter::InboxFilterEngine;
 use crate::key_check::signers::Signers;
 use crate::keystore::LocalKeystoreState;
 use crate::member_notice::JoinedAgents;
+use crate::mls_cache_render::{ReactionDecodeInput, fold_latest_reactions_async};
 use crate::mls_chat::{
     ForegroundReadProofContext, LatestBacklogJsonMeta, MlsChatTarget, MlsIngestMode,
     MlsIngestOutcome, MlsIngestedPage, MlsLoopReactionEvent, MlsOutputTimerMeta, MlsReadArgs,
@@ -33,13 +34,10 @@ use crate::mls_state::{
 use crate::mls_sync::{MlsSession, now_unix_ms};
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
 use crate::{GlobalOpts, require_passphrase_async};
-use bba_proto::{
-    DecodedMlsPayloadOutcome, DmViewDto, ErrorCode, IdKind, MlsOrphanReaction,
-    MlsTolerantReactionEvent, decode_mls_application_payload_tolerant,
-    fold_mls_reactions_tolerant_with_known_targets, format_typed_id, parse_typed_id,
-};
+use bba_proto::{DmViewDto, ErrorCode, IdKind, MlsOrphanReaction, format_typed_id, parse_typed_id};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use zeroize::Zeroizing;
 
 /// How many pages the new part and the old part may each take.
 pub(crate) const MAX_LATEST_PART_PAGES: usize = 40;
@@ -802,19 +800,35 @@ pub(crate) async fn run_mls_read_latest(
             break;
         }
         if history.is_none() {
-            history = MlsSession::open_if_exists_async(opts, &ctx.ks, pass, None)
+            let snapshot = MlsSession::open_if_exists_async(opts, &ctx.ks, pass, None)
                 .await?
                 .map(|sess| {
-                    CachedHistory::load(
-                        &sess.state,
-                        &channel_id,
-                        dm_id.is_some(),
-                        filter_engine.as_ref(),
-                        args.include_filtered,
-                        args.no_filter,
-                        now_unix_ms(),
+                    let now_hist = now_unix_ms();
+                    (
+                        CachedHistory::snapshot_inputs(&sess.state, &channel_id, now_hist),
+                        now_hist,
                     )
                 });
+            if let Some((inputs, now_hist)) = snapshot {
+                let filter_snap = (!args.include_filtered && !args.no_filter)
+                    .then(|| {
+                        filter_engine
+                            .as_ref()
+                            .map(InboxFilterEngine::local_unread_snapshot)
+                    })
+                    .flatten();
+                history = Some(
+                    CachedHistory::load_from_inputs_async(
+                        inputs,
+                        dm_id.is_some(),
+                        filter_snap,
+                        args.include_filtered,
+                        args.no_filter,
+                        now_hist,
+                    )
+                    .await?,
+                );
+            }
         }
         let Some(ref cached) = history else {
             break;
@@ -894,13 +908,12 @@ pub(crate) async fn run_mls_read_latest(
             || (stop_reason.is_some() && last_saved_next_since.is_some()));
 
     // Reload keystore once after catch-up so token changes during the loop are preserved, then
-    // fold reactions once from non-expired cached_messages + loop reaction events.
+    // snapshot non-expired cached_messages, release the MLS state lock, and fold reactions once in
+    // a blocking worker from cached_messages + loop reaction events.
     ctx.ks = load_keystore_async(&opts.keystore_path, pass).await?;
     let now_fold = now_unix_ms();
-    let mut known_target_ids: BTreeSet<String> =
-        caught_up.iter().map(|it| it.msg_id.clone()).collect();
-    let mut combined_reactions: BTreeMap<String, (String, String, u64, DecodedMlsPayloadOutcome)> =
-        BTreeMap::new();
+    let known_target_ids: BTreeSet<String> = caught_up.iter().map(|it| it.msg_id.clone()).collect();
+    let mut cached_reaction_inputs: Vec<ReactionDecodeInput> = Vec::new();
 
     let mut most_skipped_in: Option<String> = None;
     if let Some(sess) = MlsSession::open_if_exists_async(opts, &ctx.ks, pass, None).await? {
@@ -938,50 +951,32 @@ pub(crate) async fn run_mls_read_latest(
             {
                 continue;
             }
-            known_target_ids.insert(cached.event_id.clone());
-            if let Ok(decoded) = decode_mls_application_payload_tolerant(&cached.raw_payload_bytes)
-            {
-                combined_reactions.insert(
-                    cached.event_id.clone(),
-                    (
-                        cached.event_id.clone(),
-                        cached.sender_agent_id.clone(),
-                        cached.created_at_ms,
-                        decoded,
-                    ),
-                );
-            }
+            cached_reaction_inputs.push(ReactionDecodeInput {
+                msg_id: cached.event_id.clone(),
+                sender_agent_id: cached.sender_agent_id.clone(),
+                created_at_ms: cached.created_at_ms,
+                expires_at_ms: cached.expires_at_ms,
+                raw_payload_bytes: Zeroizing::new(cached.raw_payload_bytes.clone()),
+            });
         }
     }
-    for (mid, ev) in &loop_reaction_events {
-        if let Ok(decoded) = decode_mls_application_payload_tolerant(&ev.payload_bytes) {
-            combined_reactions.insert(
-                mid.clone(),
-                (
-                    ev.msg_id.clone(),
-                    ev.sender_agent_id.clone(),
-                    ev.created_at_ms,
-                    decoded,
-                ),
-            );
-        }
-    }
-
-    let reaction_events: Vec<MlsTolerantReactionEvent<'_>> = combined_reactions
-        .values()
-        .filter_map(|(id, sender, ts, dec)| {
-            matches!(dec, DecodedMlsPayloadOutcome::Supported(_)).then_some(
-                MlsTolerantReactionEvent {
-                    msg_id: id,
-                    sender_agent_id: sender,
-                    created_at_ms: *ts,
-                    payload: dec,
-                },
-            )
+    let loop_reaction_inputs: Vec<ReactionDecodeInput> = loop_reaction_events
+        .into_values()
+        .map(|ev| ReactionDecodeInput {
+            msg_id: ev.msg_id,
+            sender_agent_id: ev.sender_agent_id,
+            created_at_ms: ev.created_at_ms,
+            expires_at_ms: None,
+            raw_payload_bytes: Zeroizing::new(ev.payload_bytes),
         })
         .collect();
-    let folded =
-        fold_mls_reactions_tolerant_with_known_targets(&reaction_events, &known_target_ids);
+    let (folded, known_target_ids) = fold_latest_reactions_async(
+        cached_reaction_inputs,
+        loop_reaction_inputs,
+        known_target_ids,
+        now_unix_ms(),
+    )
+    .await?;
     for it in &mut caught_up {
         if it.val["quarantined"].as_bool() != Some(true)
             && it.val["decrypt_status"].is_null()

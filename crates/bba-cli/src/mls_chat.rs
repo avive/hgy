@@ -43,12 +43,11 @@ use crate::mls_page_render::{
     rerender_marked_announcements_async,
 };
 use crate::mls_payload_codec::{
-    InboundRenderOptions, MlsCodecError, OutboundMlsMessageInput, OutboundMlsMessageV3Input,
-    OutboundMlsQuoteInput, OutboundMlsReplyInput, RenderedMlsMessageTolerant,
-    RenderedMlsPayloadTolerant, RenderedMlsQuote, RenderedMlsReply, announcement_text_tolerant,
+    MlsCodecError, OutboundMlsMessageInput, OutboundMlsMessageV3Input, OutboundMlsQuoteInput,
+    OutboundMlsReplyInput, RenderedMlsMessageTolerant, RenderedMlsPayloadTolerant,
+    RenderedMlsQuote, RenderedMlsReply, announcement_text_tolerant,
     mls_payload_pre_send_hook_fields, mls_payload_v3_pre_send_hook_fields,
     prepare_outbound_mls_message, prepare_outbound_mls_message_v3, prepare_outbound_mls_reaction,
-    render_inbound_mls_payload_tolerant,
 };
 use crate::mls_read_budget::{
     BudgetReservationHandle, BudgetReserveOutcome, BudgetReserveRequest,
@@ -3039,45 +3038,6 @@ pub(crate) struct MlsReadExecOptions<'a> {
     /// Shared best-effort profile-name lookup budget carried across multi-page `--latest` reads
     /// so joins, message senders, and pages share one 32-lookup cap and one 3 s deadline.
     pub name_lookup_budget: Option<&'a mut crate::key_check::names::NameLookupBudget>,
-}
-
-/// Evaluate whether a cached decrypted message holds a readable chat body (not a reaction or
-/// unsupported-version notice) and passes local discreet-mute filters, using the exact same
-/// decoder and filter rules as the plain read path without running hooks.
-pub(crate) fn is_cached_message_readable_and_unmuted(
-    cached: &CachedMlsMessage,
-    is_1on1_dm: bool,
-    filter_engine: Option<&InboxFilterEngine>,
-    include_filtered: bool,
-    no_filter: bool,
-    now_ms: u64,
-) -> bool {
-    let Ok(rendered) = render_inbound_mls_payload_tolerant(
-        &cached.event_id,
-        &cached.raw_payload_bytes,
-        &BTreeMap::new(),
-        InboundRenderOptions {
-            is_group_or_stream: !is_1on1_dm,
-            self_payable_x402_address: None,
-            now_secs: now_ms / 1_000,
-            unsafe_raw: false,
-        },
-    ) else {
-        return false;
-    };
-    if !matches!(rendered.rendered, RenderedMlsPayloadTolerant::Message(_)) {
-        return false;
-    }
-    if include_filtered || no_filter {
-        return true;
-    }
-    let Some(engine) = filter_engine else {
-        return true;
-    };
-    let text_parts = rendered.mute_text_parts();
-    engine
-        .check_discreet_mute(&cached.sender_agent_id, &text_parts, now_ms)
-        .is_none()
 }
 
 /// Single shared consuming-fetch decryption step for `hgy group read`, `hgy dm read`, `hgy watch`,
