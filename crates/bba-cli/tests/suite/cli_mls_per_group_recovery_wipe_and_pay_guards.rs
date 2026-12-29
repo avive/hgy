@@ -4018,7 +4018,7 @@ async fn headerless_orphan_staged_commits_never_repost_preserve_removal_guard_an
     }
 
     // --- Subtest B1: Headerless staged removal on explicit `hgy group sync-mls` ---
-    // MUST NOT re-POST, MUST emit one-shot removal warning + retryable CONFLICT, and MUST clean
+    // MUST NOT re-POST, MUST emit one-shot removal warning + non-retryable CONFLICT, and MUST clean
     // up the orphan so the following `sync-mls` succeeds cleanly!
     restore_dir_snapshot(&dev_dir, &rem_orphan_dir)?;
     write_file_0600(&mls_path, &rem_orphan_core);
@@ -4047,6 +4047,14 @@ async fn headerless_orphan_staged_commits_never_repost_preserve_removal_guard_an
         stderr_b1.contains("CONFLICT") || stdout_b1.contains("CONFLICT"),
         "one-shot dropped removal must return CONFLICT: stderr={stderr_b1} stdout={stdout_b1}"
     );
+    let err_b1 = stderr_b1
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["level"].as_str() == Some("error"))
+        .ok_or_else(|| format!("expected JSON error line on stderr: {stderr_b1}"))?;
+    assert_eq!(err_b1["code"].as_str(), Some("CONFLICT"));
+    assert_eq!(err_b1["retryable"].as_bool(), Some(false));
     assert!(
         drain_posts(&mut posted_rx).is_empty(),
         "headerless staged removal must NEVER send a new POST /mls/commit"

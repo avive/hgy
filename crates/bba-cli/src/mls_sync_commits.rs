@@ -2854,6 +2854,7 @@ impl MlsSession {
                             channel_id,
                             PendingCommitReconcileOptions {
                                 restaging_remove_agents: Some(remove_strs),
+                                in_command_cas_retry: true,
                                 ..PendingCommitReconcileOptions::default()
                             },
                         )

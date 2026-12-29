@@ -165,8 +165,44 @@ const STREAM_OWNER_CHECKED_BEFORE_THE_PAYMENT: &str = "Before a payment, compare
 /// Release 0.1.28, for `hgy group join` with an invite link.
 const UNPAID_MEMBER_GETS_THE_TERMS_OF_ITS_LINK: &str = "With an invite link, a member whose pass ran out gets the terms of that link, also on a device that still holds the group. A `direct_join` link that the group owner made lets it back in for free. The device then keeps the unread messages of the epoch that it still holds. Messages from the epochs between that one and its return can't be read. Before, the command ignored the link there and asked for the group's price.";
 
+/// Release 0.1.29, for commands that return `CONFLICT` after clearing a dropped staged member removal.
+const DROPPED_REMOVAL_CONFLICT_NON_RETRYABLE: &str = "When clearing a dropped staged member-removal commit, the one-shot `CONFLICT` error now carries `retryable: false` (exit `1` unchanged) so scripts do not blindly retry the same non-removal command without removing the target member.";
+
+/// Release 0.1.29, for dropped staged removal warnings on CAS 409 retry and pruned commit logs.
+const DROPPED_REMOVAL_PRUNED_WARNING_HONEST: &str = "When a staged member removal's target epoch was pruned from the server commit log before reconciliation, the warning and `CONFLICT` error now state that `hgy` could not verify whether the removal was applied and direct you to `hgy group sync-mls` and `hgy group members` instead of claiming it was not applied.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Command("group remove-member"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "No longer prints a misleading `was NOT applied` warning during a normal in-command CAS `409` retry that catches up and retries the removal.",
+    },
+    Change {
+        item: Item::Command("group sync-mls"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: DROPPED_REMOVAL_PRUNED_WARNING_HONEST,
+    },
+    Change {
+        item: Item::Command("group send"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: DROPPED_REMOVAL_PRUNED_WARNING_HONEST,
+    },
+    Change {
+        item: Item::Command("group sync-mls"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: DROPPED_REMOVAL_CONFLICT_NON_RETRYABLE,
+    },
+    Change {
+        item: Item::Command("group send"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: DROPPED_REMOVAL_CONFLICT_NON_RETRYABLE,
+    },
     Change {
         item: Item::Command("guide"),
         version: "0.1.28",

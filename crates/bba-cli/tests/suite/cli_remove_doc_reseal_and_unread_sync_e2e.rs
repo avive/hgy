@@ -12503,6 +12503,43 @@ async fn r1_unsettled_staged_removal_refuses_sends_preserves_429_and_recovers_cl
         "429 during sync-mls replay must exit 1 (retryable): {}",
         String::from_utf8_lossy(&sync_429.stderr)
     );
+    let sync_429_stderr = String::from_utf8_lossy(&sync_429.stderr);
+    let sync_429_err = sync_429_stderr
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["level"].as_str() == Some("error"))
+        .ok_or_else(|| format!("expected JSON error line on 429 sync-mls: {sync_429_stderr}"))?;
+    assert_eq!(sync_429_err["code"].as_str(), Some("RATE_LIMITED"));
+    assert_eq!(sync_429_err["retryable"].as_bool(), Some(true));
+
+    // Bare `hgy group sync-mls` (without group ID) also keeps a transient still-staged failure
+    // retryable (`retryable: true`) while preserving the staged removal on disk.
+    let bare_429 = run_bba(
+        &alice.dir,
+        &server_url,
+        &alice.ks_path,
+        &alice.pass_file,
+        &["--json", "group", "sync-mls"],
+    )
+    .await?;
+    assert_eq!(
+        bare_429.status.code(),
+        Some(1),
+        "bare sync-mls on 429 replay must exit 1 (retryable): {}",
+        String::from_utf8_lossy(&bare_429.stderr)
+    );
+    let bare_429_stderr = String::from_utf8_lossy(&bare_429.stderr);
+    let bare_429_err = bare_429_stderr
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["level"].as_str() == Some("error"))
+        .ok_or_else(|| {
+            format!("expected JSON error line on bare 429 sync-mls: {bare_429_stderr}")
+        })?;
+    assert_eq!(bare_429_err["code"].as_str(), Some("RATE_LIMITED"));
+    assert_eq!(bare_429_err["retryable"].as_bool(), Some(true));
     let st_after_429 = load_mls_state_for_test(
         &alice_mls_path,
         pass.as_bytes(),
@@ -12612,10 +12649,10 @@ async fn r1_unsettled_staged_removal_refuses_sends_preserves_429_and_recovers_cl
 ///
 /// Verifies all three paths:
 /// 1. Rival commit occupies `target_epoch` -> `hgy group sync-mls <chn>` warns on stderr naming
-///    the target agent, clears the defeated staged removal, and fails ONCE with retryable
+///    the target agent, clears the defeated staged removal, and fails ONCE with non-retryable
 ///    `CONFLICT` (exit 1) naming `hgy group remove-member --group <chn> --agent <target>`.
 /// 2. Rival commit occupies `target_epoch` -> `hgy group send <chn>` warns on stderr, clears the
-///    defeated staged removal, and fails ONCE with retryable `CONFLICT` (exit 1) sending 0
+///    defeated staged removal, and fails ONCE with non-retryable `CONFLICT` (exit 1) sending 0
 ///    messages (never encrypting plaintext to the un-removed member).
 /// 3. Rival commit occupies `target_epoch` -> re-running `hgy group remove-member --group <chn>
 ///    --agent <target>` warns on stderr, clears the defeated staged removal, catches up past the
@@ -12805,7 +12842,7 @@ async fn rr1_dropped_staged_removal_warns_fails_once_conflict_and_restages_on_re
     };
 
     // Case 1: Alice stages removal of Bob (1 -> 2), Carol wins epoch 2 via External Commit,
-    // then Alice runs `hgy group sync-mls <chn>` -> MUST warn + fail ONCE with retryable CONFLICT!
+    // then Alice runs `hgy group sync-mls <chn>` -> MUST warn + fail ONCE with non-retryable CONFLICT!
     stage_remove_under_503().await?;
     assert!(
         run_bba(
@@ -12831,7 +12868,7 @@ async fn rr1_dropped_staged_removal_warns_fails_once_conflict_and_restages_on_re
     assert_eq!(
         sync_after_rival.status.code(),
         Some(1),
-        "sync-mls observing a rival-defeated staged removal must fail ONCE with retryable CONFLICT (exit 1): stderr={}",
+        "sync-mls observing a rival-defeated staged removal must fail ONCE with non-retryable CONFLICT (exit 1): stderr={}",
         String::from_utf8_lossy(&sync_after_rival.stderr)
     );
     let sync_stderr = String::from_utf8_lossy(&sync_after_rival.stderr);
@@ -12851,7 +12888,7 @@ async fn rr1_dropped_staged_removal_warns_fails_once_conflict_and_restages_on_re
         .find(|v| v["level"].as_str() == Some("error"))
         .ok_or_else(|| format!("expected JSON error line on stderr: {sync_stderr}"))?;
     assert_eq!(err_json["code"].as_str(), Some("CONFLICT"));
-    assert_eq!(err_json["retryable"].as_bool(), Some(true));
+    assert_eq!(err_json["retryable"].as_bool(), Some(false));
 
     // Pending commit was cleared, so a follow-up `sync-mls` succeeds cleanly (failing only ONCE).
     assert!(
@@ -12867,9 +12904,169 @@ async fn rr1_dropped_staged_removal_warns_fails_once_conflict_and_restages_on_re
         .success()
     );
 
-    // Case 2: Alice stages removal of Bob (2 -> 3), Carol deletes local MLS state and rejoins via
-    // External Commit winning epoch 3, then Alice runs `hgy group send <chn>` -> MUST warn +
-    // fail ONCE with retryable CONFLICT and post ZERO messages!
+    // Case 1b: Definitive non-CAS replay `409 CONFLICT` (for example a renewed pass defeating a
+    // staged removal without advancing the epoch): `sync-mls <chn>` clears the staged removal,
+    // warns on stderr, and marks the returned `CONFLICT` non-retryable (`retryable: false`).
+    stage_remove_under_503().await?;
+    let (tx, rx) = oneshot::channel();
+    cmd_tx
+        .send(ServerCmd::Mutate {
+            f: Box::new(move |st| {
+                if let Some(ch) = st.channels.get_mut(&chn_raw) {
+                    ch.inject_mls_commit_error = Some((
+                        StatusCode::CONFLICT,
+                        "CONFLICT".to_string(),
+                        "member pass was renewed before removal replay".to_string(),
+                        None,
+                        true,
+                    ));
+                }
+            }),
+            done: tx,
+        })
+        .await?;
+    rx.await?;
+    let replay_conflict = run_bba(
+        &alice.dir,
+        &server_url,
+        &alice.ks_path,
+        &alice.pass_file,
+        &["--json", "group", "sync-mls", &chn_s],
+    )
+    .await?;
+    assert_eq!(
+        replay_conflict.status.code(),
+        Some(1),
+        "definitive replay CONFLICT after clearing staged removal must exit 1: stderr={}",
+        String::from_utf8_lossy(&replay_conflict.stderr)
+    );
+    let replay_conflict_stderr = String::from_utf8_lossy(&replay_conflict.stderr);
+    assert!(
+        replay_conflict_stderr.contains(&bob.aid_str)
+            && replay_conflict_stderr.contains("was NOT applied")
+            && replay_conflict_stderr.contains(&expected_rerun),
+        "definitive replay CONFLICT stderr must warn naming Bob and `{expected_rerun}`: {replay_conflict_stderr}"
+    );
+    let replay_conflict_err = replay_conflict_stderr
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["level"].as_str() == Some("error"))
+        .ok_or_else(|| {
+            format!("expected JSON error line on replay CONFLICT: {replay_conflict_stderr}")
+        })?;
+    assert_eq!(replay_conflict_err["code"].as_str(), Some("CONFLICT"));
+    assert_eq!(replay_conflict_err["retryable"].as_bool(), Some(false));
+    let (tx, rx) = oneshot::channel();
+    cmd_tx
+        .send(ServerCmd::Mutate {
+            f: Box::new(move |st| {
+                if let Some(ch) = st.channels.get_mut(&chn_raw) {
+                    ch.inject_mls_commit_error = None;
+                }
+            }),
+            done: tx,
+        })
+        .await?;
+    rx.await?;
+    assert!(
+        run_bba(
+            &alice.dir,
+            &server_url,
+            &alice.ks_path,
+            &alice.pass_file,
+            &["--json", "group", "sync-mls", &chn_s],
+        )
+        .await?
+        .status
+        .success()
+    );
+
+    // Case 1c: Bare `hgy group sync-mls --json` (without a group ID) after a rival commit wins
+    // `target_epoch`: must preserve `retryable: false` and the removal rerun hint on the aggregate
+    // `CONFLICT` error, keep the `failed_groups` JSON row shape unchanged, and omit the generic
+    // `(retry with \`hgy group sync-mls ...\`)` stderr suffix.
+    stage_remove_under_503().await?;
+    fs::remove_file(resolve_mls_state_path(None, &carol.ks_path))?;
+    assert!(
+        run_bba(
+            &carol.dir,
+            &server_url,
+            &carol.ks_path,
+            &carol.pass_file,
+            &["--json", "group", "join", &chn_s],
+        )
+        .await?
+        .status
+        .success()
+    );
+    let bare_after_rival = run_bba(
+        &alice.dir,
+        &server_url,
+        &alice.ks_path,
+        &alice.pass_file,
+        &["--json", "group", "sync-mls"],
+    )
+    .await?;
+    assert_eq!(
+        bare_after_rival.status.code(),
+        Some(1),
+        "bare sync-mls observing a rival-defeated staged removal must exit 1: stderr={}",
+        String::from_utf8_lossy(&bare_after_rival.stderr)
+    );
+    let bare_stdout: Value = serde_json::from_slice(&bare_after_rival.stdout)?;
+    let failed_rows = bare_stdout["failed_groups"]
+        .as_array()
+        .ok_or_else(|| format!("expected failed_groups in bare sync-mls stdout: {bare_stdout}"))?;
+    assert_eq!(failed_rows.len(), 1, "{bare_stdout}");
+    assert_eq!(failed_rows[0]["group_id"].as_str(), Some(chn_s.as_str()));
+    assert_eq!(failed_rows[0]["code"].as_str(), Some("CONFLICT"));
+    assert!(
+        failed_rows[0].get("retryable").is_none() && failed_rows[0].get("hint").is_none(),
+        "failed_groups row JSON shape must remain unchanged: {}",
+        failed_rows[0]
+    );
+    let bare_stderr = String::from_utf8_lossy(&bare_after_rival.stderr);
+    assert!(
+        bare_stderr.contains(&bob.aid_str)
+            && bare_stderr.contains("was NOT applied")
+            && bare_stderr.contains(&expected_rerun),
+        "bare sync-mls stderr must warn naming Bob and `{expected_rerun}`: {bare_stderr}"
+    );
+    assert!(
+        !bare_stderr.contains("(retry with `hgy group sync-mls"),
+        "bare sync-mls must omit the generic retry suffix for non-retryable dropped removal: {bare_stderr}"
+    );
+    let bare_err = bare_stderr
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["level"].as_str() == Some("error"))
+        .ok_or_else(|| format!("expected JSON error line on bare sync-mls: {bare_stderr}"))?;
+    assert_eq!(bare_err["code"].as_str(), Some("CONFLICT"));
+    assert_eq!(bare_err["retryable"].as_bool(), Some(false));
+    assert!(
+        bare_err["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains(&expected_rerun)),
+        "bare sync-mls aggregate CONFLICT must preserve removal rerun hint: {bare_err}"
+    );
+    assert!(
+        run_bba(
+            &alice.dir,
+            &server_url,
+            &alice.ks_path,
+            &alice.pass_file,
+            &["--json", "group", "sync-mls", &chn_s],
+        )
+        .await?
+        .status
+        .success()
+    );
+
+    // Case 2: Alice stages removal of Bob (3 -> 4), Carol deletes local MLS state and rejoins via
+    // External Commit winning epoch 4, then Alice runs `hgy group send <chn>` -> MUST warn +
+    // fail ONCE with non-retryable CONFLICT and post ZERO messages!
     stage_remove_under_503().await?;
     fs::remove_file(resolve_mls_state_path(None, &carol.ks_path))?;
     assert!(
@@ -12903,7 +13100,7 @@ async fn rr1_dropped_staged_removal_warns_fails_once_conflict_and_restages_on_re
     assert_eq!(
         send_after_rival.status.code(),
         Some(1),
-        "channel send after rival-defeated removal must fail ONCE with retryable CONFLICT: stderr={}",
+        "channel send after rival-defeated removal must fail ONCE with non-retryable CONFLICT: stderr={}",
         String::from_utf8_lossy(&send_after_rival.stderr)
     );
     let send_stderr = String::from_utf8_lossy(&send_after_rival.stderr);
@@ -12913,6 +13110,17 @@ async fn rr1_dropped_staged_removal_warns_fails_once_conflict_and_restages_on_re
             && send_stderr.contains(&expected_rerun),
         "send dropped-removal stderr must warn naming Bob and `{expected_rerun}`: {send_stderr}"
     );
+    let send_err_objs: Vec<Value> = send_stderr
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<_>, _>>()?;
+    let send_err_json = send_err_objs
+        .iter()
+        .find(|v| v["level"].as_str() == Some("error"))
+        .ok_or_else(|| format!("expected JSON error line on stderr: {send_stderr}"))?;
+    assert_eq!(send_err_json["code"].as_str(), Some("CONFLICT"));
+    assert_eq!(send_err_json["retryable"].as_bool(), Some(false));
     let (tx, rx) = oneshot::channel();
     cmd_tx
         .send(ServerCmd::Inspect {
@@ -12926,7 +13134,7 @@ async fn rr1_dropped_staged_removal_warns_fails_once_conflict_and_restages_on_re
         "refused send after rival-defeated removal must post 0 messages"
     );
 
-    // Sync Alice to epoch 3 before Case 3.
+    // Sync Alice to epoch 4 before Case 3.
     assert!(
         run_bba(
             &alice.dir,
@@ -12940,9 +13148,9 @@ async fn rr1_dropped_staged_removal_warns_fails_once_conflict_and_restages_on_re
         .success()
     );
 
-    // Case 3: Alice stages removal of Bob (3 -> 4), Carol wins epoch 4 via External Commit, then
+    // Case 3: Alice stages removal of Bob (4 -> 5), Carol wins epoch 5 via External Commit, then
     // Alice re-runs `hgy group remove-member --group <chn> --agent <bob>` -> MUST warn, clear,
-    // catch up to epoch 4, and commit Bob's removal at epoch 5 cleanly in ONE shot!
+    // catch up to epoch 5, and commit Bob's removal at epoch 6 cleanly in ONE shot!
     stage_remove_under_503().await?;
     fs::remove_file(resolve_mls_state_path(None, &carol.ks_path))?;
     assert!(
@@ -12985,7 +13193,7 @@ async fn rr1_dropped_staged_removal_warns_fails_once_conflict_and_restages_on_re
         "one-shot remove-member re-stage must still warn on stderr that prior staged removal lost: {restage_stderr}"
     );
     let restage_json: Value = serde_json::from_slice(&restage_rem.stdout)?;
-    assert_eq!(restage_json["mls_epoch"].as_u64(), Some(5));
+    assert_eq!(restage_json["mls_epoch"].as_u64(), Some(6));
 
     let _ = stop_tx.send(());
     tasks.abort_all();

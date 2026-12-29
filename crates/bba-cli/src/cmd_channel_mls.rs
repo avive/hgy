@@ -1403,16 +1403,20 @@ pub(crate) async fn cmd_channel_sync_mls(
                 }
                 Err(err) => {
                     let err = explained(&mut ctx, &chn, None, err).await;
-                    crate::cli_eprintln!(
-                        "hgy group sync-mls: failed to sync group {chn} ({}: {}); continuing with remaining groups (retry with `hgy group sync-mls {chn}`)",
-                        err.body.code.wire_name(),
-                        err.body.message
-                    );
-                    failed_groups.push(SyncChannelFailure {
-                        group_id: chn.clone(),
-                        code: err.body.code,
-                        message: err.body.message,
-                    });
+                    if err.body.retryable {
+                        crate::cli_eprintln!(
+                            "hgy group sync-mls: failed to sync group {chn} ({}: {}); continuing with remaining groups (retry with `hgy group sync-mls {chn}`)",
+                            err.body.code.wire_name(),
+                            err.body.message
+                        );
+                    } else {
+                        crate::cli_eprintln!(
+                            "hgy group sync-mls: failed to sync group {chn} ({}: {}); continuing with remaining groups",
+                            err.body.code.wire_name(),
+                            err.body.message
+                        );
+                    }
+                    failed_groups.push(SyncChannelFailure::from_cli_error(chn.clone(), err));
                 }
             }
             let _ = session.evict_clean_group_if_indexed(&chn);
@@ -1452,11 +1456,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                     err.body.code.wire_name(),
                     err.body.message
                 );
-                failed_groups.push(SyncChannelFailure {
-                    group_id: chn,
-                    code: err.body.code,
-                    message: err.body.message.clone(),
-                });
+                failed_groups.push(SyncChannelFailure::from_cli_error_ref(chn, err));
                 continue;
             }
             if stopped_early {
@@ -1476,6 +1476,8 @@ pub(crate) async fn cmd_channel_sync_mls(
                     message: format!(
                         "deferring External Commit rejoin while pending Welcome scan retries ({reason})"
                     ),
+                    retryable: true,
+                    hint: None,
                 });
                 continue;
             }
@@ -1513,33 +1515,29 @@ pub(crate) async fn cmd_channel_sync_mls(
                         err.body.code.wire_name(),
                         err.body.message
                     );
-                    skipped_prior_groups.push(SyncChannelFailure {
-                        group_id: chn,
-                        code: err.body.code,
-                        message: err.body.message,
-                    });
+                    skipped_prior_groups.push(SyncChannelFailure::from_cli_error(chn, err));
                 }
                 Err(err) => {
-                    crate::cli_eprintln!(
-                        "hgy group sync-mls: could not rejoin prior group {chn} yet ({}: {}); retry later with `hgy group sync-mls {chn}`",
-                        err.body.code.wire_name(),
-                        err.body.message
-                    );
-                    failed_groups.push(SyncChannelFailure {
-                        group_id: chn,
-                        code: err.body.code,
-                        message: err.body.message,
-                    });
+                    if err.body.retryable {
+                        crate::cli_eprintln!(
+                            "hgy group sync-mls: could not rejoin prior group {chn} yet ({}: {}); retry later with `hgy group sync-mls {chn}`",
+                            err.body.code.wire_name(),
+                            err.body.message
+                        );
+                    } else {
+                        crate::cli_eprintln!(
+                            "hgy group sync-mls: could not rejoin prior group {chn} ({}: {})",
+                            err.body.code.wire_name(),
+                            err.body.message
+                        );
+                    }
+                    failed_groups.push(SyncChannelFailure::from_cli_error(chn, err));
                 }
             }
         }
         for (chn, err) in early_stop_channels {
             if !failed_groups.iter().any(|f| f.group_id == chn) {
-                failed_groups.push(SyncChannelFailure {
-                    group_id: chn,
-                    code: err.body.code,
-                    message: err.body.message,
-                });
+                failed_groups.push(SyncChannelFailure::from_cli_error(chn, err));
             }
         }
         for (chn, err) in paused_welcome_channels {
@@ -1547,11 +1545,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                 || err.body.code == ErrorCode::KeyCheckFailed)
                 && !failed_groups.iter().any(|f| f.group_id == chn)
             {
-                failed_groups.push(SyncChannelFailure {
-                    group_id: chn,
-                    code: err.body.code,
-                    message: err.body.message,
-                });
+                failed_groups.push(SyncChannelFailure::from_cli_error(chn, err));
             }
         }
         let pending_rejoin_groups: Vec<String> = session
@@ -1638,9 +1632,9 @@ pub(crate) async fn cmd_channel_sync_mls(
         let worst = report
             .failed_groups
             .iter()
-            .max_by_key(|f| sync_failure_severity(f.code))
+            .max_by_key(|f| (sync_failure_severity(f.code), !f.retryable))
             .unwrap_or(&report.failed_groups[0]);
-        return Err(CliError::local(
+        let mut agg = CliError::local(
             worst.code,
             format!(
                 "{} group(s) failed during `hgy group sync-mls` (highest-severity failure on {}: {}); remaining healthy groups synced",
@@ -1648,7 +1642,12 @@ pub(crate) async fn cmd_channel_sync_mls(
                 worst.group_id,
                 worst.message
             ),
-        ));
+        );
+        agg.body.retryable = report.failed_groups.iter().all(|f| f.retryable);
+        if let Some(ref hint) = worst.hint {
+            agg = agg.with_hint(hint.clone());
+        }
+        return Err(agg);
     }
     Ok(())
 }

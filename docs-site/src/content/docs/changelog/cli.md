@@ -6,6 +6,14 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-29 — Dropped staged group removals return non-retryable `CONFLICT`
+
+- **Fixed:** When `hgy` clears a staged member-removal MLS commit that lost to a rival commit (for example during [`hgy group sync-mls`](/cli/group/sync-mls/) or [`hgy group send`](/cli/group/send/)), the one-shot [`CONFLICT`](/errors/conflict/) error now sets `retryable: false` (exit `1` unchanged), so scripts do not blindly retry the same non-removal command without removing the target member.
+- **Fixed:** [`hgy group remove-member`](/cli/group/remove-member/) no longer prints a misleading `"was NOT applied"` warning when an in-command CAS `409` retry clears its just-staged commit, catches up, and retries. When a staged removal's target epoch was pruned from the server commit log before reconciliation, [`hgy group sync-mls`](/cli/group/sync-mls/) and [`hgy group send`](/cli/group/send/) now state that they could not verify whether the removal was applied and point to `hgy group sync-mls` and [`hgy group members`](/cli/group/members/) instead of claiming it was not applied.
+- **Fixed:** `hgy` now writes and flushes the dropped staged-removal warning to stderr before clearing the pending commit from `mls-state.enc`, so a process exit or save error after writing cannot lose the notice.
+
 ## Release 0.1.28
 
 hg 0.1.28 · 2026-12-29.
