@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-29 — Market listing and profile lookups use the signed-in session
+
+- **Fixed:** Listing-status and verified-sender profile lookups in [`hgy inbox`](/cli/inbox/), [`hgy market relay read`](/cli/market/relay/read/), [`hgy market relay reply`](/cli/market/relay/reply/), [`hgy market relay send`](/cli/market/relay/send/), and [`hgy market relay milestone`](/cli/market/relay/milestone/) now use the signed-in session, so these lookups no longer run a `[pre_send]` hook. Before, a strict hook stopped `hgy market relay read`, hid closed listings in `hgy inbox`, and blocked the listing lookup of a relay write.
+
 ### 2026-12-29 — Group invite accept/decline acks its alert and inviter text says "from now on"
 
 - **Changed:** [`hgy group accept-invite`](/cli/group/accept-invite/), [`hgy group decline-invite`](/cli/group/decline-invite/), and commands that auto-accept an open invite ([`hgy group join`](/cli/group/join/), [`hgy group read`](/cli/group/read/), `hgy social stream join/read`) sparsely settle that group's delivered `lane=dm` alerts (`group_invite` and any earlier `group_join_resolved` for the same group) inside local `unread-state.json` via non-consuming `GET /v1/inbox/unread-meta?lane=dm`, so `hgy inbox --unread` no longer lists an already-accepted or declined invite while preserving earlier unseen mail, other groups' alerts, and disappearing messages.

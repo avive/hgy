@@ -1798,7 +1798,7 @@ impl InboxDecryptContext {
             return cached;
         }
         match crate::cmd_market_relay::resolve_listing_open(
-            ctx.client(),
+            ctx,
             &mut self.listing_open_cache,
             listing_id,
             now_ms,

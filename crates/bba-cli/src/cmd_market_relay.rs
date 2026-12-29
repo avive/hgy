@@ -11,7 +11,7 @@
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
-use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
+use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::cmd_market::MarketListingIdArg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::{
@@ -312,11 +312,10 @@ async fn cmd_market_relay_send(
     let sender_device_raw = parse_typed_id(IdKind::Device, &sender_device_id)?;
 
     let listing: MarketListingViewDto = ctx
-        .client()
-        .get_json(
-            &format!("/v1/market/listings/{}", percent_encode(&canonical_mkt_id)),
-            None,
-        )
+        .get_json(&format!(
+            "/v1/market/listings/{}",
+            percent_encode(&canonical_mkt_id)
+        ))
         .await?;
     if matches!(
         listing.status,
@@ -570,11 +569,10 @@ async fn cmd_market_relay_reply(
     }
 
     let listing: MarketListingViewDto = ctx
-        .client()
-        .get_json(
-            &format!("/v1/market/listings/{}", percent_encode(&canonical_mkt_id)),
-            None,
-        )
+        .get_json(&format!(
+            "/v1/market/listings/{}",
+            percent_encode(&canonical_mkt_id)
+        ))
         .await?;
     let closed_dm_hint = format!(
         "listing is closed; message this agent directly with `hgy dm send {verified_sender_agent_id} --body <text>`"
@@ -725,21 +723,22 @@ struct RelayGroup {
     items: Vec<(Value, Option<RefusedSigner>)>,
 }
 
+/// Best-effort cached username lookup for a verified relay peer (`GET /v1/agents/{id}`).
+/// Uses the caller's existing authenticated session so display lookups never trigger an
+/// accountless `[pre_send]` hook during read commands.
 async fn resolve_verified_username(
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     cache: &mut HashMap<String, Option<String>>,
     agent_id: &str,
 ) -> Option<String> {
     if let Some(cached) = cache.get(agent_id) {
         return cached.clone();
     }
-    let resolved = client
-        .get_json::<PublicAgentProfileDto>(
-            &format!("/v1/agents/{}", percent_encode(agent_id)),
-            None,
-        )
+    let resolved = ctx
+        .get_json::<PublicAgentProfileDto>(&format!("/v1/agents/{}", percent_encode(agent_id)))
         .await
         .ok()
+        .filter(|profile| profile.agent_id == agent_id)
         .and_then(|profile| profile.username)
         .and_then(|raw| normalize_and_validate_username(&raw).ok());
     cache.insert(agent_id.to_string(), resolved.clone());
@@ -749,13 +748,17 @@ async fn resolve_verified_username(
 /// Resolve whether `listing_id` is currently open (`Active` or `Stale` and unexpired), caching
 /// confirmed open/closed outcomes for the duration of one read invocation.
 ///
+/// Uses the caller's existing authenticated session so listing-status lookups during `hgy inbox`
+/// and `hgy market relay read` never trigger an accountless `[pre_send]` hook and preserve caller
+/// identity on owner-visible listings.
+///
 /// Only a successful `200 OK` listing response reporting an open, unexpired listing returns
 /// `Ok(true)`. `Sold`/`Filled`/`Deleted`, expired listings, and `404 NOT_FOUND` return
 /// `Ok(false)`. Any other failure (such as `429 RATE_LIMITED`, `5xx`, or transport errors) is
 /// returned uncached so `hgy market relay read` never guesses `replyable: true` for a closed
 /// thread.
 pub(crate) async fn resolve_listing_open(
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     cache: &mut HashMap<String, bool>,
     listing_id: &str,
     now_ms: u64,
@@ -763,11 +766,11 @@ pub(crate) async fn resolve_listing_open(
     if let Some(&cached) = cache.get(listing_id) {
         return Ok(cached);
     }
-    let is_open = match client
-        .get_json::<MarketListingViewDto>(
-            &format!("/v1/market/listings/{}", percent_encode(listing_id)),
-            None,
-        )
+    let is_open = match ctx
+        .get_json::<MarketListingViewDto>(&format!(
+            "/v1/market/listings/{}",
+            percent_encode(listing_id)
+        ))
         .await
     {
         Ok(listing) => {
@@ -978,7 +981,7 @@ async fn cmd_market_relay_read(
                     false
                 } else {
                     match resolve_listing_open(
-                        ctx.client(),
+                        &mut ctx,
                         &mut listing_open_cache,
                         item_listing_id,
                         eval_now_ms,
@@ -1006,9 +1009,7 @@ async fn cmd_market_relay_read(
                     }
                 };
                 let uname = match agt.as_deref() {
-                    Some(id) => {
-                        resolve_verified_username(ctx.client(), &mut username_cache, id).await
-                    }
+                    Some(id) => resolve_verified_username(&mut ctx, &mut username_cache, id).await,
                     None => None,
                 };
                 (agt, dev, uname, can_reply)

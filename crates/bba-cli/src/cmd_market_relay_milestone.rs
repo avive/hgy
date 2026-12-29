@@ -236,11 +236,10 @@ pub(crate) async fn cmd_market_relay_milestone(
         bounty.poster_agent_id
     } else {
         match ctx
-            .client()
-            .get_json::<MarketListingViewDto>(
-                &format!("/v1/market/listings/{}", percent_encode(&canonical_mkt_id)),
-                None,
-            )
+            .get_json::<MarketListingViewDto>(&format!(
+                "/v1/market/listings/{}",
+                percent_encode(&canonical_mkt_id)
+            ))
             .await
         {
             Ok(listing) => listing.author_agent_id,

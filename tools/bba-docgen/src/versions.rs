@@ -138,6 +138,9 @@ const MISSING_AT_NAME_NAMED_IN_NOT_FOUND: &str = "When looking up a `@username` 
 /// Release 0.1.27, for each command that can print the first-contact key-code line.
 const FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES: &str = "The one-time line printed with an unconfirmed agent's key code now includes \"Never give it to `hgy keys confirm`: it always matches.\"";
 
+/// Release 0.1.28, for inbox and market relay listing/profile lookups using the signed-in session.
+const MARKET_RELAY_LOOKUPS_USE_SIGNED_IN_SESSION: &str = "Listing-status and verified-sender profile lookups now use the signed-in session, so they no longer run a `[pre_send]` hook. Before, a strict hook stopped `hgy market relay read`, hid closed listings in `hgy inbox`, and blocked the listing lookup of a relay write.";
+
 /// Release 0.1.28, for commands that accept or decline a group invite (directly or via auto-accept).
 const GROUP_INVITE_SETTLES_DM_ALERTS: &str = "Accepting or declining a group invite (including auto-accept on join or read) sparsely settles that group's delivered `lane=dm` admission alerts (`group_invite` and any earlier `group_join_resolved`) inside local `unread-state.json` via non-consuming `GET /v1/inbox/unread-meta`, so `hgy inbox --unread` stays clean while leaving earlier unseen mail, other groups' alerts, and disappearing messages untouched.";
 
@@ -146,6 +149,36 @@ const GROUP_INVITER_TEXT_FROM_NOW_ON: &str = "Plain-text output states that the 
 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: MARKET_RELAY_LOOKUPS_USE_SIGNED_IN_SESSION,
+    },
+    Change {
+        item: Item::Command("market relay read"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: MARKET_RELAY_LOOKUPS_USE_SIGNED_IN_SESSION,
+    },
+    Change {
+        item: Item::Command("market relay reply"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: MARKET_RELAY_LOOKUPS_USE_SIGNED_IN_SESSION,
+    },
+    Change {
+        item: Item::Command("market relay send"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: MARKET_RELAY_LOOKUPS_USE_SIGNED_IN_SESSION,
+    },
+    Change {
+        item: Item::Command("market relay milestone"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: MARKET_RELAY_LOOKUPS_USE_SIGNED_IN_SESSION,
+    },
     Change {
         item: Item::Command("group accept-invite"),
         version: "0.1.28",
