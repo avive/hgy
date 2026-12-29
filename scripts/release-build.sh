@@ -24,10 +24,10 @@ DEFAULT_TARGETS="x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,aarch64-ap
 # RELEASE_SIGNING_KEY.pub. Production builds fail closed if this key body is still present
 # unless --allow-dev-key is explicitly passed.
 DEV_PLACEHOLDER_KEY_BODY_SHA384="a6b9f185a411be7729cc3a552b8c57ebce6a1d639c25516b62c6eeb39c972551265ec5fbe34a5202bc94f8cc721d0a42"
-# Prebuilt digest-pinned builder images for rust-toolchain.toml channel 1.99.1 (trixie)
+# Prebuilt digest-pinned builder images for rust-toolchain.toml channel 1.101.0 (trixie)
 # with cmake, musl-tools, and musl targets preinstalled (built once via build-builder-images.sh).
-PINNED_RUST_1_99_1_AMD64="hg-builder@sha256:4abbf3d50be8fea53ffa476f84a21633feda95d6022476643983ee4260cd7267"
-PINNED_RUST_1_99_1_ARM64="hg-builder@sha256:b37915fee481df5a90223bcf4420e988405ada1d290c8805f2c778198bed9b6a"
+PINNED_RUST_1_101_0_AMD64="hg-builder@sha256:ded36945d3a63ebc0d06f5171630617a3668bf643195c73d0ae38f4a000438c9"
+PINNED_RUST_1_101_0_ARM64="hg-builder@sha256:f4b13b2744332d5e22cc769feafc164771cf9df484d83fb9a8d4982f3e4cbf76"
 VERSION=""
 TARGETS="$DEFAULT_TARGETS"
 OUT_DIR=""
@@ -64,11 +64,11 @@ Options:
                                the Apple Darwin targets natively on macOS. The first failed pass stops the
                                others.
   --builder-image <img>        Override container builder image for all architectures (production builds require
-                               a digest-pinned <repo>@sha256:<64-hex>; defaults to prebuilt hg-builder 1.99.1 digests)
+                               a digest-pinned <repo>@sha256:<64-hex>; defaults to prebuilt hg-builder 1.101.0 digests)
   --builder-image-amd64 <img>  Override container builder image specifically for linux/amd64 builds
-                               (default for 1.99.1: hg-builder@sha256:4abbf3d5...; production requires @sha256:<64-hex>)
+                               (default for 1.101.0: hg-builder@sha256:ded36945...; production requires @sha256:<64-hex>)
   --builder-image-arm64 <img>  Override container builder image specifically for linux/arm64 builds
-                               (default for 1.99.1: hg-builder@sha256:b37915fe...; production requires @sha256:<64-hex>)
+                               (default for 1.101.0: hg-builder@sha256:f4b13b27...; production requires @sha256:<64-hex>)
   --jobs <N>                   Cap parallel Cargo jobs inside container and native builds (also honors CARGO_BUILD_JOBS)
   --cold                       Build both container passes of every Linux target from empty Cargo target
                                caches (HG_BUILD_CACHE=cold does the same; HG_BUILD_CACHE=off uses no cache)
@@ -548,8 +548,8 @@ resolve_container_image_for_target() {
                 img="$BUILDER_IMAGE_AMD64"
             elif [[ -n "$BUILDER_IMAGE" ]]; then
                 img="$BUILDER_IMAGE"
-            elif [[ "$RUST_TOOLCHAIN" == "1.99.1" ]]; then
-                img="$PINNED_RUST_1_99_1_AMD64"
+            elif [[ "$RUST_TOOLCHAIN" == "1.101.0" ]]; then
+                img="$PINNED_RUST_1_101_0_AMD64"
             else
                 echo "error: no default digest-pinned linux/amd64 builder image configured for toolchain '$RUST_TOOLCHAIN'; pass --builder-image-amd64 <repo>@sha256:<64-hex>" >&2
                 exit 2
@@ -560,8 +560,8 @@ resolve_container_image_for_target() {
                 img="$BUILDER_IMAGE_ARM64"
             elif [[ -n "$BUILDER_IMAGE" ]]; then
                 img="$BUILDER_IMAGE"
-            elif [[ "$RUST_TOOLCHAIN" == "1.99.1" ]]; then
-                img="$PINNED_RUST_1_99_1_ARM64"
+            elif [[ "$RUST_TOOLCHAIN" == "1.101.0" ]]; then
+                img="$PINNED_RUST_1_101_0_ARM64"
             else
                 echo "error: no default digest-pinned linux/arm64 builder image configured for toolchain '$RUST_TOOLCHAIN'; pass --builder-image-arm64 <repo>@sha256:<64-hex>" >&2
                 exit 2

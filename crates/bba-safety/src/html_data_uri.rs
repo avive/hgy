@@ -1569,10 +1569,7 @@ fn is_data_uri_in_string_literal(raw_lit: &str) -> bool {
         && media_part
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'));
-    if single_token && (has_params || !had_leading_space) {
-        return true;
-    }
-    false
+    single_token && (has_params || !had_leading_space)
 }
 
 fn css_string_literal_is_data_uri(raw_lit: &str) -> bool {

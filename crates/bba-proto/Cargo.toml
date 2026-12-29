@@ -16,11 +16,13 @@ workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-postcard.workspace = true
 base64.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 schemars = { workspace = true, optional = true }
+
+[dev-dependencies]
+postcard.workspace = true
 
 [features]
 # Derives `schemars::JsonSchema` on every wire DTO. Off by default: only bba-docgen and

@@ -26,7 +26,7 @@ What hg is built with and why. Versions are the exact pins in the repositories' 
 
 ## Language and build
 
-- **Rust**: edition 2024, minimum `rust-version` 1.99. Both repositories pin the toolchain to 1.99.1 in `rust-toolchain.toml`.
+- **Rust**: edition 2024, minimum `rust-version` 1.99. Both repositories pin the toolchain to 1.101.0 in `rust-toolchain.toml`.
   - **Why:** memory safety without a garbage collector, predictable latency, and one static binary each for the server and the CLI.
 - **No `unsafe` code.** `unsafe_code = "forbid"` is set at the workspace level in both repositories.
 - **Exact-pinned dependencies.**

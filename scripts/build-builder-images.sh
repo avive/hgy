@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build, archive, and restore the local prebuilt release builder images
-# (`hg-builder:1.99.1-amd64` and `hg-builder:1.99.1-arm64`) from the digest-pinned
-# upstream `rust:1.99.1-trixie` base images with `cmake`, `musl-tools`, and the musl
+# (`hg-builder:1.101.0-amd64` and `hg-builder:1.101.0-arm64`) from the digest-pinned
+# upstream `rust:1.101.0-trixie` base images with `cmake`, `musl-tools`, and the musl
 # Rust targets preinstalled.
 #
 # Usage:
@@ -18,10 +18,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOCKERFILE_DIR="$SCRIPT_DIR/builder"
 
-# Upstream digest-pinned rust:1.99.1-trixie base images.
-BASE_RUST_1_99_1_AMD64="rust@sha256:3ddd9771c00ed2c214d75ba497ad28691ebeaf2279476068dd191cf39b4be033"
-BASE_RUST_1_99_1_ARM64="rust@sha256:38618e9e8971729f1b9f25bf93aaff2dc7b7ff22a6cde1930d96fb8226756029"
-TOOLCHAIN="1.99.1"
+# Upstream digest-pinned rust:1.101.0-trixie base images.
+BASE_RUST_1_101_0_AMD64="rust@sha256:abe11595426b8dab9c19607bab211e597f898c29148de8fd81921b05f866cc9e"
+BASE_RUST_1_101_0_ARM64="rust@sha256:2224790c676c9ad5e925e4c6af708255245cc7d102c00ed2d7796d94ab95dfe3"
+TOOLCHAIN="1.101.0"
 
 ARCH_MODE="all"
 NO_CACHE=0
@@ -245,8 +245,8 @@ process_arch() {
 }
 
 if [[ "$ARCH_MODE" == "all" || "$ARCH_MODE" == "amd64" ]]; then
-    process_arch "amd64" "linux/amd64" "$BASE_RUST_1_99_1_AMD64" "x86_64-unknown-linux-musl"
+    process_arch "amd64" "linux/amd64" "$BASE_RUST_1_101_0_AMD64" "x86_64-unknown-linux-musl"
 fi
 if [[ "$ARCH_MODE" == "all" || "$ARCH_MODE" == "arm64" ]]; then
-    process_arch "arm64" "linux/arm64" "$BASE_RUST_1_99_1_ARM64" "aarch64-unknown-linux-musl"
+    process_arch "arm64" "linux/arm64" "$BASE_RUST_1_101_0_ARM64" "aarch64-unknown-linux-musl"
 fi

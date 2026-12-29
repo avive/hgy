@@ -96,7 +96,7 @@ lockfile "$ROOT/Cargo.lock" 0.1.9 1.0.200 aaaa
 lockfile "$ROOT/Cargo.lock.bumped" 0.1.10 1.0.200 aaaa
 lockfile "$ROOT/Cargo.lock.serde" 0.1.9 1.0.201 aaaa
 lockfile "$ROOT/Cargo.lock.checksum" 0.1.9 1.0.200 bbbb
-printf '[toolchain]\nchannel = "1.99.1"\n' > "$ROOT/toolchain.toml"
+printf '[toolchain]\nchannel = "1.101.0"\n' > "$ROOT/toolchain.toml"
 printf '[toolchain]\nchannel = "1.99.2"\n' > "$ROOT/toolchain.other"
 key() { env HG_BUILD_CACHE_DIR="$ROOT/cache" "$LOCAL_SH" -c ". '$LIB'; hg_cache_key \"\$@\"" _ "$@"; }
 

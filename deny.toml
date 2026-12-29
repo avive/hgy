@@ -2,6 +2,8 @@
 # Enforces permissive-only licenses and bans SQL/SQLite, OpenSSL, C++ DBs, and Protobuf.
 
 [advisories]
+# Every crate in the graph, not only direct dependencies, which is what cargo-deny checks by default.
+unmaintained = "all"
 ignore = [
     # Transitive compile-time proc-macro (`hax-lib-macros -> hax-lib -> core-models -> libcrux-*`
     # via `openmls_libcrux_crypto = "=0.5.0-rc.1"`). Zero runtime code; no upstream replacement

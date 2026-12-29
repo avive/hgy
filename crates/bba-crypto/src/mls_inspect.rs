@@ -1465,7 +1465,7 @@ fn collect_unique_member_leaves(
             agent_id: parsed.agent_id,
             device_id: parsed.device_id,
             credential_bytes: cred_bytes,
-            mls_signature_key: member.signature_key.as_slice().to_vec(),
+            mls_signature_key: member.signature_key.to_vec(),
             key_package_lifetime,
         });
     }

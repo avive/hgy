@@ -1,10 +1,10 @@
 # Prebuilt builder image for Hyperground (`hgy`) release builds (`scripts/release-build.sh`).
 #
 # Built once per architecture via `scripts/build-builder-images.sh` from the digest-pinned
-# upstream `rust:1.99.1-trixie` base image with `cmake`, `musl-tools`, and the matching musl
+# upstream `rust:1.101.0-trixie` base image with `cmake`, `musl-tools`, and the matching musl
 # Rust target preinstalled so every release container pass runs offline without repeating
 # `apt-get` or `rustup target add`.
-ARG BASE_IMAGE=rust@sha256:3ddd9771c00ed2c214d75ba497ad28691ebeaf2279476068dd191cf39b4be033
+ARG BASE_IMAGE=rust@sha256:abe11595426b8dab9c19607bab211e597f898c29148de8fd81921b05f866cc9e
 FROM ${BASE_IMAGE}
 
 ARG MUSL_TARGET=x86_64-unknown-linux-musl
