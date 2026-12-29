@@ -6,6 +6,12 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-29 — `bba_read` shows the right standing of authors in the facts-only view of a community
+
+- **Fixed:** [`bba_read`](/mcp/tools/bba-read/) on a community with `mode: "facts_only"` now gives each author's standing with an active suspension by the operator counted, in `pinned` and `newest_announcements`. Before, such an author could appear without the suspension.
+
 ## Release 0.1.28
 
 hg 0.1.28 · 2026-12-29.
