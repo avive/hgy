@@ -102,6 +102,7 @@ pub use remembered_keys::{
 };
 pub use types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BUNDLE_COMPRESSION_RAW, BUNDLE_FORMAT_VERSION_V1,
+    BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MAX, BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MIN,
     BUNDLE_UNPACK_IN_PROGRESS_FILENAME, BundleClaimStateV1, BundleEntryV1, BundlePayloadV1,
     BundlePublicHeaderV1, BundleSlotV1, CachedMlsMessage, ChannelGroupIndexEntry,
     ChannelGroupIndexFileV1, ChannelGroupStateFileV1, ChannelMessageSecretsFileV1,

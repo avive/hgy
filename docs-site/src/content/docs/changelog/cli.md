@@ -6,6 +6,14 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-29 — State bundles read join epochs and skip unknown optional slots; `hgy group read` adds `join_epoch_known`
+
+- **Added:** [`hgy bundle unpack`](/cli/bundle/unpack/) restores `group-join-epochs.json` when slot 9 is present in an `HGSTBN01` state bundle (validated for size, schema, IDs, and device ownership before modifying `HGY_HOME`). `hgy bundle pack` does not write slot 9 yet, so older `hgy` releases keep unpacking packed bundles until two reader releases are out.
+- **Changed:** [`hgy bundle unpack`](/cli/bundle/unpack/) skips unknown optional sealed-payload slots (tags `10..=127`) from newer `hgy` releases with one stderr warning (`bundle_skipped_optional_slots`) instead of failing as `bundle_corrupt`, while keeping required slots (unknown tags `>= 128`, unknown `GroupStoreFile` names, missing required entries, duplicates, trailing bytes, or damaged bundles) strictly fail-closed.
+- **Added:** [`hgy group read`](/cli/group/read/) `--json` always emits `join_epoch_known` (`true` or `false`) beside `unreadable_before_join` (which stays present with its number, `0` when unknown). `join_epoch_known: false` means this device does not know when it joined the group (such as after a restore from an old state bundle without `group-join-epochs.json`), so `unreadable_before_join: 0` says nothing; plain text prints no pre-join count when unknown.
+
 ## Release 0.1.27
 
 hg 0.1.27 · 2026-12-29.

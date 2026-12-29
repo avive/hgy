@@ -18,14 +18,14 @@
 //! - Both `pack` and `unpack` perform zero network or server calls.
 
 use super::bundle::{
-    MAX_COMPANION_SLOT_BYTES, acquire_burned_spool_lock_for_bundle, acquire_exclusive_watch_lock,
-    atomic_write_0600_file, cli_err_with_hint, decode_state_bundle, emit_bundle_warning,
-    encode_state_bundle, is_allowed_bundle_group_store_file, random_hex_16,
+    acquire_burned_spool_lock_for_bundle, acquire_exclusive_watch_lock, atomic_write_0600_file,
+    cli_err_with_hint, decode_state_bundle_with_skipped, emit_bundle_warning, encode_state_bundle,
+    is_allowed_bundle_group_store_file, max_companion_slot_bytes, random_hex_16,
     read_regular_file_bounded, require_enrolled_keystore, sha384_hex,
     validate_bundle_group_store_filename,
 };
 use super::bundle_guard::{
-    format_unpack_journal, preflight_existing_home_ownership_for_unpack,
+    CompanionVerifySource, format_unpack_journal, preflight_existing_home_ownership_for_unpack,
     verify_companion_bytes_owned, verify_pack_out_path_safe, verify_unified_home_layout,
 };
 use super::group_store::{
@@ -219,11 +219,12 @@ fn run_bundle_pack_blocking(
         let Some(approx_len) = stat_regular_file_len(path, "companion state file")? else {
             continue;
         };
-        if approx_len > MAX_COMPANION_SLOT_BYTES {
+        let max_slot_bytes = max_companion_slot_bytes(slot);
+        if approx_len > max_slot_bytes {
             return Err(cli_err_with_hint(
                 ErrorCode::InvalidInput,
                 format!(
-                    "companion state file {} is {approx_len} bytes (exceeds maximum {MAX_COMPANION_SLOT_BYTES} bytes)",
+                    "companion state file {} is {approx_len} bytes (exceeds maximum {max_slot_bytes} bytes)",
                     path.display()
                 ),
                 "bundle_too_large",
@@ -239,7 +240,7 @@ fn run_bundle_pack_blocking(
             let res = with_private_file_lock(path, || {
                 Ok(read_regular_file_bounded(
                     path,
-                    MAX_COMPANION_SLOT_BYTES,
+                    max_slot_bytes,
                     "companion state file",
                     Some("bundle_too_large"),
                 ))
@@ -249,7 +250,7 @@ fn run_bundle_pack_blocking(
         } else {
             read_regular_file_bounded(
                 path,
-                MAX_COMPANION_SLOT_BYTES,
+                max_slot_bytes,
                 "companion state file",
                 Some("bundle_too_large"),
             )?
@@ -273,6 +274,7 @@ fn run_bundle_pack_blocking(
                 &bytes,
                 pass,
                 &enrolled,
+                CompanionVerifySource::ExistingDisk,
                 &format!("companion {}", path.display()),
             )?;
             companion_entries.push(BundleEntryV1 {
@@ -682,7 +684,9 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
     )?
     .ok_or_else(|| bad_input(format!("state bundle {} not found", in_path.display())))?;
 
-    let (_hdr, payload) = decode_state_bundle(pass, &raw_bundle)?;
+    let decoded = decode_state_bundle_with_skipped(pass, &raw_bundle)?;
+    let payload = decoded.payload;
+    let skipped_optional_tags = decoded.skipped_optional_tags;
     if payload.agent_id != enrolled.agent_id
         || payload.device_id != enrolled.device_id
         || normalize_origin_key(&payload.trusted_origin) != enrolled.trusted_origin
@@ -732,6 +736,7 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
                     &entry.bytes,
                     pass,
                     &enrolled,
+                    CompanionVerifySource::Bundled,
                     &format!("bundled {companion_slot:?}"),
                 )?;
             }
@@ -820,7 +825,9 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
             "bundle_identity_mismatch",
         ));
     }
-    preflight_existing_home_ownership_for_unpack(&layout, pass, &enrolled)?;
+    let incoming_slots: BTreeSet<&BundleSlotV1> =
+        payload.entries.iter().map(|entry| &entry.slot).collect();
+    preflight_existing_home_ownership_for_unpack(&layout, pass, &enrolled, &incoming_slots)?;
 
     // 3. Write durable restore-in-progress journal BEFORE publishing any file.
     let journal_bytes = format_unpack_journal(&enrolled, claim.state_generation, claim.pack_seq);
@@ -1019,6 +1026,34 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
             }
         }
 
+        for (slot, dest_path, needs_file_lock) in &layout.unpack_only_companions {
+            let Some(staged_path) = staged_companions.remove(slot) else {
+                continue;
+            };
+            let publish_op = || -> Result<(), String> {
+                if let Ok(m) = std::fs::symlink_metadata(dest_path)
+                    && m.file_type().is_symlink()
+                {
+                    return Err(format!(
+                        "refusing to overwrite symlink {}",
+                        dest_path.display()
+                    ));
+                }
+                std::fs::rename(&staged_path, dest_path).map_err(|e| {
+                    format!(
+                        "publish {} -> {}: {e}",
+                        staged_path.display(),
+                        dest_path.display()
+                    )
+                })
+            };
+            if *needs_file_lock {
+                with_private_file_lock(dest_path, publish_op).internal_err()?;
+            } else {
+                publish_op().internal_err()?;
+            }
+        }
+
         let _ = std::fs::remove_dir_all(&stage_dir);
         sync_parent_dir(&layout.home_dir)?;
         Ok(payload.entries.len())
@@ -1047,6 +1082,27 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
     let pending_resync_groups: Vec<String> =
         claim.resync_before_send_groups.iter().cloned().collect();
     let has_deferred_mls_housekeeping = claim.has_deferred_mls_housekeeping();
+
+    if !skipped_optional_tags.is_empty() {
+        let tag_list = skipped_optional_tags
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let noun = if skipped_optional_tags.len() == 1 {
+            "slot"
+        } else {
+            "slots"
+        };
+        emit_bundle_warning(
+            opts,
+            &format!(
+                "skipped {} unknown optional state bundle {noun} (tag {tag_list}); upgrade hgy to restore them",
+                skipped_optional_tags.len()
+            ),
+            Some("bundle_skipped_optional_slots"),
+        );
+    }
 
     if opts.json_output {
         crate::print_json(&json!({

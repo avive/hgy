@@ -6625,6 +6625,7 @@ pub(crate) async fn emit_and_finish_mls_read(
     } else {
         None
     };
+    let join_epoch_known = first_join_epoch.is_some();
     let unreadable_before_join: u64 = if input.is_group_read {
         output_items
             .iter()
@@ -6647,6 +6648,7 @@ pub(crate) async fn emit_and_finish_mls_read(
                 "unreadable_before_join".into(),
                 json!(unreadable_before_join),
             );
+            map.insert("join_epoch_known".into(), json!(join_epoch_known));
         }
         if let Some(ref status) = input.group_name {
             status.insert_json(&mut out, &input.channel_id, opts.unsafe_raw)?;

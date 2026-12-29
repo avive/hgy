@@ -141,6 +141,18 @@ const FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES: &str = "The one-time line printed
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("bundle unpack"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: "Restores `group-join-epochs.json` when slot 9 is present in an `HGSTBN01` bundle (leaving existing disk state untouched when absent), and skips unknown optional sealed-payload slots (tags `10..=127`) with a warning (`bundle_skipped_optional_slots`) while failing closed on unknown required slots (`>= 128`) or damaged bundles.",
+    },
+    Change {
+        item: Item::Command("group read"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: "In `--json`, always emits `join_epoch_known` (`true` or `false`) beside `unreadable_before_join` (which stays present with its number). `join_epoch_known: false` means this device does not know when it joined the group, such as after a restore from an old state bundle without `group-join-epochs.json`, so `unreadable_before_join: 0` says nothing; plain text states no pre-join count when unknown.",
+    },
+    Change {
         item: Item::Command("init"),
         version: "0.1.27",
         release: "0.1.27",

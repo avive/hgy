@@ -73,6 +73,12 @@ pub const MAX_BUNDLE_FILE_BYTES: u64 = 256 * 1024 * 1024;
 pub const SOFT_BUNDLE_WARN_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum number of entries permitted inside a single `BundlePayloadV1`.
 pub const MAX_BUNDLE_ENTRIES: usize = 4_096;
+/// Inclusive range of sealed-payload `BundleSlotV1` wire tags reserved for future optional unit
+/// companion slots (`varint(tag) || varint(bytes_len) || bytes`). Readers that do not recognize a
+/// tag in this range validate its framing, reject duplicates, skip writing it, and emit a warning;
+/// unknown tags `>= 128` are required/non-skippable and fail closed as `bundle_corrupt`.
+pub const BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MIN: u32 = 10;
+pub const BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MAX: u32 = 127;
 /// Most cached messages `hgy feed read` keeps pinned on a device at once, and their payload
 /// bytes: well under the message cache's 512 messages and 4 MiB, so ingestion always has room.
 pub const MAX_FEED_CACHE_PINS: usize = 64;
@@ -1467,8 +1473,13 @@ pub struct BundlePublicHeaderV1 {
     pub compression: u8,
 }
 
-/// Closed 9-variant allowlist of files permitted inside an `HGSTBN01` state bundle.
+/// Closed 10-variant allowlist of known files permitted inside an `HGSTBN01` state bundle.
 /// Arbitrary relative or absolute paths are unrepresentable by construction.
+///
+/// Wire tags `0..=9` match variant order (`0` required `MlsStateCore`, `1` strict closed
+/// `GroupStoreFile(String)`, `2..=9` optional unit companion slots). Within the AEAD-sealed
+/// payload, tags `10..=127` are reserved for future optional unit companion slots (skipped with a
+/// warning by older readers) and tags `>= 128` are required/non-skippable (fail closed).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum BundleSlotV1 {
     MlsStateCore,
@@ -1480,6 +1491,7 @@ pub enum BundleSlotV1 {
     WatchGroupsCursor,
     ItemsStaging,
     ItemsDeliverCursor,
+    GroupJoinEpochs,
 }
 
 /// One typed file entry inside an encrypted [`BundlePayloadV1`].

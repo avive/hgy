@@ -590,7 +590,8 @@ async fn group_join_epochs_safety_guards_corrupt_recovery_and_foreign_preservati
 
     // 1. Unsafe mode (`0o666`, `0o620`) & symlink NEVER block `inbox --unread` or `group read`:
     //    they warn in one line (`group_join_epochs_unsafe`), ignore the untrusted file (counting
-    //    both e0 & e1 and leaving `unreadable_before_join == 0`), and never follow symlinks.
+    //    both e0 & e1, keeping `unreadable_before_join == 0` with `join_epoch_known == false`),
+    //    and never follow symlinks.
     #[cfg(unix)]
     {
         for bad_mode in [0o666u32, 0o620u32] {
@@ -637,6 +638,10 @@ async fn group_join_epochs_safety_guards_corrupt_recovery_and_foreign_preservati
             assert!(stderr_r.contains("group_join_epochs_unsafe"), "{stderr_r}");
             let vr: Value = serde_json::from_slice(&out_r.stdout)?;
             assert_eq!(vr["unreadable_before_join"], 0, "{vr}");
+            assert_eq!(
+                vr["join_epoch_known"], false,
+                "unknown join epoch must set join_epoch_known=false: {vr}"
+            );
             assert_eq!(
                 fs::read(&join_epochs_path)?,
                 untrusted_high_epoch_bytes,
@@ -691,6 +696,10 @@ async fn group_join_epochs_safety_guards_corrupt_recovery_and_foreign_preservati
         let vsr: Value = serde_json::from_slice(&out_sym_r.stdout)?;
         assert_eq!(vsr["unreadable_before_join"], 0, "{vsr}");
         assert_eq!(
+            vsr["join_epoch_known"], false,
+            "unknown join epoch must set join_epoch_known=false: {vsr}"
+        );
+        assert_eq!(
             fs::read(&target)?,
             untrusted_high_epoch_bytes,
             "symlink target must never be modified on read"
@@ -699,7 +708,7 @@ async fn group_join_epochs_safety_guards_corrupt_recovery_and_foreign_preservati
     }
 
     // 2. Corrupt JSON warns (`group_join_epochs_corrupt`) and degrades cleanly to pre-upgrade
-    //    behavior (counts both e0 & e1; `unreadable_before_join == 0`).
+    //    behavior (counts both e0 & e1; `unreadable_before_join == 0`, `join_epoch_known == false`).
     write_private(&join_epochs_path, b"{not-valid-json")?;
     let out_corrupt_u = run_hgy(
         &dir,
@@ -740,6 +749,10 @@ async fn group_join_epochs_safety_guards_corrupt_recovery_and_foreign_preservati
     );
     let vr: Value = serde_json::from_slice(&out_corrupt_r.stdout)?;
     assert_eq!(vr["unreadable_before_join"], 0, "{vr}");
+    assert_eq!(
+        vr["join_epoch_known"], false,
+        "unknown join epoch must set join_epoch_known=false: {vr}"
+    );
 
     // 3. Foreign-identity `group-join-epochs.json` warns (`group_join_epochs_identity_mismatch`),
     //    ignores the foreign epoch (`99`), and preserves foreign bytes untouched across reads AND
@@ -795,6 +808,10 @@ async fn group_join_epochs_safety_guards_corrupt_recovery_and_foreign_preservati
     );
     let vfr: Value = serde_json::from_slice(&out_for_r.stdout)?;
     assert_eq!(vfr["unreadable_before_join"], 0, "{vfr}");
+    assert_eq!(
+        vfr["join_epoch_known"], false,
+        "unknown join epoch must set join_epoch_known=false: {vfr}"
+    );
     assert_eq!(fs::read(&join_epochs_path)?, foreign_bytes);
 
     srv.shutdown().await;

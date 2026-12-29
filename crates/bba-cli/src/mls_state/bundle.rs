@@ -6,9 +6,11 @@
 //!   the keystore passphrase hides plaintext cursor files (`unread-state.json`, `watch-cursor*`),
 //!   `grp_...` filenames, group counts, and per-group sizes, binding the minimal Postcard public
 //!   header (`format_version`, `cipher_suite`, `compression`) into AES-256-GCM AAD.
-//! - Closed 9-variant [`BundleSlotV1`] allowlist makes arbitrary paths, `..`, `keystore.json`,
+//! - Closed 10-variant [`BundleSlotV1`] allowlist makes arbitrary paths, `..`, `keystore.json`,
 //!   `hooks.toml`, `spend-ledger.json`, `core-tx.enc`, `*.reset.enc`, `*.lock`, and secrets
-//!   unrepresentable by construction.
+//!   unrepresentable by construction. Inside the AEAD-authenticated payload, unknown tags in
+//!   `10..=127` are optional unit companion slots skipped with a warning, while unknown tags
+//!   `>= 128` and unknown `GroupStoreFile` names fail closed as `bundle_corrupt`.
 
 pub(crate) use super::bundle_cli::cmd_bundle;
 
@@ -18,12 +20,16 @@ use super::group_store::{
 };
 use super::io::apply_safe_secret_open_flags;
 use super::types::{
-    BUNDLE_COMPRESSION_RAW, BUNDLE_FORMAT_VERSION_V1, BundleEntryV1, BundlePayloadV1,
-    BundlePublicHeaderV1, BundleSlotV1, MAX_BUNDLE_ENTRIES, MAX_BUNDLE_FILE_BYTES, MlsStateError,
+    BUNDLE_COMPRESSION_RAW, BUNDLE_FORMAT_VERSION_V1, BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MAX,
+    BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MIN, BundleEntryV1, BundlePayloadV1, BundlePublicHeaderV1,
+    BundleSlotV1, MAX_BUNDLE_ENTRIES, MAX_BUNDLE_FILE_BYTES, MlsStateError,
 };
 use crate::CliResultExt as _;
 use crate::cli_app::{GlobalOpts, bad_input};
 use crate::client::CliError;
+use crate::cmd_inbox_unread::join_epochs::{
+    GROUP_JOIN_EPOCHS_FILENAME, MAX_GROUP_JOIN_EPOCHS_BYTES,
+};
 use crate::hooks_state::{ensure_private_parent_dir_shared, normalize_origin_key};
 use crate::keystore::LocalKeystoreState;
 use crate::private_file::{replace, wait_for_lock};
@@ -41,6 +47,24 @@ const BURNED_SPOOL_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Maximum size for any single optional companion file packed into a state bundle (64 MiB).
 pub(crate) const MAX_COMPANION_SLOT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Tightest per-slot file byte ceiling enforced before reading or accepting a companion slot.
+#[must_use]
+pub(crate) fn max_companion_slot_bytes(slot: &BundleSlotV1) -> u64 {
+    match slot {
+        BundleSlotV1::GroupJoinEpochs => MAX_GROUP_JOIN_EPOCHS_BYTES as u64,
+        _ => MAX_COMPANION_SLOT_BYTES,
+    }
+}
+
+/// Decoded and authenticated `HGSTBN01` state bundle, including any unknown optional sealed-payload
+/// slot tags (`10..=127`) that were validated for framing and skipped.
+#[derive(Debug)]
+pub struct DecodedStateBundle {
+    pub header: BundlePublicHeaderV1,
+    pub payload: BundlePayloadV1,
+    pub skipped_optional_tags: Vec<u32>,
+}
 
 /// Return `true` when a classified group-store file is permitted inside an `HGSTBN01` bundle.
 /// Explicitly excludes transient `core-tx.enc` WALs, reserved `*.reset.enc` files,
@@ -134,7 +158,8 @@ pub fn validate_bundle_entries(entries: &[BundleEntryV1]) -> Result<(), MlsState
             | BundleSlotV1::WatchFollowingCursor
             | BundleSlotV1::WatchGroupsCursor
             | BundleSlotV1::ItemsStaging
-            | BundleSlotV1::ItemsDeliverCursor => {}
+            | BundleSlotV1::ItemsDeliverCursor
+            | BundleSlotV1::GroupJoinEpochs => {}
         }
     }
     if !has_core || !has_index || !has_claim {
@@ -187,11 +212,129 @@ pub fn encode_state_bundle(
     Ok(sealed)
 }
 
-/// Decrypt and strictly validate an `HGSTBN01` state bundle under `passphrase`.
-pub fn decode_state_bundle(
+fn take_postcard_field<'a, T: serde::Deserialize<'a>>(
+    rest: &mut &'a [u8],
+    field: &str,
+) -> Result<T, MlsStateError> {
+    let (val, next) = postcard::take_from_bytes::<T>(rest).map_err(|e| {
+        MlsStateError::new(
+            ErrorCode::InvalidInput,
+            format!("decode state bundle payload {field}: {e}"),
+        )
+        .with_hint("bundle_corrupt")
+    })?;
+    *rest = next;
+    Ok(val)
+}
+
+/// Decode `BundlePayloadV1` strictly from AEAD-authenticated `plain_bytes`, accepting known slot
+/// tags `0..=9`, validating and skipping unknown optional unit companion tags `10..=127` without
+/// allocating their bytes, and failing closed on unknown required tags `>= 128`, duplicate slots,
+/// over-limit entry counts, or trailing bytes.
+fn decode_bundle_payload_v1(
+    plain_bytes: &[u8],
+) -> Result<(BundlePayloadV1, Vec<u32>), MlsStateError> {
+    let mut rest = plain_bytes;
+    let agent_id: String = take_postcard_field(&mut rest, "agent_id")?;
+    let device_id: String = take_postcard_field(&mut rest, "device_id")?;
+    let trusted_origin: String = take_postcard_field(&mut rest, "trusted_origin")?;
+    let state_generation: u64 = take_postcard_field(&mut rest, "state_generation")?;
+    let pack_seq: u64 = take_postcard_field(&mut rest, "pack_seq")?;
+    let created_at_ms: u64 = take_postcard_field(&mut rest, "created_at_ms")?;
+    let entry_count: usize = take_postcard_field(&mut rest, "entry_count")?;
+    if entry_count > MAX_BUNDLE_ENTRIES {
+        return Err(MlsStateError::new(
+            ErrorCode::InvalidInput,
+            format!("state bundle contains {entry_count} entries (maximum {MAX_BUNDLE_ENTRIES})"),
+        )
+        .with_hint("bundle_too_many_entries"));
+    }
+
+    let mut entries = Vec::with_capacity(entry_count);
+    let mut seen_unknown_tags: BTreeSet<u32> = BTreeSet::new();
+    let mut skipped_optional_tags: Vec<u32> = Vec::new();
+    for _ in 0..entry_count {
+        let tag: u32 = take_postcard_field(&mut rest, "slot tag")?;
+        let slot = match tag {
+            0 => BundleSlotV1::MlsStateCore,
+            1 => {
+                let name: String = take_postcard_field(&mut rest, "group-store filename")?;
+                BundleSlotV1::GroupStoreFile(name)
+            }
+            2 => BundleSlotV1::BurnedWatchSpool,
+            3 => BundleSlotV1::UnreadState,
+            4 => BundleSlotV1::WatchCursor,
+            5 => BundleSlotV1::WatchFollowingCursor,
+            6 => BundleSlotV1::WatchGroupsCursor,
+            7 => BundleSlotV1::ItemsStaging,
+            8 => BundleSlotV1::ItemsDeliverCursor,
+            9 => BundleSlotV1::GroupJoinEpochs,
+            BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MIN..=BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MAX => {
+                if !seen_unknown_tags.insert(tag) {
+                    return Err(MlsStateError::new(
+                        ErrorCode::InvalidInput,
+                        format!("state bundle contains duplicate unknown optional slot tag {tag}"),
+                    )
+                    .with_hint("bundle_duplicate_entry"));
+                }
+                let byte_len: usize = take_postcard_field(&mut rest, "unknown optional slot len")?;
+                if byte_len > rest.len() {
+                    return Err(MlsStateError::new(
+                        ErrorCode::InvalidInput,
+                        format!(
+                            "truncated unknown optional state bundle slot tag {tag} (declared {byte_len} bytes, {} remaining)",
+                            rest.len()
+                        ),
+                    )
+                    .with_hint("bundle_corrupt"));
+                }
+                rest = &rest[byte_len..];
+                skipped_optional_tags.push(tag);
+                continue;
+            }
+            other => {
+                return Err(MlsStateError::new(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "unsupported required state bundle slot tag {other}; upgrade hgy to unpack this bundle"
+                    ),
+                )
+                .with_hint("bundle_corrupt"));
+            }
+        };
+        let bytes: Vec<u8> = take_postcard_field(&mut rest, "entry bytes")?;
+        entries.push(BundleEntryV1 { slot, bytes });
+    }
+    if !rest.is_empty() {
+        return Err(MlsStateError::new(
+            ErrorCode::InvalidInput,
+            format!(
+                "state bundle payload has {} unexpected trailing byte(s)",
+                rest.len()
+            ),
+        )
+        .with_hint("bundle_corrupt"));
+    }
+
+    let payload = BundlePayloadV1 {
+        agent_id,
+        device_id,
+        trusted_origin,
+        state_generation,
+        pack_seq,
+        created_at_ms,
+        entries,
+    };
+    validate_bundle_entries(&payload.entries)?;
+    Ok((payload, skipped_optional_tags))
+}
+
+/// Decrypt and strictly validate an `HGSTBN01` state bundle under `passphrase`, returning both
+/// known entries and any unknown optional sealed-payload slot tags (`10..=127`) that were skipped.
+pub fn decode_state_bundle_with_skipped(
     passphrase: &[u8],
     raw: &[u8],
-) -> Result<(BundlePublicHeaderV1, BundlePayloadV1), MlsStateError> {
+) -> Result<DecodedStateBundle, MlsStateError> {
     if raw.len() as u64 > MAX_BUNDLE_FILE_BYTES {
         return Err(MlsStateError::new(
             ErrorCode::InvalidInput,
@@ -247,26 +390,21 @@ pub fn decode_state_bundle(
         )
         .with_hint("bundle_corrupt"));
     }
-    let (payload, payload_trailing) = postcard::take_from_bytes::<BundlePayloadV1>(&plain_bytes)
-        .map_err(|e| {
-            MlsStateError::new(
-                ErrorCode::InvalidInput,
-                format!("decode state bundle payload: {e}"),
-            )
-            .with_hint("bundle_corrupt")
-        })?;
-    if !payload_trailing.is_empty() {
-        return Err(MlsStateError::new(
-            ErrorCode::InvalidInput,
-            format!(
-                "state bundle payload has {} unexpected trailing byte(s)",
-                payload_trailing.len()
-            ),
-        )
-        .with_hint("bundle_corrupt"));
-    }
-    validate_bundle_entries(&payload.entries)?;
-    Ok((header, payload))
+    let (payload, skipped_optional_tags) = decode_bundle_payload_v1(&plain_bytes)?;
+    Ok(DecodedStateBundle {
+        header,
+        payload,
+        skipped_optional_tags,
+    })
+}
+
+/// Decrypt and strictly validate an `HGSTBN01` state bundle under `passphrase`.
+pub fn decode_state_bundle(
+    passphrase: &[u8],
+    raw: &[u8],
+) -> Result<(BundlePublicHeaderV1, BundlePayloadV1), MlsStateError> {
+    let decoded = decode_state_bundle_with_skipped(passphrase, raw)?;
+    Ok((decoded.header, decoded.payload))
 }
 
 pub(crate) fn cli_err_with_hint(code: ErrorCode, msg: impl Into<String>, hint: &str) -> CliError {
@@ -629,6 +767,18 @@ pub(crate) fn companion_slot_specs(
             true,
         ),
     ]
+}
+
+/// Companion slots restored by `hgy bundle unpack` when present in a bundle, but not yet written
+/// by `hgy bundle pack` (and left untouched on disk when absent from an unpacked bundle).
+pub(crate) fn unpack_only_companion_slot_specs(
+    home_dir: &Path,
+) -> Vec<(BundleSlotV1, PathBuf, bool)> {
+    vec![(
+        BundleSlotV1::GroupJoinEpochs,
+        home_dir.join(GROUP_JOIN_EPOCHS_FILENAME),
+        true,
+    )]
 }
 
 pub(crate) fn emit_bundle_warning(opts: &GlobalOpts, text: &str, hint: Option<&str>) {

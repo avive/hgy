@@ -5,8 +5,9 @@
 //! `.group-join-epochs.json.lock`, bound to `(server_url, agent_id, device_id)`, and updated
 //! atomically via temp-file + `sync_all` + `rename` + fallible parent-dir sync.
 //!
-//! Kept outside `mls-state.enc`, `unread-state.json`, and `HGSTBN01` state bundles so older
-//! `hgy` releases keep reading/unpacking cleanly without ignoring or clobbering join epochs.
+//! `hgy bundle unpack` restores `group-join-epochs.json` when slot 9
+//! (`BundleSlotV1::GroupJoinEpochs`) is present in a bundle. `hgy bundle pack` does not emit slot
+//! 9 yet so bundles remain unpackable by older `hgy` releases until two reader releases are out.
 
 use crate::GlobalOpts;
 use crate::blocking_io::run_blocking;
@@ -85,7 +86,7 @@ impl GroupJoinEpochsFile {
             && self.device_id == id.device_id
     }
 
-    fn validate_ids(&self) -> Result<BTreeMap<String, u64>, String> {
+    pub(crate) fn validate_ids(&self) -> Result<BTreeMap<String, u64>, String> {
         if self.schema_version != GROUP_JOIN_EPOCHS_SCHEMA_VERSION {
             return Err(format!(
                 "unsupported group-join-epochs schema_version {}",

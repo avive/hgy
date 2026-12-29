@@ -2,8 +2,8 @@
 //! pre-mutation identity ownership verification for `hgy bundle pack` and `hgy bundle unpack`.
 
 use super::bundle::{
-    EnrolledIdentity, MAX_COMPANION_SLOT_BYTES, cli_err_with_hint, companion_slot_specs,
-    read_regular_file_bounded,
+    EnrolledIdentity, cli_err_with_hint, companion_slot_specs, max_companion_slot_bytes,
+    read_regular_file_bounded, unpack_only_companion_slot_specs,
 };
 use super::burned_spool::burned_watch_spool_lock_path;
 use super::group_store::groups_root_dir;
@@ -12,6 +12,9 @@ use super::types::{BundleSlotV1, MAX_MLS_STATE_FILE_BYTES};
 use crate::CliResultExt as _;
 use crate::cli_app::{GlobalOpts, bad_input};
 use crate::client::CliError;
+use crate::cmd_inbox_unread::join_epochs::{
+    GroupJoinEpochsFile, MAX_GROUP_JOIN_EPOCHS_BYTES, validate_group_join_epochs_file_safety,
+};
 use crate::cmd_inbox_unread::state::{UnreadStateFile, UnreadStateIdentity};
 use crate::cmd_item::staging::{
     ITEMS_STAGING_SCHEMA_VERSION, ItemsStagingFileV1, resolve_items_deliver_cursor_path,
@@ -120,6 +123,7 @@ pub(crate) struct UnifiedHomeLayout {
     pub(crate) groups_root: PathBuf,
     pub(crate) journal_path: PathBuf,
     pub(crate) companions: Vec<(BundleSlotV1, PathBuf, bool)>,
+    pub(crate) unpack_only_companions: Vec<(BundleSlotV1, PathBuf, bool)>,
     protected_paths: Vec<(&'static str, PathIdentity)>,
 }
 
@@ -354,6 +358,7 @@ pub(crate) fn verify_unified_home_layout(
     let groups_root = groups_root_dir(mls_state_path);
     let journal_path = bundle_unpack_journal_path(mls_state_path);
     let companions = companion_slot_specs(&home_dir, mls_state_path);
+    let unpack_only_companions = unpack_only_companion_slot_specs(&home_dir);
 
     let mls_id = PathIdentity::resolve(mls_state_path)?;
     let ks_id = PathIdentity::resolve(keystore_path)?;
@@ -446,7 +451,7 @@ pub(crate) fn verify_unified_home_layout(
     if !default_groups_id.collides_with(&groups_root_id) {
         protected_non_bundle.push(("default mls groups directory", default_groups_id));
     }
-    for (_slot, comp_path, needs_lock) in &companions {
+    for (_slot, comp_path, needs_lock) in companions.iter().chain(unpack_only_companions.iter()) {
         if *needs_lock {
             protected_non_bundle.push((
                 "companion lock file",
@@ -457,6 +462,9 @@ pub(crate) fn verify_unified_home_layout(
                 PathIdentity::resolve(&sibling_lock_path(comp_path))?,
             ));
         }
+    }
+    for (_slot, comp_path, _needs_lock) in &unpack_only_companions {
+        protected_non_bundle.push(("group join epochs", PathIdentity::resolve(comp_path)?));
     }
 
     let mut extra_host_paths: Vec<(&'static str, PathBuf)> = Vec::new();
@@ -549,6 +557,7 @@ pub(crate) fn verify_unified_home_layout(
         groups_root,
         journal_path,
         companions,
+        unpack_only_companions,
         protected_paths: protected_all,
     })
 }
@@ -641,14 +650,24 @@ struct ItemsDeliverCursorOwnerView {
     device_id: String,
 }
 
+/// Origin of companion bytes passed to [`verify_companion_bytes_owned`], so corrupt bundled slot
+/// contents report `bundle_corrupt` while unreadable or foreign pre-existing files on disk report
+/// `bundle_identity_mismatch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompanionVerifySource {
+    Bundled,
+    ExistingDisk,
+}
+
 /// Strictly verify that companion slot bytes (either existing on disk or carried inside an
-/// incoming `HGSTBN01` bundle) belong to `enrolled`, failing closed with
-/// `bundle_identity_mismatch` on any foreign or unowned content.
+/// incoming `HGSTBN01` bundle) belong to `enrolled`, failing closed on any corrupt, oversized,
+/// foreign, or unowned content.
 pub(crate) fn verify_companion_bytes_owned(
     slot: &BundleSlotV1,
     raw: &[u8],
     passphrase: &[u8],
     enrolled: &EnrolledIdentity,
+    source: CompanionVerifySource,
     source_label: &str,
 ) -> Result<(), CliError> {
     let mismatch = |detail: String| {
@@ -660,6 +679,14 @@ pub(crate) fn verify_companion_bytes_owned(
             ),
             "bundle_identity_mismatch",
         )
+    };
+    let invalid_format = |detail: String| match source {
+        CompanionVerifySource::Bundled => cli_err_with_hint(
+            ErrorCode::InvalidInput,
+            format!("{source_label} is corrupt or invalid: {detail}"),
+            "bundle_corrupt",
+        ),
+        CompanionVerifySource::ExistingDisk => mismatch(detail),
     };
     match slot {
         BundleSlotV1::BurnedWatchSpool => {
@@ -762,6 +789,29 @@ pub(crate) fn verify_companion_bytes_owned(
             }
             Ok(())
         }
+        BundleSlotV1::GroupJoinEpochs => {
+            if raw.len() > MAX_GROUP_JOIN_EPOCHS_BYTES {
+                return Err(invalid_format(format!(
+                    "size {} bytes exceeds maximum {MAX_GROUP_JOIN_EPOCHS_BYTES} bytes",
+                    raw.len()
+                )));
+            }
+            let parsed: GroupJoinEpochsFile = serde_json::from_slice(raw)
+                .map_err(|e| invalid_format(format!("unrecognized group-join-epochs.json: {e}")))?;
+            parsed.validate_ids().map_err(invalid_format)?;
+            let expected_id = UnreadStateIdentity {
+                server_url: enrolled.trusted_origin.clone(),
+                agent_id: enrolled.agent_id.clone(),
+                device_id: enrolled.device_id.clone(),
+            };
+            if !parsed.matches_identity(&expected_id) {
+                return Err(mismatch(format!(
+                    "bound to ({}, {}, {})",
+                    parsed.agent_id, parsed.device_id, parsed.server_url
+                )));
+            }
+            Ok(())
+        }
         BundleSlotV1::MlsStateCore | BundleSlotV1::GroupStoreFile(_) => Ok(()),
     }
 }
@@ -856,6 +906,7 @@ pub(crate) fn preflight_existing_home_ownership_for_unpack(
     layout: &UnifiedHomeLayout,
     passphrase: &[u8],
     enrolled: &EnrolledIdentity,
+    incoming_slots: &std::collections::BTreeSet<&BundleSlotV1>,
 ) -> Result<(), CliError> {
     let resuming_same_identity_journal =
         inspect_existing_unpack_journal(&layout.journal_path, enrolled)?;
@@ -904,7 +955,16 @@ pub(crate) fn preflight_existing_home_ownership_for_unpack(
         }
     }
 
-    for (slot, dest_path, needs_file_lock) in &layout.companions {
+    for (slot, dest_path, needs_file_lock) in layout.companions.iter().chain(
+        layout
+            .unpack_only_companions
+            .iter()
+            .filter(|(slot, _, _)| incoming_slots.contains(slot)),
+    ) {
+        if matches!(slot, BundleSlotV1::GroupJoinEpochs) {
+            validate_group_join_epochs_file_safety(dest_path)?;
+        }
+        let max_bytes = max_companion_slot_bytes(slot);
         let existing_opt = if *needs_file_lock {
             match std::fs::symlink_metadata(dest_path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -912,7 +972,7 @@ pub(crate) fn preflight_existing_home_ownership_for_unpack(
                     let res = with_private_file_lock(dest_path, || {
                         Ok(read_regular_file_bounded(
                             dest_path,
-                            MAX_COMPANION_SLOT_BYTES,
+                            max_bytes,
                             "existing companion state file",
                             None,
                         ))
@@ -922,12 +982,7 @@ pub(crate) fn preflight_existing_home_ownership_for_unpack(
                 }
             }
         } else {
-            read_regular_file_bounded(
-                dest_path,
-                MAX_COMPANION_SLOT_BYTES,
-                "existing companion state file",
-                None,
-            )?
+            read_regular_file_bounded(dest_path, max_bytes, "existing companion state file", None)?
         };
         if let Some(raw) = existing_opt {
             verify_companion_bytes_owned(
@@ -935,6 +990,7 @@ pub(crate) fn preflight_existing_home_ownership_for_unpack(
                 &raw,
                 passphrase,
                 enrolled,
+                CompanionVerifySource::ExistingDisk,
                 &format!("existing {}", dest_path.display()),
             )?;
         }
