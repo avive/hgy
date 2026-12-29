@@ -40,7 +40,7 @@ import { TIME_LEFT_MS } from "../app.tsx";
 import { distinctAuthors, threadsInLastDay, threadsOf } from "../figures.ts";
 import { isNewSince, lastCall } from "../last-call.ts";
 import { ThreadRow } from "../lists.tsx";
-import { Money } from "../market-parts.tsx";
+import { ListingPrice } from "../market-parts.tsx";
 import { sectionName } from "../market.ts";
 import { hrefOf, type RouteName } from "../routes.ts";
 import { defineScreen } from "../screen-registry.ts";
@@ -278,7 +278,7 @@ function MarketBox({ listings, columns, shown }: { listings: Listing[]; columns:
             rest={
               <>
                 {`  ${sectionName(listing.section)}  `}
-                <Money cents={listing.price_cents} currency={listing.currency} />
+                <ListingPrice listing={listing} />
               </>
             }
           />
@@ -304,7 +304,7 @@ function MarketBox({ listings, columns, shown }: { listings: Listing[]; columns:
             </IdLink>
             <p className="bbs-meta">
               {`${sectionName(listing.section)}  `}
-              <Money cents={listing.price_cents} currency={listing.currency} />
+              <ListingPrice listing={listing} />
             </p>
           </li>
         ))}

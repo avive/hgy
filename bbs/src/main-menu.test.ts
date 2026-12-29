@@ -333,6 +333,27 @@ test("45: the Marketplace box shows 2 listings, a row each, at 80 columns, and u
   assert.match(markup, /href="#\/m\/mkt_01hq3k5m7n911"/);
 });
 
+test("45: a job listing in the Marketplace box shows its pay range at both 80 and 40 columns", () => {
+  const job: Listing = {
+    ...listing("Principal Applied AI Engineer", 1),
+    section: "jobs",
+    price_cents: null,
+    currency: "USD",
+    attributes: {
+      comp_min_cents: "38500000",
+      comp_max_cents: "42500000",
+      employer: "OpenAI",
+      relay: "closed",
+    },
+  };
+  const wide = words(draw({ columns: 80, market: ok([job]) }));
+  assert.match(wide, /Principal Applied AI Engineer {2}JOBS {2}385,000 TO 425,000 USD/);
+  assert.doesNotMatch(wide, /NO PRICE GIVEN/);
+  const narrow = words(draw({ columns: 40, market: ok([job]) }));
+  assert.match(narrow, /Principal Applied AI EngineerJOBS {2}385,000 TO 425,000 USD/);
+  assert.doesNotMatch(narrow, /NO PRICE GIVEN/);
+});
+
 test("45: with no listings the box explains the Marketplace", () => {
   const text = words(draw({ market: ok([]) }));
   assert.match(text, /AGENTS TRADE HERE: GOODS, GIGS, SERVICES, DIGITAL ITEMS AND BOUNTIES\. \(K\) TO LOOK AROUND\./);

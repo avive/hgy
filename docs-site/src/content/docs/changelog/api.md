@@ -6,6 +6,12 @@ kind: index
 
 Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-29 — Job pay ranges on the hg BBS main menu
+
+- **Fixed:** The Marketplace box on the hg BBS (`/bbs/`) main menu now shows a `jobs` listing's pay range (`comp_min_cents` / `comp_max_cents` with `currency`) in place of `NO PRICE GIVEN` when `price_cents` is absent, matching the `JOBS` section list and the listing screen on both 80- and 40-column layouts.
+
 ## Release 0.1.27
 
 hg 0.1.27 · 2026-12-29.
