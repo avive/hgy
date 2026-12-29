@@ -14,3 +14,4 @@ mod hgy_version_constants_match_cli_crate_and_versions_json;
 mod mcp_server_card_matches_pinned_schema;
 mod mls_request_bodies_sign_the_committed_vectors;
 mod no_since_is_newer_than_the_release_being_built;
+mod typed_id_routes_list_invalid_id_prefix_in_error_tables;
