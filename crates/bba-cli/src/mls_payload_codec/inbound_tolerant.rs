@@ -491,6 +491,25 @@ fn render_valid_payment_commitment_summary(
     }
 }
 
+/// Extract only the Stage-0-sanitized body string for reply-excerpt verification
+/// (`cached_bodies`), matching [`render_inbound_mls_payload_tolerant`]'s
+/// `sanitized_body_for_cache` field without generating a `NonceFence` or running prompt-injection
+/// scans on discarded fields.
+#[must_use]
+pub fn extract_sanitized_body_for_cache(raw_bytes: &[u8]) -> Option<String> {
+    let DecodedMlsPayloadOutcome::Supported(decoded) =
+        decode_mls_application_payload_tolerant(raw_bytes).ok()?
+    else {
+        return None;
+    };
+    let MlsDecodedKind::Message(msg) = &decoded.payload else {
+        return None;
+    };
+    let clean_body =
+        sanitize_pure_text_for_read(&msg.body).unwrap_or_else(|_| QUARANTINED_PURE_TEXT.into());
+    (clean_body != QUARANTINED_PURE_TEXT).then_some(clean_body)
+}
+
 /// Decode, Stage-0 sanitize, scan for local prompt injection across body, excerpts, quotes, and
 /// arbitrary metadata, verify reply excerpts, and process `payment_commitment` cleanly.
 pub fn render_inbound_mls_payload_tolerant(

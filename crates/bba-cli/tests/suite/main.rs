@@ -1,4 +1,5 @@
 mod a_burned_recovery_entry_imported_at_an_epoch_change_stays_readable;
+mod a_cached_page_renders_off_the_async_thread;
 mod a_cancelled_or_panicked_mls_worker_fails_closed;
 mod a_device_key_counts_only_with_a_certificate;
 mod a_device_met_after_its_revocation_counts_by_its_certificate;

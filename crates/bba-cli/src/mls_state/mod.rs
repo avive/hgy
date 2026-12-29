@@ -68,6 +68,7 @@ pub use commitment_pins::{
     MAGIC_COMMITMENT_PINS_V1, MAX_COMMITMENT_CACHE_PINNED_BYTES, MAX_COMMITMENT_CACHE_PINS,
     MAX_COMMITMENT_PINS_FILE_BYTES, MAX_COMMITMENT_PINS_PER_SENDER,
     MAX_TRACKED_UNPINNED_COMMITMENTS, UnpinnedCommitmentRecord, eligible_dm_commitment_pin_request,
+    eligible_dm_commitment_pin_request_from_decoded,
 };
 pub use group_statements_store::{
     GroupStatementsRecord, GroupStatementsStore, HINT_GROUP_STATEMENTS_CORRUPT,

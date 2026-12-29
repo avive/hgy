@@ -359,9 +359,44 @@ pub fn eligible_dm_commitment_pin_request(
     let self_addr = self_payable_x402_address
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
-    let DecodedMlsPayloadOutcome::Supported(decoded) =
-        decode_mls_application_payload_tolerant(payload_bytes).ok()?
-    else {
+    let outcome = decode_mls_application_payload_tolerant(payload_bytes).ok()?;
+    eligible_dm_commitment_pin_request_from_decoded(
+        true,
+        channel_id,
+        event_id,
+        sender_agent_id,
+        &outcome,
+        payload_bytes.len(),
+        Some(self_addr),
+        now_ms,
+    )
+}
+
+/// Variant of [`eligible_dm_commitment_pin_request`] reusing an already-decoded payload outcome so
+/// callers that decoded the page in a blocking worker perform zero JSON decoding on the async
+/// thread.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors eligible_dm_commitment_pin_request with a pre-decoded payload and its byte length"
+)]
+#[must_use]
+pub fn eligible_dm_commitment_pin_request_from_decoded(
+    is_1on1_dm: bool,
+    channel_id: &str,
+    event_id: &str,
+    sender_agent_id: &str,
+    outcome: &DecodedMlsPayloadOutcome,
+    payload_len: usize,
+    self_payable_x402_address: Option<&str>,
+    now_ms: u64,
+) -> Option<CommitmentPinRequest> {
+    if !is_1on1_dm {
+        return None;
+    }
+    let self_addr = self_payable_x402_address
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let DecodedMlsPayloadOutcome::Supported(decoded) = outcome else {
         return None;
     };
     let MlsDecodedKind::Message(msg) = &decoded.payload else {
@@ -382,6 +417,6 @@ pub fn eligible_dm_commitment_pin_request(
         channel_id: channel_id.to_string(),
         sender_agent_id: sender_agent_id.to_string(),
         valid_before_ms,
-        payload_bytes: payload_bytes.len(),
+        payload_bytes: payload_len,
     })
 }

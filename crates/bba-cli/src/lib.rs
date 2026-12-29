@@ -140,6 +140,7 @@ mod mls_keep_unread;
 mod mls_latest_read;
 mod mls_latest_window;
 mod mls_left_members;
+pub mod mls_page_render;
 pub mod mls_payload_codec;
 pub mod mls_read_budget;
 mod mls_remove_device;

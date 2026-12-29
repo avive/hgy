@@ -36,13 +36,19 @@ use crate::message_sender::{
 use crate::mls_epoch_drain::{EpochDrainProgress, EpochDrainShared, PinRule, is_scheduled_dm_row};
 use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_left_members::LeftMemberKeys;
+use crate::mls_page_render::{
+    BurnedMlsItemRenderStep, MlsPageRenderContext, MlsPageRenderRow, MlsPageRenderStep,
+    RenderedMlsPage, collect_cached_channel_payloads, finish_burned_mls_item_render_async,
+    finish_mls_page_render_async, render_burned_mls_item_async, render_mls_page_async,
+    rerender_marked_announcements_async,
+};
 use crate::mls_payload_codec::{
     InboundRenderOptions, MlsCodecError, OutboundMlsMessageInput, OutboundMlsMessageV3Input,
     OutboundMlsQuoteInput, OutboundMlsReplyInput, RenderedMlsMessageTolerant,
     RenderedMlsPayloadTolerant, RenderedMlsQuote, RenderedMlsReply, announcement_text_tolerant,
     mls_payload_pre_send_hook_fields, mls_payload_v3_pre_send_hook_fields,
     prepare_outbound_mls_message, prepare_outbound_mls_message_v3, prepare_outbound_mls_reaction,
-    render_inbound_mls_announcement_tolerant, render_inbound_mls_payload_tolerant,
+    render_inbound_mls_payload_tolerant,
 };
 use crate::mls_read_budget::{
     BudgetReservationHandle, BudgetReserveOutcome, BudgetReserveRequest,
@@ -50,7 +56,8 @@ use crate::mls_read_budget::{
     settle_group_read_budget,
 };
 use crate::mls_state::{
-    CachedMlsMessage, CommitmentPinAdmission, eligible_dm_commitment_pin_request,
+    CachedMlsMessage, CommitmentPinAdmission, CommitmentPinRequest,
+    eligible_dm_commitment_pin_request, eligible_dm_commitment_pin_request_from_decoded,
 };
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CatchUpOptions, CommitCatchUpMode, EpochHook,
@@ -76,12 +83,11 @@ use bba_crypto::{
 };
 use bba_proto::{
     CipherSuiteId, DecodedMlsPayloadOutcome, EncryptedGroupMessageViewDto, ErrorCode, IdKind,
-    MLS_APP_PAYLOAD_SCHEMA_V2, MlsAppPayloadV2, MlsAppPayloadV3, MlsDecodedKind, MlsMetadataValue,
+    MLS_APP_PAYLOAD_SCHEMA_V2, MlsAppPayloadV2, MlsAppPayloadV3, MlsMetadataValue,
     MlsQuoteSourceKind, MlsTolerantReactionEvent, PaymentCommitment, ReactionKind,
     SealedInboxItemDto, SendDmMessageRequestDto, SendDmMessageResponseDto,
     SendEncryptedGroupMsgDto, SendGroupMessageResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode,
-    b64_encode, decode_mls_application_payload_tolerant,
-    fold_mls_reactions_tolerant_with_known_targets, format_typed_id, parse_typed_id,
+    b64_encode, fold_mls_reactions_tolerant_with_known_targets, format_typed_id, parse_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -2811,18 +2817,6 @@ fn warn_if_commitment_pin_overflow(admission: Option<CommitmentPinAdmission>) {
     );
 }
 
-fn payload_has_commitment_or_summary(payload_bytes: &[u8]) -> bool {
-    matches!(
-        decode_mls_application_payload_tolerant(payload_bytes),
-        Ok(DecodedMlsPayloadOutcome::Supported(decoded))
-            if matches!(
-                decoded.payload,
-                MlsDecodedKind::Message(ref msg)
-                    if msg.payment_commitment.is_some() || msg.payment_commitment_summary.is_some()
-            )
-    )
-}
-
 /// Cache a decrypted non-burn-on-read MLS message in `LocalMlsStateV2::cached_messages` with a
 /// server-clock-translated local expiry, admitting any eligible 1:1 DM commitment pin BEFORE LRU
 /// cache eviction runs.
@@ -2844,6 +2838,84 @@ pub(crate) fn cache_decrypted_mls_message_if_eligible(
     if msg.delete_after_read_ms == Some(0) {
         return None;
     }
+    let pin_req = eligible_dm_commitment_pin_request(
+        is_1on1_dm,
+        channel_id,
+        &msg.msg_id,
+        &msg.sender_agent_id,
+        plaintext,
+        self_payable_x402_address,
+        now,
+    );
+    cache_decrypted_mls_message_with_pin_req(
+        state,
+        channel_id,
+        msg,
+        plaintext,
+        sender_device_id,
+        now,
+        server_now_at_fetch,
+        pin_req,
+    )
+}
+
+/// Variant of [`cache_decrypted_mls_message_if_eligible`] reusing an already-decoded payload so
+/// callers that decoded on a blocking worker perform zero JSON decoding on the async thread.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "caches decrypted message with a pre-decoded payload and optional 1:1 DM commitment pin"
+)]
+fn cache_decrypted_mls_message_if_eligible_with_decoded(
+    state: &mut crate::mls_state::LocalMlsStateV2,
+    channel_id: &str,
+    msg: &EncryptedGroupMessageViewDto,
+    plaintext: &[u8],
+    decoded: &DecodedMlsPayloadOutcome,
+    sender_device_id: Option<String>,
+    now: u64,
+    server_now_at_fetch: Option<u64>,
+    is_1on1_dm: bool,
+    self_payable_x402_address: Option<&str>,
+) -> Option<CommitmentPinAdmission> {
+    if msg.delete_after_read_ms == Some(0) {
+        return None;
+    }
+    let pin_req = eligible_dm_commitment_pin_request_from_decoded(
+        is_1on1_dm,
+        channel_id,
+        &msg.msg_id,
+        &msg.sender_agent_id,
+        decoded,
+        plaintext.len(),
+        self_payable_x402_address,
+        now,
+    );
+    cache_decrypted_mls_message_with_pin_req(
+        state,
+        channel_id,
+        msg,
+        plaintext,
+        sender_device_id,
+        now,
+        server_now_at_fetch,
+        pin_req,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared expiry calculation and cache insertion for eligible decrypted MLS messages"
+)]
+fn cache_decrypted_mls_message_with_pin_req(
+    state: &mut crate::mls_state::LocalMlsStateV2,
+    channel_id: &str,
+    msg: &EncryptedGroupMessageViewDto,
+    plaintext: &[u8],
+    sender_device_id: Option<String>,
+    now: u64,
+    server_now_at_fetch: Option<u64>,
+    pin_req: Option<CommitmentPinRequest>,
+) -> Option<CommitmentPinAdmission> {
     let wire_exp = (msg.expires_at_ms > 0).then(|| match server_now_at_fetch {
         Some(srv_now) => crate::inbox_recovery::translate_server_deadline_to_local(
             msg.expires_at_ms,
@@ -2864,15 +2936,6 @@ pub(crate) fn cache_decrypted_mls_message_if_eligible(
         (None, Some(dar)) => Some(now.saturating_add(dar)),
         (exp, None) => exp,
     };
-    let pin_req = eligible_dm_commitment_pin_request(
-        is_1on1_dm,
-        channel_id,
-        &msg.msg_id,
-        &msg.sender_agent_id,
-        plaintext,
-        self_payable_x402_address,
-        now,
-    );
     state.record_cached_message_with_commitment_pin(
         CachedMlsMessage {
             channel_id: channel_id.to_string(),
@@ -4980,24 +5043,18 @@ async fn ingest_mls_channel_page_with_unread_inner(
         .check_group_by_writers(ctx.passphrase, channel_id, &opened_messages)
         .await;
 
-    struct DecryptedRow {
-        idx: usize,
-        wire: EncryptedGroupMessageViewDto,
-        plaintext: Option<Vec<u8>>,
-        sender_device_id: Option<String>,
-    }
-    let decrypted_rows: Vec<DecryptedRow> = wire_msgs
+    let decrypted_rows: Vec<MlsPageRenderRow> = wire_msgs
         .into_iter()
         .zip(decrypted_by_idx)
         .enumerate()
         .map(|(idx, (wire, dec))| match dec {
-            Some((plain, dev)) => DecryptedRow {
+            Some((plain, dev)) => MlsPageRenderRow {
                 idx,
                 wire,
                 plaintext: Some(plain),
                 sender_device_id: dev,
             },
-            None => DecryptedRow {
+            None => MlsPageRenderRow {
                 idx,
                 wire,
                 plaintext: None,
@@ -5118,220 +5175,117 @@ async fn ingest_mls_channel_page_with_unread_inner(
         state_mutated = true;
     }
 
+    // Offload Pass 1 page decoding, cached-channel body lookup seeding, past-epoch outer
+    // ML-DSA-87 signature checks, and tolerant payload screening/framing to one bounded
+    // `spawn_blocking` leaf worker (without moving `session.state` or `session.mls`).
     // Lazily determine whether this channel is a 1:1 DM (including when addressed by backing
     // `grp_...` ID) and fetch this agent's published `payable_x402_address` ONLY when any
     // newly decrypted message or cold/active DM opening carries a payment commitment/summary.
-    // Re-run `cache_decrypted_mls_message_if_eligible` with full pin eligibility BEFORE cache
-    // pruning/saving so older commitments read into a full cache are pinned before trimming.
-    let any_decrypted_has_commitment = decrypted_rows.iter().any(|r| {
-        r.plaintext
-            .as_deref()
-            .is_some_and(payload_has_commitment_or_summary)
-    });
+    // Re-run `cache_decrypted_mls_message_if_eligible_with_decoded` with full pin eligibility
+    // BEFORE cache pruning/saving so older commitments read into a full cache are pinned before
+    // trimming.
     let mut is_1on1_dm = target.dm_id().is_some();
-    if !is_1on1_dm && any_decrypted_has_commitment && args.stream_owner_agent_id.is_none() {
-        is_1on1_dm = session
-            .resolve_dm_id_for_channel(&mut ctx, channel_id)
-            .await
-            .is_some();
-    }
     let mut self_wallet_owned: Option<Option<String>> = None;
     let mut self_wallet_checked = false;
-    if any_decrypted_has_commitment && is_1on1_dm {
-        self_wallet_owned = {
-            let (client, ks, _, _) = ctx.parts();
-            fetch_self_payable_x402_address_best_effort(client, ks).await
-        };
-        self_wallet_checked = true;
-    }
     let mut warned_overflow_pin_ids: HashSet<String> = HashSet::new();
-    if is_1on1_dm && any_decrypted_has_commitment {
-        let self_wallet_ref = self_wallet_owned.as_ref().map(|o| o.as_deref());
-        for row in &decrypted_rows {
-            if let Some(ref plain) = row.plaintext
-                && payload_has_commitment_or_summary(plain)
-                && let Some(adm) = cache_decrypted_mls_message_if_eligible(
-                    &mut session.state,
-                    channel_id,
-                    &row.wire,
-                    plain,
-                    row.sender_device_id.clone(),
-                    now,
-                    server_now_at_fetch,
-                    true,
-                    self_wallet_ref.flatten(),
-                )
-            {
-                state_mutated = true;
-                if adm.is_unpinned_overflow()
-                    && warned_overflow_pin_ids.insert(row.wire.msg_id.clone())
-                {
-                    warn_if_commitment_pin_overflow(Some(adm));
-                }
-            }
-        }
-    }
 
-    // Seed sanitized body lookup cache from all locally cached channel messages first so
-    // `reply_to.excerpt` verification works even when the parent message is older than `--since`.
-    let mut cached_bodies: BTreeMap<String, String> = BTreeMap::new();
-    for cached in session.state.cached_messages.values() {
-        if cached.channel_id == channel_id
-            && let Ok(rendered) = render_inbound_mls_payload_tolerant(
-                &cached.event_id,
-                &cached.raw_payload_bytes,
-                &BTreeMap::new(),
-                InboundRenderOptions {
-                    is_group_or_stream: true,
-                    self_payable_x402_address: None,
-                    now_secs: now / 1_000,
-                    unsafe_raw: true,
-                },
-            )
-            && let Some(body) = rendered.sanitized_body_for_cache
-        {
-            cached_bodies.insert(cached.event_id.clone(), body);
-        }
-    }
-
-    // Pass 1: decode payloads and populate body cache.
-    struct DecodedEntry {
-        wire: EncryptedGroupMessageViewDto,
-        sender_device_id: Option<String>,
-        rendered: Option<RenderedMlsMessageTolerant>,
-        raw_plaintext: Option<Vec<u8>>,
-        keep_for_muted_recovery: bool,
-        decrypt_error: Option<&'static str>,
-        key_lookup_error: Option<String>,
-    }
-    let mut entries: Vec<DecodedEntry> = Vec::with_capacity(decrypted_rows.len());
-    let mut malformed_ids: Vec<String> = Vec::new();
-    let mut topic_epoch_advance_deferred = false;
-    let mut ratchet_distance_deferred_count: usize = 0;
-    let allow_ratchet_distance_retention = topic_filtered;
-    for DecryptedRow {
-        idx,
-        wire,
-        plaintext: maybe_plain,
-        sender_device_id: sender_dev,
-    } in decrypted_rows
+    let key_lookup_error_msgs: HashMap<usize, String> = key_lookup_errors
+        .into_iter()
+        .map(|(idx, err)| (idx, err.body.message))
+        .collect();
+    let cached_channel_payloads = collect_cached_channel_payloads(&session.state, channel_id);
+    let page_render_ctx = Box::new(MlsPageRenderContext {
+        channel_id_raw,
+        self_agent_id: self_agent_id_for_drain,
+        self_device_pubkey,
+        group_epoch_after,
+        has_sync_error: sync_error.is_some(),
+        deferred_by_scheduled_dm,
+        deferred_by_key_lookup,
+        topic_filtered,
+        page_is_contiguous,
+        is_default_filtered_mls,
+        now,
+        server_now_at_fetch,
+        unsafe_raw: opts.unsafe_raw,
+        is_stream: args.stream_owner_agent_id.is_some(),
+        initial_is_1on1_dm: is_1on1_dm,
+        unresolved_scheduled_dm_indices,
+        key_lookup_error_msgs,
+        ratchet_distance_deferred,
+        sent_by_this_device_uncached_idx,
+        already_decrypted_idx,
+        past_generation_unreadable_idx,
+    });
+    let RenderedMlsPage {
+        mut entries,
+        cached_bodies,
+        malformed_ids,
+        topic_epoch_advance_deferred,
+        ratchet_distance_deferred_count,
+    } = match render_mls_page_async(page_render_ctx, decrypted_rows, cached_channel_payloads)
+        .await?
     {
-        let Some(plain) = maybe_plain else {
-            let lookup_err_msg = key_lookup_errors.get(&idx).map(|e| e.body.message.clone());
-            let reason = if unresolved_scheduled_dm_indices.contains(&idx) {
-                "scheduled_dm_requires_dm_read"
-            } else if lookup_err_msg.is_some() {
-                "deferred_key_lookup_error"
-            } else if sync_error.is_some() && wire.mls_epoch > group_epoch_after {
-                "deferred_sync_error"
-            } else if deferred_by_scheduled_dm && wire.mls_epoch > group_epoch_after {
-                "deferred_scheduled_dm_epoch_advance"
-            } else if deferred_by_key_lookup && wire.mls_epoch > group_epoch_after {
-                "deferred_key_lookup_epoch_advance"
-            } else if topic_filtered && wire.mls_epoch > group_epoch_after {
-                topic_epoch_advance_deferred = true;
-                "deferred_topic_filtered_epoch_advance"
-            } else if !page_is_contiguous && wire.mls_epoch > group_epoch_after {
-                "deferred_future_epoch"
-            } else if allow_ratchet_distance_retention
-                && wire.mls_epoch == group_epoch_after
-                && ratchet_distance_deferred.contains(&idx)
-            {
-                ratchet_distance_deferred_count += 1;
-                "deferred_ratchet_forward_distance"
-            } else if sent_by_this_device_uncached_idx.contains(&idx) {
-                "sent_by_this_device_uncached"
-            } else if already_decrypted_idx.contains(&idx) {
-                "already_decrypted_locally"
-            } else if past_generation_unreadable_idx.contains(&idx) {
-                "unavailable_past_generation_forward_secrecy"
-            } else if wire.mls_epoch < group_epoch_after {
-                // Past-epoch messages cannot be decrypted once `max_past_epochs(0)` retires older
-                // epoch keys. Verify this device's outer v2 ML-DSA-87 signature before reporting
-                // `unavailable_past_epoch_forward_secrecy` so `group read --since` / `--unread`
-                // and `dm read --since` / `--unread` distinguish own uncached messages cleanly.
-                if let Some(chn_raw) = channel_id_raw
-                    && let Ok(ct_bytes) = b64_decode(&wire.ciphertext_b64)
-                    && verify_own_mls_outer_signature(
-                        chn_raw,
-                        &self_agent_id_for_drain,
-                        &self_device_pubkey,
-                        &wire,
-                        &ct_bytes,
-                    )
-                {
-                    "sent_by_this_device_uncached"
-                } else {
-                    "unavailable_past_epoch_forward_secrecy"
-                }
-            } else {
-                malformed_ids.push(wire.msg_id.clone());
-                let _ = session
-                    .state
-                    .remove_pending_undecrypted_message(channel_id, &wire.msg_id);
-                let _ = session.state.remove_cached_message(&wire.msg_id);
-                state_mutated = true;
-                "malformed"
-            };
-            entries.push(DecodedEntry {
-                wire,
-                sender_device_id: sender_dev,
-                rendered: None,
-                raw_plaintext: None,
-                keep_for_muted_recovery: false,
-                decrypt_error: Some(reason),
-                key_lookup_error: lookup_err_msg,
-            });
-            continue;
-        };
-        let keep_for_muted_recovery = is_default_filtered_mls
-            && crate::inbox_recovery::is_irreplaceable_suppressed_mls_message_at_server_time(
-                &wire,
-                now,
-                server_now_at_fetch,
-            );
-        let render_opts = InboundRenderOptions {
-            is_group_or_stream: !is_1on1_dm || args.stream_owner_agent_id.is_some(),
-            self_payable_x402_address: self_wallet_owned.as_ref().map(|o| o.as_deref()),
-            now_secs: now / 1_000,
-            unsafe_raw: opts.unsafe_raw,
-        };
-        match render_inbound_mls_payload_tolerant(&wire.msg_id, &plain, &cached_bodies, render_opts)
-        {
-            Ok(rendered) => {
-                if let Some(ref clean_body) = rendered.sanitized_body_for_cache {
-                    cached_bodies.insert(wire.msg_id.clone(), clean_body.clone());
-                }
-                entries.push(DecodedEntry {
-                    wire,
-                    sender_device_id: sender_dev,
-                    rendered: Some(rendered),
-                    raw_plaintext: Some(plain),
-                    keep_for_muted_recovery,
-                    decrypt_error: None,
-                    key_lookup_error: None,
-                });
+        MlsPageRenderStep::Done(page) => page,
+        MlsPageRenderStep::NeedsCommitmentContext(pending) => {
+            if !is_1on1_dm && args.stream_owner_agent_id.is_none() {
+                is_1on1_dm = session
+                    .resolve_dm_id_for_channel(&mut ctx, channel_id)
+                    .await
+                    .is_some();
             }
-            Err(_) => {
-                // Malformed payload: drop at once from kept set and cache, report by ID with
-                // `malformed` and zero text (doc 05 §4.3).
-                malformed_ids.push(wire.msg_id.clone());
-                let _ = session
-                    .state
-                    .remove_pending_undecrypted_message(channel_id, &wire.msg_id);
-                let _ = session.state.remove_cached_message(&wire.msg_id);
-                state_mutated = true;
-                entries.push(DecodedEntry {
-                    wire,
-                    sender_device_id: sender_dev,
-                    rendered: None,
-                    raw_plaintext: None,
-                    keep_for_muted_recovery: false,
-                    decrypt_error: Some("malformed"),
-                    key_lookup_error: None,
-                });
+            if is_1on1_dm {
+                self_wallet_owned = {
+                    let (client, ks, _, _) = ctx.parts();
+                    fetch_self_payable_x402_address_best_effort(client, ks).await
+                };
+                self_wallet_checked = true;
+                let self_wallet_ref = self_wallet_owned.as_ref().map(|o| o.as_deref());
+                for &row_idx in &pending.commitment_row_indices {
+                    if let Some(row) = pending.rows.get(row_idx)
+                        && let Some(ref plain) = row.plaintext
+                        && let Some(Some(Some(outcome))) = pending.decoded_outcomes.get(row_idx)
+                        && let Some(adm) = cache_decrypted_mls_message_if_eligible_with_decoded(
+                            &mut session.state,
+                            channel_id,
+                            &row.wire,
+                            plain,
+                            outcome,
+                            row.sender_device_id.clone(),
+                            now,
+                            server_now_at_fetch,
+                            true,
+                            self_wallet_ref.flatten(),
+                        )
+                    {
+                        state_mutated = true;
+                        if adm.is_unpinned_overflow()
+                            && warned_overflow_pin_ids.insert(row.wire.msg_id.clone())
+                        {
+                            warn_if_commitment_pin_overflow(Some(adm));
+                        }
+                    }
+                }
             }
+            let post_pin_cached_payloads =
+                collect_cached_channel_payloads(&session.state, channel_id);
+            finish_mls_page_render_async(
+                pending,
+                is_1on1_dm,
+                self_wallet_owned.clone(),
+                post_pin_cached_payloads,
+            )
+            .await?
         }
+    };
+    for mid in &malformed_ids {
+        // Malformed payload or unclassifiable row: drop at once from kept set and cache, report by
+        // ID with `malformed` and zero text (doc 05 §4.3).
+        let _ = session
+            .state
+            .remove_pending_undecrypted_message(channel_id, mid);
+        let _ = session.state.remove_cached_message(mid);
+        state_mutated = true;
     }
 
     if ratchet_distance_deferred_count > 0 {
@@ -5410,29 +5364,35 @@ async fn ingest_mls_channel_page_with_unread_inner(
             }
         }
     };
+    let extra_known_targets: BTreeSet<String> = cached_bodies.keys().cloned().collect();
     if !announcements.marked.is_empty() {
-        let ann_render_opts = InboundRenderOptions {
-            is_group_or_stream: !is_1on1_dm || args.stream_owner_agent_id.is_some(),
-            self_payable_x402_address: self_wallet_owned.as_ref().map(|o| o.as_deref()),
-            now_secs: now / 1_000,
-            unsafe_raw: opts.unsafe_raw,
-        };
-        for entry in &mut entries {
-            if announcements.marked.contains(&entry.wire.msg_id)
-                && let Some(raw) = entry.raw_plaintext.as_deref()
-                && let Ok(Some(stripped)) = render_inbound_mls_announcement_tolerant(
-                    &entry.wire.msg_id,
-                    raw,
-                    &cached_bodies,
-                    ann_render_opts,
-                )
-            {
+        let marked_items: Vec<(usize, String, Vec<u8>)> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(entry_idx, entry)| {
+                announcements.marked.contains(&entry.wire.msg_id).then(|| {
+                    entry
+                        .raw_plaintext
+                        .as_ref()
+                        .map(|raw| (entry_idx, entry.wire.msg_id.clone(), raw.clone()))
+                })?
+            })
+            .collect();
+        let updates = rerender_marked_announcements_async(
+            marked_items,
+            cached_bodies,
+            !is_1on1_dm || args.stream_owner_agent_id.is_some(),
+            self_wallet_owned.clone(),
+            now / 1_000,
+            opts.unsafe_raw,
+        )
+        .await?;
+        for (entry_idx, stripped) in updates {
+            if let Some(entry) = entries.get_mut(entry_idx) {
                 entry.rendered = Some(stripped);
             }
         }
     }
-
-    let extra_known_targets: BTreeSet<String> = cached_bodies.keys().cloned().collect();
     let reaction_events: Vec<MlsTolerantReactionEvent<'_>> = entries
         .iter()
         .filter_map(|e| {
@@ -5905,11 +5865,12 @@ async fn ingest_mls_channel_page_with_unread_inner(
                             .cached_messages
                             .contains_key(&entry.wire.msg_id)
                             && let Some(ref raw_plain) = entry.raw_plaintext
-                            && let Some(adm) = cache_decrypted_mls_message_if_eligible(
+                            && let Some(adm) = cache_decrypted_mls_message_if_eligible_with_decoded(
                                 &mut session.state,
                                 channel_id,
                                 &entry.wire,
                                 raw_plain,
+                                &ren.decoded,
                                 entry.sender_device_id.clone(),
                                 now,
                                 server_now_at_fetch,
@@ -8304,65 +8265,44 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
             .as_deref()
             .is_some_and(|c| parse_typed_id(IdKind::Dm, c).is_ok());
 
-    // Build local reply-excerpt cache from `cached_messages` for this group.
-    let mut cached_bodies: BTreeMap<String, String> = BTreeMap::new();
-    for c in session.state.cached_messages.values() {
-        if c.channel_id == channel_id
-            && let Ok(ren) = render_inbound_mls_payload_tolerant(
-                &c.event_id,
-                &c.raw_payload_bytes,
-                &BTreeMap::new(),
-                InboundRenderOptions {
-                    is_group_or_stream: true,
-                    self_payable_x402_address: None,
-                    now_secs: now / 1_000,
-                    unsafe_raw: true,
-                },
-            )
-            && let Some(clean) = ren.sanitized_body_for_cache
-        {
-            cached_bodies.insert(c.event_id.clone(), clean);
-        }
-    }
-
-    let self_wallet_owned: Option<Option<String>> =
-        if is_1on1_dm && payload_has_commitment_or_summary(&plain) {
+    // Build local reply-excerpt cache from `cached_messages` for this group and render the burned
+    // item off the async thread.
+    let cached_channel_payloads = collect_cached_channel_payloads(&session.state, channel_id);
+    let rendered_opt = match render_burned_mls_item_async(
+        item.event_id.clone(),
+        plain.clone(),
+        cached_channel_payloads,
+        is_1on1_dm,
+        now,
+        opts.unsafe_raw,
+    )
+    .await?
+    {
+        BurnedMlsItemRenderStep::Rendered(ren) => Some(*ren),
+        BurnedMlsItemRenderStep::Malformed => None,
+        BurnedMlsItemRenderStep::NeedsWallet(pending) => {
             let client = BbaHttpClient::from_opts(opts);
-            fetch_self_payable_x402_address_best_effort(&client, ks).await
-        } else {
-            None
-        };
-    let render_opts = InboundRenderOptions {
-        is_group_or_stream: !is_1on1_dm,
-        self_payable_x402_address: self_wallet_owned.as_ref().map(|o| o.as_deref()),
-        now_secs: now / 1_000,
-        unsafe_raw: opts.unsafe_raw,
-    };
-    let rendered = match render_inbound_mls_payload_tolerant(
-        &item.event_id,
-        &plain,
-        &cached_bodies,
-        render_opts,
-    ) {
-        Ok(ren) => ren,
-        Err(_) => {
-            let save_error = drop_burned_copy_async(
-                &mut session,
-                pass,
-                channel_id,
-                &item.event_id,
-                step1_failed_write_err,
-            )
-            .await;
-            if let Some(obj) = view.as_object_mut() {
-                obj.remove("next_command");
-                obj.insert("decrypt_status".into(), json!("malformed"));
-            }
-            return Ok(BurnedInboxIngestResult::without_text(
-                output_deadline,
-                save_error,
-            ));
+            let self_wallet_owned = fetch_self_payable_x402_address_best_effort(&client, ks).await;
+            finish_burned_mls_item_render_async(pending, self_wallet_owned).await?
         }
+    };
+    let Some(rendered) = rendered_opt else {
+        let save_error = drop_burned_copy_async(
+            &mut session,
+            pass,
+            channel_id,
+            &item.event_id,
+            step1_failed_write_err,
+        )
+        .await;
+        if let Some(obj) = view.as_object_mut() {
+            obj.remove("next_command");
+            obj.insert("decrypt_status".into(), json!("malformed"));
+        }
+        return Ok(BurnedInboxIngestResult::without_text(
+            output_deadline,
+            save_error,
+        ));
     };
 
     // Pre-hook expiry recheck (doc 05 §4.3).
