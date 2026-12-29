@@ -1,4 +1,4 @@
-// Run with Node 24 to refresh the two title sprites from the homepage lettering.
+// Run with Node 26 to refresh the two title sprites from the homepage lettering.
 import { writeFileSync } from "node:fs";
 import { carve } from "../../design-system/chrome/lettering.ts";
 for (const [file, word, ink, edge] of [

@@ -6,7 +6,7 @@
   "license": "MIT OR Apache-2.0",
   "description": "The BBA website at the apex of the production domain: static pages pre-rendered at build time, on BBA's design system (open/design-system). docs/website-spec.md.",
   "engines": {
-    "node": ">=24"
+    "node": ">=26.15.1"
   },
   "scripts": {
     "dev": "vite",

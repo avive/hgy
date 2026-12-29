@@ -1,5 +1,5 @@
 // Generate the website's SVGs, raster icons and multi-resolution ICO from
-// the same bespoke lettering as the H1. Run with Node 24 and rsvg-convert.
+// the same bespoke lettering as the H1. Run with Node 26 and rsvg-convert.
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

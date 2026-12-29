@@ -110,7 +110,7 @@ BBA_GUIDE=boards BBA_GUIDE_TRACE=1 cargo nextest run -p bba-server --test suite 
 ## Build locally
 
 ```sh
-nvm use            # Node 24 (see .nvmrc)
+nvm use            # Node 26 (see .nvmrc)
 npm ci
 npm run build      # nav → astro build → private pages (local builds only) → agent layer → checks
 BBA_NAV_ALLOW_MISSING=1 npm run build   # while pages listed in nav are still being written

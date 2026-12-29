@@ -71,7 +71,7 @@ Keep the owner’s instruction easy to find. Center the 4∶3 film immediately b
 
 The [treasure hunt teaser](../docs-site/public/game/index.html) uses the same alphabet for its two-line phone title. Run `node scripts/game-title.mjs` in `open/docs-site` after editing the glyphs. The detective crews and spinning coins are drawn by [hunt.js](../docs-site/public/game/hunt.js). The heading and instructions remain readable without the animation.
 
-- Edit [lettering.ts](chrome/lettering.ts) for glyphs and [pixel-brand.ts](../website/tools/pixel-brand.ts) for artwork. From `open/website` run `node tools/pixel-brand.ts` with Node 24 and `rsvg-convert` installed. This writes both SVG wordmarks, transparent PNG exports, browser icons and app icons. The website and docs share the [header and footer](chrome/draw-the-chrome.ts).
+- Edit [lettering.ts](chrome/lettering.ts) for glyphs and [pixel-brand.ts](../website/tools/pixel-brand.ts) for artwork. From `open/website` run `node tools/pixel-brand.ts` with Node 26 and `rsvg-convert` installed. This writes both SVG wordmarks, transparent PNG exports, browser icons and app icons. The website and docs share the [header and footer](chrome/draw-the-chrome.ts).
 - Regenerate the [share card](../website/tools/share-card.html) at 1200 × 630 after a logo or scene change. Preview the real tab at 16 px, the light and dark headers, an installation mask and the smallest supported phone layout. Check that the cursor remains distinct.
 - Open [brand/index.html](brand/index.html) directly for the visual samples. Keep this guide and the samples aligned when changing a color or size.
 
