@@ -1,5 +1,11 @@
 experimental = ["setup-scripts"]
 
+# macOS only: a full drive flush (`F_FULLFSYNC`) returns at once, so parallel tests don't queue
+# behind the disk. Opt out with HG_TEST_FAST_FLUSH=0. See the header of `nextest-fast-flush.c`.
+[scripts.setup.fast-flush]
+command = ["sh", ".config/nextest-fast-flush.sh"]
+slow-timeout = { period = "60s", terminate-after = 2 }
+
 [profile.default]
 retries = 0
 slow-timeout = { period = "60s", terminate-after = 10 }
@@ -19,3 +25,8 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 [[profile.default.scripts]]
 filter = "all()"
 setup = "test-home"
+
+[[profile.default.scripts]]
+platform = { host = "cfg(target_os = \"macos\")" }
+filter = 'all()'
+setup = "fast-flush"
