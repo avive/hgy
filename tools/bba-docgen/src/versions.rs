@@ -174,6 +174,12 @@ const DROPPED_REMOVAL_PRUNED_WARNING_HONEST: &str = "When a staged member remova
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("version"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "Unsupported proxy scheme errors (`proxy_scheme_unsupported`, such as `ALL_PROXY=socks5://...`) now also suggest adding the target host to `NO_PROXY` to connect directly.",
+    },
+    Change {
         item: Item::Command("group remove-member"),
         version: "0.1.29",
         release: "0.1.29",

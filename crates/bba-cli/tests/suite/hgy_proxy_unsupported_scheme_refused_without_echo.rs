@@ -1,9 +1,15 @@
 //! H1 test 13: non-`http://` proxy schemes (`socks5://`, `https://`, etc.) are refused before
 //! opening any socket with `INVALID_INPUT`, exit `2`, hint `proxy_scheme_unsupported`, naming the
-//! variable and never echoing its value.
+//! variable and suggesting `NO_PROXY` without echoing the proxy value; setting `NO_PROXY` beside
+//! `ALL_PROXY=socks5://...` bypasses the proxy and connects directly.
 
-use crate::common::https_test_server::{proxy_temp_dir, run_hgy_clean};
+use crate::common::https_test_server::{
+    HttpsTestServer, HttpsTestServerConfig, proxy_temp_dir, run_hgy_clean,
+};
+use bba_cli::client::{ProxyBypassReason, ProxyConfig, ProxyResolution};
+use http::Uri;
 use serde_json::Value;
+use std::ffi::OsString;
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -70,6 +76,10 @@ async fn unsupported_proxy_schemes_are_refused_without_connecting_or_echoing_val
 
         let msg = err["message"].as_str().unwrap_or_default();
         assert!(msg.contains(var), "error must name {var}: {msg}");
+        assert!(
+            msg.contains("NO_PROXY"),
+            "error must suggest NO_PROXY bypass for {var}: {msg}"
+        );
         for needle in forbidden {
             assert!(
                 !stderr.contains(needle),
@@ -78,12 +88,52 @@ async fn unsupported_proxy_schemes_are_refused_without_connecting_or_echoing_val
         }
     }
 
+    // Setting `NO_PROXY` beside `ALL_PROXY=socks5://...` bypasses the unsupported proxy scheme
+    // and connects directly to the origin server without touching the socks5 listener.
+    let cfg = ProxyConfig::from_env_reader(|k| match k {
+        "ALL_PROXY" => Some(OsString::from(&socks_val)),
+        "NO_PROXY" => Some(OsString::from("hyperground.net")),
+        _ => None,
+    });
+    let uri: Uri = "https://hyperground.net/v1".parse()?;
+    assert_eq!(
+        cfg.resolve_for_uri(&uri),
+        ProxyResolution::Direct {
+            reason: ProxyBypassReason::NoProxyMatch
+        }
+    );
+
+    let server = HttpsTestServer::start(&dir, HttpsTestServerConfig::default()).await?;
+    let ca_str = server
+        .ca_pem_path()
+        .to_str()
+        .ok_or("non-utf8 ca path")?
+        .to_string();
+    let target_origin = format!("https://0.0.0.0:{}", server.addr().port());
+    let direct_out = run_hgy_clean(
+        &dir,
+        &["--server", &target_origin, "version", "--check", "--json"],
+        &[
+            ("ALL_PROXY", socks_val.as_str()),
+            ("NO_PROXY", "0.0.0.0"),
+            ("HGY_TLS_CA_FILE", ca_str.as_str()),
+        ],
+    )
+    .await?;
+    assert!(
+        direct_out.status.success(),
+        "NO_PROXY must bypass ALL_PROXY=socks5 and connect directly: stderr={}",
+        String::from_utf8_lossy(&direct_out.stderr)
+    );
+    assert_eq!(server.request_count(), 1);
+
     assert_eq!(
         accepted.load(Ordering::SeqCst),
         0,
-        "unsupported proxy scheme must open zero TCP connections"
+        "unsupported proxy scheme and NO_PROXY bypass must open zero TCP connections to proxy"
     );
 
+    server.shutdown().await;
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
     let _ = fs::remove_dir_all(&dir);

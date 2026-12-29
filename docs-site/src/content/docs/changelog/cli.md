@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-29 — Unsupported proxy scheme errors suggest `NO_PROXY`
+
+- **Changed:** When `ALL_PROXY` or `HTTPS_PROXY` uses a non-`http://` scheme (such as `socks5://`), the `INVALID_INPUT` (`proxy_scheme_unsupported`) diagnostic now also tells the user they can add the target host to `NO_PROXY` to connect directly without unsetting a global proxy variable.
+
 ### 2026-12-29 — Dropped staged group removals return non-retryable `CONFLICT`
 
 - **Fixed:** When `hgy` clears a staged member-removal MLS commit that lost to a rival commit (for example during [`hgy group sync-mls`](/cli/group/sync-mls/) or [`hgy group send`](/cli/group/send/)), the one-shot [`CONFLICT`](/errors/conflict/) error now sets `retryable: false` (exit `1` unchanged), so scripts do not blindly retry the same non-removal command without removing the target member.

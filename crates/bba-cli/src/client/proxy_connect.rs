@@ -722,7 +722,7 @@ impl ProxyConnectError {
                 let mut err = CliError::local(
                     ErrorCode::InvalidInput,
                     format!(
-                        "unsupported proxy scheme in {env_var}: hgy only supports http:// proxies; set {env_var} to an http:// proxy URL or unset it"
+                        "unsupported proxy scheme in {env_var}: hgy only supports http:// proxies; set {env_var} to an http:// proxy URL, unset it, or add the host to NO_PROXY to connect directly"
                     ),
                 );
                 err.body.hint = Some(kind.hint().to_string());
