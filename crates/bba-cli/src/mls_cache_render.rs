@@ -6,9 +6,26 @@
 //! keep hooks, pins, cursors, network calls, and output on the async task. If a worker panics or
 //! is cancelled, `run_blocking` fails closed with `InternalError`.
 
+mod commitments_announcements;
+mod feed;
+
+pub use commitments_announcements::{
+    DmCommitmentCachedSnapshot, DmCommitmentCandidatePrepared, DmCommitmentPendingSnapshot,
+    DmCommitmentsScanPass1, LocalAnnouncementInput, PreparedLocalAnnouncement,
+    RenderedDmCommitmentCandidate, render_dm_commitment_candidates_async,
+    render_local_announcements_async, scan_dm_commitments_local_async,
+};
+pub use feed::{
+    FeedCachedBatchInput, FeedCachedCandidateRow, OldestUnshownFeedSourceInput,
+    RenderedFeedCachedRow, find_oldest_unshown_feed_cached_async, render_feed_cached_batch_async,
+    resolve_oldest_unshown_cap,
+};
+
 use crate::blocking_io::run_blocking;
 use crate::client::CliError;
 pub use crate::inbox_filter::LocalUnreadFilterSnapshot;
+pub use crate::message_sender::{CheckedSenders, MessageSender};
+pub use crate::mls_chat::DisplayScreenInput;
 use crate::mls_payload_codec::{
     InboundRenderOptions, RenderedMlsMessageTolerant, RenderedMlsPayloadTolerant,
     render_inbound_mls_payload_tolerant,

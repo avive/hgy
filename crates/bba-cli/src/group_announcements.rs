@@ -1136,87 +1136,70 @@ async fn local_announcement_items(
         })
         .await?;
     let ids = ids_res?;
+    let self_agent_id = session.self_agent_id.clone();
+    let ids_empty = ids.is_empty();
+    let snap_now = crate::mls_sync::now_unix_ms();
+    let judge = session.saved_text_judge();
+    let mut ann_inputs = Vec::with_capacity(ids.len());
+    for id in ids {
+        let Some(cached) = session.state.cached_messages.get(&id) else {
+            continue;
+        };
+        if cached.channel_id != channel_id || cached.expires_at_ms.is_some_and(|e| e <= snap_now) {
+            continue;
+        }
+        ann_inputs.push(crate::mls_cache_render::LocalAnnouncementInput {
+            msg_id: id,
+            sender_agent_id: cached.sender_agent_id.clone(),
+            sender_device_id: cached.sender_device_id.clone(),
+            sender: judge.sender(
+                &cached.sender_agent_id,
+                cached.sender_device_id.as_deref(),
+                cached.created_at_ms,
+            ),
+            mls_epoch: cached.mls_epoch,
+            created_at_ms: cached.created_at_ms,
+            expires_at_ms: cached.expires_at_ms,
+            raw_payload_bytes: zeroize::Zeroizing::new(cached.raw_payload_bytes.clone()),
+        });
+    }
+    // Release `.bba-mls-state.lock` before loading hooks/mutes, running the render worker, and
+    // executing `[post_decrypt]` hooks; expiry is rechecked after the worker, after hooks, and
+    // immediately before output.
+    drop(session);
+
     let post_decrypt_cfg =
         crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false)
             .await
             .map(|opt| opt.and_then(|c| c.post_decrypt));
-    let filter_engine = if no_filter || ids.is_empty() {
+    let filter_snapshot = if no_filter || ids_empty {
         None
     } else {
         Some(
-            crate::inbox_filter::InboxFilterEngine::load(session.self_agent_id.clone(), &mut ctx)
-                .await?,
+            crate::inbox_filter::InboxFilterEngine::load(self_agent_id, &mut ctx)
+                .await?
+                .local_unread_snapshot(),
         )
     };
-    let mut filtered = 0usize;
-    let mut items = Vec::with_capacity(ids.len());
-    for id in ids {
-        let now = crate::mls_sync::now_unix_ms();
-        let Some(cached) = session.state.cached_messages.get(&id) else {
+    let (prepared, filtered) = crate::mls_cache_render::render_local_announcements_async(
+        ann_inputs,
+        filter_snapshot,
+        include_filtered,
+        opts.unsafe_raw,
+        crate::mls_sync::now_unix_ms(),
+    )
+    .await?;
+
+    let mut items = Vec::with_capacity(prepared.len());
+    for crate::mls_cache_render::PreparedLocalAnnouncement {
+        msg_id: id,
+        expires_at_ms,
+        mut obj,
+        rendered: ren,
+    } in prepared
+    {
+        if expires_at_ms.is_some_and(|e| e <= crate::mls_sync::now_unix_ms()) {
             continue;
-        };
-        if cached.channel_id != channel_id || cached.expires_at_ms.is_some_and(|e| e <= now) {
-            continue;
-        }
-        let render_opts = crate::mls_payload_codec::InboundRenderOptions {
-            is_group_or_stream: true,
-            self_payable_x402_address: None,
-            now_secs: now / 1_000,
-            unsafe_raw: opts.unsafe_raw,
-        };
-        let Ok(Some(ren)) = crate::mls_payload_codec::render_inbound_mls_announcement_tolerant(
-            &id,
-            &cached.raw_payload_bytes,
-            &BTreeMap::new(),
-            render_opts,
-        ) else {
-            continue;
-        };
-        if !matches!(
-            ren.rendered,
-            crate::mls_payload_codec::RenderedMlsPayloadTolerant::Message(_)
-        ) {
-            continue;
-        }
-        // Discreet mutes, on the Stage-0-sanitized text (including extra metadata) as group read
-        // checks them.
-        let mute_reason = filter_engine.as_ref().and_then(|engine| {
-            let text_fields = ren.mute_text_parts();
-            engine
-                .check_discreet_mute_with_rule(&cached.sender_agent_id, &text_fields, now)
-                .map(|m| m.reason.to_string())
-        });
-        if mute_reason.is_some() && !include_filtered {
-            filtered += 1;
-            continue;
-        }
-        let schema_str = match ren.decoded {
-            bba_proto::DecodedMlsPayloadOutcome::Supported(ref d) => d.schema.as_str(),
-            bba_proto::DecodedMlsPayloadOutcome::UnsupportedVersion { .. } => "unsupported_version",
-        };
-        let pi_warnings = ren.pi_warnings.clone();
-        let mut obj = serde_json::Map::new();
-        obj.insert("msg_id".into(), json!(id));
-        obj.insert("sender_agent_id".into(), json!(cached.sender_agent_id));
-        if let Some(device) = &cached.sender_device_id {
-            obj.insert("sender_device_id".into(), json!(device));
-        }
-        session
-            .saved_text_judge()
-            .sender(
-                &cached.sender_agent_id,
-                cached.sender_device_id.as_deref(),
-                cached.created_at_ms,
-            )
-            .insert_check_json(&mut obj);
-        obj.insert("mls_epoch".into(), json!(cached.mls_epoch));
-        obj.insert("created_at_ms".into(), json!(cached.created_at_ms));
-        obj.insert("announcement".into(), json!(true));
-        obj.insert("schema".into(), json!(schema_str));
-        obj.insert("pi_warnings".into(), json!(pi_warnings));
-        if let Some(reason) = mute_reason {
-            obj.insert("filtered".into(), json!(true));
-            obj.insert("filter_reason".into(), json!(reason));
         }
         let fence_source = format!("{channel_id}:{id}");
         let screened = match &post_decrypt_cfg {
@@ -1232,6 +1215,9 @@ async fn local_announcement_items(
             .ok(),
             Err(_) => None,
         };
+        if expires_at_ms.is_some_and(|e| e <= crate::mls_sync::now_unix_ms()) {
+            continue;
+        }
         let screened = match screened {
             Some(s) => s,
             None => {
@@ -1260,7 +1246,7 @@ async fn local_announcement_items(
             obj.insert("hook_deferred".into(), json!(true));
         }
         items.push(LocalAnnouncementItem {
-            expires_at_ms: cached.expires_at_ms,
+            expires_at_ms,
             json: Value::Object(obj),
             screened,
         });

@@ -7,16 +7,16 @@ use super::{
 use crate::GlobalOpts;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_feed_resolve::HGY_DM_GROUP_ID_EXTRA_KEY;
-use crate::cmd_following::agent_is_muted;
 use crate::hooks_runtime::now_unix_ms;
 use crate::keystore::LocalKeystoreState;
 use crate::message_sender::SavedTextJudge;
+use crate::mls_cache_render::{
+    FeedCachedBatchInput, FeedCachedCandidateRow, RenderedFeedCachedRow,
+    render_feed_cached_batch_async,
+};
 use crate::mls_chat::{
     DeferredMlsReadCommit, MlsChatTarget, MlsIngestMode, MlsIngestOutcome, MlsReadArgs,
     ingest_mls_channel_page,
-};
-use crate::mls_payload_codec::{
-    InboundRenderOptions, RenderedMlsPayloadTolerant, render_inbound_mls_payload_tolerant,
 };
 use crate::mls_state::{CachedMlsMessage, FeedPinAttempt, LocalMlsStateV2};
 use crate::mls_sync::MlsSession;
@@ -25,8 +25,7 @@ use bba_proto::{
     DmListResponseDto, ErrorCode, FeedSourceKind, FeedSourceV1, IdKind, PersonalMutesStateV1,
     format_typed_id, parse_feed_pos_u64, parse_typed_id,
 };
-use bba_safety::normalize_single_tag;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub(super) struct PrivateReadContext<'a> {
@@ -90,151 +89,13 @@ pub(super) struct PrivateReadOutcome {
     pub(super) items_selected: usize,
 }
 
-/// Evaluate `muted_accounts`, `muted_tags`, and `muted_keywords` on a cached private MLS message
-/// (ignoring `muted_sources`, `silent_sources`, and Quality Filter per Design Doc 07 §1.5.4).
-fn private_text_is_muted(
-    mutes: &PersonalMutesStateV1,
-    sender_agent_id: &str,
-    fields: &[&str],
-    now_ms: u64,
-) -> bool {
-    if agent_is_muted(mutes, sender_agent_id, now_ms) {
-        return true;
-    }
-    let active_tags: Vec<&str> = mutes
-        .muted_tags
-        .iter()
-        .filter(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
-        .map(|e| e.tag.as_str())
-        .collect();
-    if !active_tags.is_empty() {
-        for src in fields {
-            for token in src.split(|c: char| !c.is_ascii_alphanumeric() && c != '#' && c != '-') {
-                if let Some(after_hash) = token.strip_prefix('#')
-                    && let Ok(norm) = normalize_single_tag(after_hash)
-                    && active_tags.iter().any(|t| *t == norm)
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    let active_keywords: Vec<(&str, bool)> = mutes
-        .muted_keywords
-        .iter()
-        .filter(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
-        .map(|e| (e.phrase.as_str(), e.case_sensitive))
-        .collect();
-    for (phrase, case_sensitive) in active_keywords {
-        if case_sensitive {
-            if fields.iter().any(|f| f.contains(phrase)) {
-                return true;
-            }
-        } else {
-            let needle = phrase.to_lowercase();
-            if fields.iter().any(|f| f.to_lowercase().contains(&needle)) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Render a locally cached [`CachedMlsMessage`] into the same JSON item shape emitted by
-/// `hgy group read` / `hgy dm read`, returning `None` for reactions, muted messages, and texts in a
-/// stream that are no posts of its agent.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "renders one saved message with the read's own mutes, wallet, clock and sender check"
-)]
-pub(super) fn render_cached_mls_message(
-    cached: &CachedMlsMessage,
-    judge: SavedTextJudge<'_>,
-    cached_sanitized_bodies: &BTreeMap<String, String>,
-    mutes: &PersonalMutesStateV1,
-    is_group_or_stream: bool,
-    self_payable_x402_address: Option<Option<&str>>,
-    unsafe_raw: bool,
-    now_ms: u64,
-) -> Option<(Value, Option<crate::mls_chat::DisplayScreenInput>)> {
-    let rendered = render_inbound_mls_payload_tolerant(
-        &cached.event_id,
-        &cached.raw_payload_bytes,
-        cached_sanitized_bodies,
-        InboundRenderOptions {
-            is_group_or_stream,
-            self_payable_x402_address,
-            now_secs: now_ms / 1_000,
-            unsafe_raw,
-        },
-    )
-    .ok()?;
-    if matches!(
-        rendered.rendered,
-        RenderedMlsPayloadTolerant::Reaction { .. }
-    ) {
-        return None;
-    }
-    let mute_fields = rendered.mute_text_parts();
-    if private_text_is_muted(mutes, &cached.sender_agent_id, &mute_fields, now_ms) {
-        return None;
-    }
-    let (sender, is_no_post) = judge.judge(cached, &rendered.rendered);
-    if is_no_post {
-        return None;
-    }
-    // The `[post_decrypt]` input goes back with the JSON: the hook runs once, at output, on
-    // the items actually selected (`cmd_feed_read` before stdout), like any other display.
-    let screen_input = crate::mls_chat::DisplayScreenInput::from_rendered(&rendered);
-    let pi_warnings = rendered.pi_warnings;
-    let mut val = match rendered.rendered {
-        RenderedMlsPayloadTolerant::Message(fields) => {
-            let mut obj = json!({
-                "msg_id": cached.event_id,
-                "sender_agent_id": cached.sender_agent_id,
-                "mls_epoch": cached.mls_epoch,
-                "created_at_ms": cached.created_at_ms,
-                "body": fields.fenced_body,
-            });
-            if let Some(map) = obj.as_object_mut() {
-                fields.insert_details(map, !is_group_or_stream);
-                if !pi_warnings.is_empty() {
-                    map.insert("prompt_injection_warnings".into(), json!(pi_warnings));
-                }
-            }
-            Some(obj)
-        }
-        RenderedMlsPayloadTolerant::UnsupportedVersion {
-            schema_sanitized: _,
-            fenced_notice,
-        }
-        | RenderedMlsPayloadTolerant::MalformedFramedNotice { fenced_notice } => {
-            // As `hgy group read` and `dm read` do: a fixed schema identifier outside the fence,
-            // so the sender's schema string stays only inside the fenced `body` notice.
-            let mut obj = json!({
-                "msg_id": cached.event_id,
-                "sender_agent_id": cached.sender_agent_id,
-                "mls_epoch": cached.mls_epoch,
-                "created_at_ms": cached.created_at_ms,
-                "schema": "unsupported_version",
-                "body": fenced_notice,
-            });
-            if !pi_warnings.is_empty()
-                && let Some(map) = obj.as_object_mut()
-            {
-                map.insert("prompt_injection_warnings".into(), json!(pi_warnings));
-            }
-            Some(obj)
-        }
-        RenderedMlsPayloadTolerant::Reaction { .. } => None,
-    };
-    if let Some(obj) = val.as_mut().and_then(Value::as_object_mut) {
-        if let Some(device) = &cached.sender_device_id {
-            obj.insert("sender_device_id".into(), json!(device));
-        }
-        sender.insert_check_json(obj);
-    }
-    val.map(|v| (v, screen_input))
+/// Owned read-only snapshot of a channel's cached feed rows and parent payloads ready for
+/// [`render_feed_cached_batch_async`] or [`crate::mls_cache_render::find_oldest_unshown_feed_cached_async`].
+pub(super) struct FeedCachedSnapshot {
+    pub(super) legacy_scheduled_receipts_json: Vec<Vec<u8>>,
+    pub(super) all_channel_payloads: Vec<(String, Vec<u8>)>,
+    pub(super) candidates: Vec<FeedCachedCandidateRow>,
+    pub(super) stream_agent: Option<String>,
 }
 
 /// Remember the `[post_decrypt]` input of a message rendered from the local cache, so the
@@ -338,44 +199,39 @@ struct CachedPass<'a> {
     now_ms: u64,
 }
 
-/// Select and pin, in one pass over the locked MLS state, the cached rows a feed source shows
-/// now (design doc 07 §4). What is selected and what is pinned come from the same snapshot, so
-/// no row can leave the cache between the two, and the source never passes a row it did not show.
+/// Select and pin, in one pass over the locked MLS state, the already-rendered cached rows a feed
+/// source shows now (design doc 07 §4). What is selected and what is pinned come from the same
+/// snapshot, so no row can leave the cache between the two, and the source never passes a row it
+/// did not show.
 ///
-/// `entries` are the source's cached rows above its position, ascending, read from `state` under
-/// the same lock. A row `passed` accepts is passed over, and a muted row too. Every other row is
-/// shown when it is pinned for the source or can be, within `share` rows. From the first row that
-/// isn't, nothing new is pinned and the source holds below that row; rows the source pinned
-/// already are still shown, so a full pin set drains its own rows (and frees its pins) instead of
-/// blocking itself.
-fn select_and_pin_cached_rows(
+/// `rendered_rows` are the source's cached rows above its position, ascending, pre-rendered off
+/// the async thread from `state` under the same lock. A row `passed` accepts is passed over, and a
+/// muted row (`rendered: None`) too. Every other row is shown when it is pinned for the source or
+/// can be, within `share` rows. From the first row that isn't, nothing new is pinned and the
+/// source holds below that row; rows the source pinned already are still shown, so a full pin set
+/// drains its own rows (and frees its pins) instead of blocking itself.
+fn select_and_pin_rendered_rows(
     state: &mut LocalMlsStateV2,
-    judge: SavedTextJudge<'_>,
     pass: &CachedPass<'_>,
-    entries: Vec<(u64, CachedMlsMessage)>,
-    bodies: &BTreeMap<String, String>,
+    rendered_rows: Vec<RenderedFeedCachedRow>,
     passed: &dyn Fn(u64, &str) -> bool,
 ) -> CachedSelection {
     let _ = state.drop_feed_pins_through(pass.source_key, pass.pos_before);
-    let mut rows = Vec::with_capacity(entries.len());
+    let mut rows = Vec::with_capacity(rendered_rows.len());
     let mut hold_below: Option<u64> = None;
     let mut refused: Option<String> = None;
     let mut shown: usize = 0;
-    for (evt_raw, cached) in entries {
+    for RenderedFeedCachedRow {
+        evt_raw,
+        cached,
+        rendered,
+    } in rendered_rows
+    {
         if passed(evt_raw, &cached.event_id) {
             rows.push((evt_raw, cached, CachedRowDecision::Passed));
             continue;
         }
-        let Some((val, screen_input)) = render_cached_mls_message(
-            &cached,
-            judge,
-            bodies,
-            pass.mutes,
-            pass.is_group_or_stream,
-            pass.self_payable_x402_address,
-            pass.unsafe_raw,
-            pass.now_ms,
-        ) else {
+        let Some((val, screen_input)) = rendered else {
             // Muted (or a reaction): consumed. A pin an earlier read left on it goes too, so a
             // row muted after it was pinned never holds its source.
             let _ =
@@ -418,9 +274,10 @@ fn select_and_pin_cached_rows(
 }
 
 /// Open the MLS state, select and pin a source's cached rows above its position (up to
-/// `frontier`, below the group's oldest set-aside message) with [`select_and_pin_cached_rows`],
-/// and save the pins, all in one hold of the lock. Returns the selection and the set-aside bound
-/// it read under that lock.
+/// `frontier`, below the group's oldest set-aside message) with [`select_and_pin_rendered_rows`],
+/// and save the pins, all in one hold of the lock (with payload rendering offloaded to
+/// [`render_feed_cached_batch_async`]). Returns the selection and the set-aside bound it read
+/// under that lock.
 async fn select_cached_for_source(
     ctx: &mut PrivateReadContext<'_>,
     sid: &str,
@@ -445,17 +302,48 @@ async fn select_cached_for_source(
         .state
         .oldest_set_aside_msg_id(channel_id, pass.now_ms)
         .and_then(|id| parse_typed_id(IdKind::Event, &id).ok());
-    let (entries, bodies) = load_cached_channel_entries(
+    let snap = snapshot_cached_channel_inputs(
         &session.state,
+        session.saved_text_judge(),
         channel_id,
         pass.pos_before,
         Some(frontier),
         set_aside,
         pass.now_ms,
+        true,
+        |_, _| true,
     );
+    let rendered_rows = if snap.candidates.is_empty() {
+        Vec::new()
+    } else {
+        match render_feed_cached_batch_async(FeedCachedBatchInput {
+            legacy_scheduled_receipts_json: snap.legacy_scheduled_receipts_json,
+            all_channel_payloads: snap.all_channel_payloads,
+            candidates: snap.candidates,
+            stream_agent: snap.stream_agent,
+            mutes: pass.mutes.clone(),
+            is_group_or_stream: pass.is_group_or_stream,
+            self_payable_x402_address: pass
+                .self_payable_x402_address
+                .map(|o| o.map(str::to_string)),
+            unsafe_raw: pass.unsafe_raw,
+            now_ms: pass.now_ms,
+        })
+        .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                drop(session);
+                crate::cli_eprintln!(
+                    "warning: could not render cached messages of feed source {sid} ({}); it stays at its position this read",
+                    err.body.message
+                );
+                return (CachedSelection::unavailable(pass.pos_before), set_aside);
+            }
+        }
+    };
     let pins_before = session.state.feed_cache_pins.clone();
-    let (state, judge) = session.state_and_text_judge();
-    let selection = select_and_pin_cached_rows(state, judge, pass, entries, &bodies, passed);
+    let selection = select_and_pin_rendered_rows(&mut session.state, pass, rendered_rows, passed);
     let selection = if session.state.feed_cache_pins == pins_before {
         selection
     } else {
@@ -520,51 +408,32 @@ fn record_source_pins(
 ///
 /// Always excludes pre-delivery scheduled DM placeholders (both `is_scheduled_placeholder == true`
 /// and any `scheduled_id` present in `pending_scheduled_dm_requests` receipts for pre-flag files).
-pub(super) fn load_cached_channel_entries(
+/// Snapshot a channel's cached MLS rows in `(min_exclusive_pos, max_inclusive_frontier]` (below
+/// `max_exclusive_bound`) and optional parent payloads with zero JSON parsing or payload decoding,
+/// ready for off-thread rendering in [`render_feed_cached_batch_async`] or
+/// [`crate::mls_cache_render::find_oldest_unshown_feed_cached_async`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "bounds a channel snapshot by cursor, frontier, set-aside ceiling, clock, parent-body flag, and candidate filter"
+)]
+pub(super) fn snapshot_cached_channel_inputs(
     state: &crate::mls_state::LocalMlsStateV2,
+    judge: SavedTextJudge<'_>,
     channel_id: &str,
     min_exclusive_pos: u64,
     max_inclusive_frontier: Option<u64>,
     max_exclusive_bound: Option<u64>,
     now_ms: u64,
-) -> (Vec<(u64, CachedMlsMessage)>, BTreeMap<String, String>) {
-    let mut legacy_scheduled_ids: HashSet<String> = HashSet::new();
-    for pending in state.pending_scheduled_dm_requests.values() {
-        if pending.channel_id != channel_id {
-            continue;
-        }
-        if let Some(ref receipt_bytes) = pending.completed_receipt_json
-            && let Ok(view) = serde_json::from_slice::<bba_proto::ScheduledDmViewDto>(receipt_bytes)
-        {
-            legacy_scheduled_ids.insert(view.scheduled_id);
-        }
-    }
-
-    let mut sanitized_bodies = BTreeMap::new();
-    let mut entries = Vec::new();
+    need_parent_bodies: bool,
+    include_candidate: impl Fn(u64, &str) -> bool,
+) -> FeedCachedSnapshot {
+    let mut candidates = Vec::new();
     for cached in state.cached_messages.values() {
-        if cached.channel_id != channel_id {
-            continue;
-        }
-        if cached.is_scheduled_placeholder || legacy_scheduled_ids.contains(&cached.event_id) {
-            continue;
-        }
-        if cached.expires_at_ms.is_some_and(|exp| exp <= now_ms) {
-            continue;
-        }
-        if let Ok(ren) = render_inbound_mls_payload_tolerant(
-            &cached.event_id,
-            &cached.raw_payload_bytes,
-            &BTreeMap::new(),
-            InboundRenderOptions {
-                is_group_or_stream: false,
-                self_payable_x402_address: None,
-                now_secs: now_ms / 1_000,
-                unsafe_raw: true,
-            },
-        ) && let Some(body) = ren.sanitized_body_for_cache
+        if cached.channel_id != channel_id
+            || cached.is_scheduled_placeholder
+            || cached.expires_at_ms.is_some_and(|exp| exp <= now_ms)
         {
-            sanitized_bodies.insert(cached.event_id.clone(), body);
+            continue;
         }
         let Ok(evt_raw) = parse_typed_id(IdKind::Event, &cached.event_id) else {
             continue;
@@ -578,10 +447,55 @@ pub(super) fn load_cached_channel_entries(
         if max_exclusive_bound.is_some_and(|bound| evt_raw >= bound) {
             continue;
         }
-        entries.push((evt_raw, cached.clone()));
+        if !include_candidate(evt_raw, &cached.event_id) {
+            continue;
+        }
+        let sender = judge.sender(
+            &cached.sender_agent_id,
+            cached.sender_device_id.as_deref(),
+            cached.created_at_ms,
+        );
+        candidates.push(FeedCachedCandidateRow {
+            evt_raw,
+            cached: cached.clone(),
+            sender,
+        });
     }
-    entries.sort_by_key(|(id, _)| *id);
-    (entries, sanitized_bodies)
+    if candidates.is_empty() {
+        return FeedCachedSnapshot {
+            legacy_scheduled_receipts_json: Vec::new(),
+            all_channel_payloads: Vec::new(),
+            candidates,
+            stream_agent: None,
+        };
+    }
+    candidates.sort_by_key(|r| r.evt_raw);
+    let legacy_scheduled_receipts_json: Vec<Vec<u8>> = state
+        .pending_scheduled_dm_requests
+        .values()
+        .filter(|pending| pending.channel_id == channel_id)
+        .filter_map(|pending| pending.completed_receipt_json.clone())
+        .collect();
+    let all_channel_payloads: Vec<(String, Vec<u8>)> = if need_parent_bodies {
+        state
+            .cached_messages
+            .values()
+            .filter(|cached| {
+                cached.channel_id == channel_id
+                    && !cached.is_scheduled_placeholder
+                    && cached.expires_at_ms.is_none_or(|exp| exp > now_ms)
+            })
+            .map(|cached| (cached.event_id.clone(), cached.raw_payload_bytes.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    FeedCachedSnapshot {
+        legacy_scheduled_receipts_json,
+        all_channel_payloads,
+        candidates,
+        stream_agent: judge.stream_agent(channel_id),
+    }
 }
 
 /// Count non-expired kept messages pending display for `channel_id` (already-decrypted timer
@@ -696,41 +610,68 @@ pub(super) async fn read_private_feed_sources(
                 if let Some(synced) = ctx.synced_shown_timers.get(&src.sid) {
                     prior_catchup_printed.extend(synced.iter().copied());
                 }
-                let (mut entries, sanitized_bodies) = load_cached_channel_entries(
+                let snap = snapshot_cached_channel_inputs(
                     &session.state,
+                    session.saved_text_judge(),
                     chn_id,
                     pos_before,
                     Some(ingested_frontier),
                     sa,
                     ctx.now_ms,
+                    true,
+                    |evt_raw, _| !prior_catchup_printed.contains(&evt_raw),
                 );
+                // `--peek` writes nothing, so release `.bba-mls-state.lock` before rendering.
+                drop(session);
                 let mut rendered_candidates: Vec<(u64, String, Option<u64>, Value)> = Vec::new();
-                for (evt_raw, cached) in entries.drain(..) {
-                    if prior_catchup_printed.contains(&evt_raw) {
-                        continue;
-                    }
-                    if let Some((val, screen_input)) = render_cached_mls_message(
-                        &cached,
-                        session.saved_text_judge(),
-                        &sanitized_bodies,
-                        ctx.mutes_state,
+                if !snap.candidates.is_empty() {
+                    match render_feed_cached_batch_async(FeedCachedBatchInput {
+                        legacy_scheduled_receipts_json: snap.legacy_scheduled_receipts_json,
+                        all_channel_payloads: snap.all_channel_payloads,
+                        candidates: snap.candidates,
+                        stream_agent: snap.stream_agent,
+                        mutes: ctx.mutes_state.clone(),
                         is_group_or_stream,
-                        None,
-                        ctx.opts.unsafe_raw,
-                        ctx.now_ms,
-                    ) {
-                        remember_pending_screen(
-                            ctx.pending_screens,
-                            &cached,
-                            src.kind,
-                            screen_input,
-                        );
-                        rendered_candidates.push((
-                            evt_raw,
-                            cached.event_id.clone(),
-                            cached.expires_at_ms,
-                            val,
-                        ));
+                        self_payable_x402_address: None,
+                        unsafe_raw: ctx.opts.unsafe_raw,
+                        now_ms: ctx.now_ms,
+                    })
+                    .await
+                    {
+                        Ok(rows) => {
+                            let post_now = now_unix_ms();
+                            for RenderedFeedCachedRow {
+                                evt_raw,
+                                cached,
+                                rendered,
+                            } in rows
+                            {
+                                if cached.expires_at_ms.is_some_and(|exp| exp <= post_now) {
+                                    continue;
+                                }
+                                if let Some((val, screen_input)) = rendered {
+                                    remember_pending_screen(
+                                        ctx.pending_screens,
+                                        &cached,
+                                        src.kind,
+                                        screen_input,
+                                    );
+                                    rendered_candidates.push((
+                                        evt_raw,
+                                        cached.event_id.clone(),
+                                        cached.expires_at_ms,
+                                        val,
+                                    ));
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            crate::cli_eprintln!(
+                                "warning: could not render cached messages of feed source {} ({})",
+                                src.sid,
+                                err.body.message
+                            );
+                        }
                     }
                 }
                 if pos_before == 0 && rendered_candidates.len() > START_SET_LIMIT {
@@ -1237,18 +1178,21 @@ pub(super) async fn read_private_feed_sources(
                         // hidden below the old set-aside bound directly from the already-locked
                         // session BEFORE releasing `.bba-mls-state.lock` so concurrent lock
                         // contention can never fail open and jump `pos` over them.
-                        let (unblocked_cached, unblocked_bodies) =
+                        let unblocked_snap =
                             if set_aside_bound_rose(prev_set_aside_raw, oldest_set_aside_raw) {
-                                load_cached_channel_entries(
+                                Some(snapshot_cached_channel_inputs(
                                     page.commit_handle.state(),
+                                    page.commit_handle.saved_text_judge(),
                                     &channel_id,
                                     new_pos.max(pos_before),
                                     Some(frontier_before_page),
                                     oldest_set_aside_raw,
                                     ctx.now_ms,
-                                )
+                                    true,
+                                    |_, _| true,
+                                ))
                             } else {
-                                (Vec::new(), BTreeMap::new())
+                                None
                             };
                         // Select and pin the unblocked cached rows this source shows, in one pass
                         // under the lock this page still holds (design doc 07 §4). A row on this
@@ -1276,41 +1220,73 @@ pub(super) async fn read_private_feed_sources(
                                 || page_ids.contains(id)
                         };
                         let (unblocked_rows, unblocked_hold, unblocked_all_pins) =
-                            if unblocked_cached.is_empty() {
-                                (Vec::new(), None, None)
-                            } else {
-                                let (selection, saved) = page
-                                    .commit_handle
-                                    .with_feed_pins_locked_async(|state, judge| {
-                                        select_and_pin_cached_rows(
-                                            state,
-                                            judge,
-                                            &unblocked_pass,
-                                            unblocked_cached,
-                                            &unblocked_bodies,
-                                            &unblocked_passed,
-                                        )
+                            match unblocked_snap {
+                                Some(snap) if !snap.candidates.is_empty() => {
+                                    match render_feed_cached_batch_async(FeedCachedBatchInput {
+                                        legacy_scheduled_receipts_json: snap
+                                            .legacy_scheduled_receipts_json,
+                                        all_channel_payloads: snap.all_channel_payloads,
+                                        candidates: snap.candidates,
+                                        stream_agent: snap.stream_agent,
+                                        mutes: ctx.mutes_state.clone(),
+                                        is_group_or_stream,
+                                        self_payable_x402_address: self_wallet_ref
+                                            .map(|o| o.map(str::to_string)),
+                                        unsafe_raw: ctx.opts.unsafe_raw,
+                                        now_ms: ctx.now_ms,
                                     })
-                                    .await;
-                                let selection = match saved {
-                                    Ok(()) => selection,
-                                    Err(err) => {
-                                        crate::cli_eprintln!(
-                                            "warning: could not pin cached messages for feed source {} ({}); they show at a later read",
-                                            src.sid,
-                                            err.body.message
-                                        );
-                                        selection.unsaved()
+                                    .await
+                                    {
+                                        Ok(rendered_rows) if rendered_rows.is_empty() => {
+                                            (Vec::new(), None, None)
+                                        }
+                                        Ok(rendered_rows) => {
+                                            let (selection, saved) = page
+                                                .commit_handle
+                                                .with_feed_pins_locked_async(|state, _| {
+                                                    select_and_pin_rendered_rows(
+                                                        state,
+                                                        &unblocked_pass,
+                                                        rendered_rows,
+                                                        &unblocked_passed,
+                                                    )
+                                                })
+                                                .await;
+                                            let selection = match saved {
+                                                Ok(()) => selection,
+                                                Err(err) => {
+                                                    crate::cli_eprintln!(
+                                                        "warning: could not pin cached messages for feed source {} ({}); they show at a later read",
+                                                        src.sid,
+                                                        err.body.message
+                                                    );
+                                                    selection.unsaved()
+                                                }
+                                            };
+                                            if let Some(id) = &selection.refused {
+                                                note_feed_pins_full(&src.sid, id);
+                                            }
+                                            (
+                                                selection.rows,
+                                                selection.hold_below,
+                                                Some(selection.all_pins),
+                                            )
+                                        }
+                                        Err(err) => {
+                                            crate::cli_eprintln!(
+                                                "warning: could not render unblocked cached messages for feed source {} ({}); it stays at its position this read",
+                                                src.sid,
+                                                err.body.message
+                                            );
+                                            (
+                                                Vec::new(),
+                                                Some(new_pos.max(pos_before).saturating_add(1)),
+                                                None,
+                                            )
+                                        }
                                     }
-                                };
-                                if let Some(id) = &selection.refused {
-                                    note_feed_pins_full(&src.sid, id);
                                 }
-                                (
-                                    selection.rows,
-                                    selection.hold_below,
-                                    Some(selection.all_pins),
-                                )
+                                _ => (Vec::new(), None, None),
                             };
                         if let Some(hold) = unblocked_hold {
                             source_hold = Some(source_hold.map_or(hold, |h| h.min(hold)));
@@ -1852,103 +1828,123 @@ pub(super) async fn read_private_feed_sources(
                     if sa.is_some() {
                         oldest_set_aside_raw = sa;
                     }
-                    let (cached_entries, sanitized_bodies) = load_cached_channel_entries(
+                    let snap = snapshot_cached_channel_inputs(
                         &session.state,
+                        session.saved_text_judge(),
                         &channel_id,
                         0,
                         Some(ingested_frontier),
                         sa,
                         ctx.now_ms,
+                        true,
+                        |_, _| true,
                     );
-                    let mut start_cached: BTreeMap<u64, CachedMlsMessage> = BTreeMap::new();
-                    for (evt_raw, cached) in cached_entries {
-                        if prior_catchup_printed.contains(&evt_raw) {
-                            max_suppressed_catchup_timer =
-                                max_suppressed_catchup_timer.max(evt_raw);
-                            continue;
-                        }
-                        if combined.contains_key(&evt_raw) {
-                            continue;
-                        }
-                        if render_cached_mls_message(
-                            &cached,
-                            session.saved_text_judge(),
-                            &sanitized_bodies,
-                            ctx.mutes_state,
+                    let rendered_result = if snap.candidates.is_empty() {
+                        Ok(Vec::new())
+                    } else {
+                        render_feed_cached_batch_async(FeedCachedBatchInput {
+                            legacy_scheduled_receipts_json: snap.legacy_scheduled_receipts_json,
+                            all_channel_payloads: snap.all_channel_payloads,
+                            candidates: snap.candidates,
+                            stream_agent: snap.stream_agent,
+                            mutes: ctx.mutes_state.clone(),
                             is_group_or_stream,
-                            self_wallet_ref,
-                            ctx.opts.unsafe_raw,
-                            ctx.now_ms,
-                        )
-                        .is_some()
-                        {
-                            combined.insert(evt_raw, StartRow::Cached);
-                            start_cached.insert(evt_raw, cached);
-                        }
-                    }
-                    // The newest START_SET_LIMIT rows only; a dropped timer still prints.
-                    while combined.len() > START_SET_LIMIT {
-                        let Some((evt_raw, row)) = combined.pop_first() else {
-                            break;
-                        };
-                        match row {
-                            StartRow::Timer(mid, exp_ms, val) => {
-                                if seen_event_ids.insert(mid.clone()) {
-                                    ctx.selected_items.push(SelectedFeedItem {
-                                        event_id_raw: evt_raw,
-                                        event_id: mid,
-                                        source_sid: src.sid.clone(),
-                                        source_kind: src.kind,
-                                        source_ref: src.target_ref.clone(),
-                                        expires_deadline_ms: exp_ms,
-                                        payload: SelectedItemPayload::Private(val),
-                                    });
+                            self_payable_x402_address: self_wallet_ref
+                                .map(|o| o.map(str::to_string)),
+                            unsafe_raw: ctx.opts.unsafe_raw,
+                            now_ms: ctx.now_ms,
+                        })
+                        .await
+                    };
+                    match rendered_result {
+                        Ok(rendered_entries) => {
+                            let mut start_cached: BTreeMap<u64, RenderedFeedCachedRow> =
+                                BTreeMap::new();
+                            for row in rendered_entries {
+                                if prior_catchup_printed.contains(&row.evt_raw) {
+                                    max_suppressed_catchup_timer =
+                                        max_suppressed_catchup_timer.max(row.evt_raw);
+                                    continue;
+                                }
+                                if combined.contains_key(&row.evt_raw) {
+                                    continue;
+                                }
+                                if row.rendered.is_some() {
+                                    combined.insert(row.evt_raw, StartRow::Cached);
+                                    start_cached.insert(row.evt_raw, row);
                                 }
                             }
-                            StartRow::Cached => {
-                                let _ = start_cached.remove(&evt_raw);
+                            // The newest START_SET_LIMIT rows only; a dropped timer still prints.
+                            while combined.len() > START_SET_LIMIT {
+                                let Some((evt_raw, row)) = combined.pop_first() else {
+                                    break;
+                                };
+                                match row {
+                                    StartRow::Timer(mid, exp_ms, val) => {
+                                        if seen_event_ids.insert(mid.clone()) {
+                                            ctx.selected_items.push(SelectedFeedItem {
+                                                event_id_raw: evt_raw,
+                                                event_id: mid,
+                                                source_sid: src.sid.clone(),
+                                                source_kind: src.kind,
+                                                source_ref: src.target_ref.clone(),
+                                                expires_deadline_ms: exp_ms,
+                                                payload: SelectedItemPayload::Private(val),
+                                            });
+                                        }
+                                    }
+                                    StartRow::Cached => {
+                                        let _ = start_cached.remove(&evt_raw);
+                                    }
+                                }
+                            }
+                            let start_pass = CachedPass {
+                                source_key: &catchup_key,
+                                pos_before: 0,
+                                share: ctx.private_item_budget.saturating_sub(items_selected),
+                                mutes: ctx.mutes_state,
+                                is_group_or_stream,
+                                self_payable_x402_address: self_wallet_ref,
+                                unsafe_raw: ctx.opts.unsafe_raw,
+                                now_ms: ctx.now_ms,
+                            };
+                            let start_passed = |_: u64, id: &str| seen_event_ids.contains(id);
+                            let pins_before = session.state.feed_cache_pins.clone();
+                            let selection = select_and_pin_rendered_rows(
+                                &mut session.state,
+                                &start_pass,
+                                start_cached.into_values().collect(),
+                                &start_passed,
+                            );
+                            start_selection = if session.state.feed_cache_pins == pins_before {
+                                selection
+                            } else {
+                                match session.save_feed_pins_async().await {
+                                    Ok(()) => selection,
+                                    Err(err) => {
+                                        crate::cli_eprintln!(
+                                            "warning: could not pin cached messages for feed source {} ({}); they show at a later read",
+                                            src.sid,
+                                            err.body.message
+                                        );
+                                        selection.unsaved()
+                                    }
+                                }
+                            };
+                            drop(session);
+                            if let Some(id) = &start_selection.refused {
+                                note_feed_pins_full(&src.sid, id);
                             }
                         }
-                    }
-                    let start_pass = CachedPass {
-                        source_key: &catchup_key,
-                        pos_before: 0,
-                        share: ctx.private_item_budget.saturating_sub(items_selected),
-                        mutes: ctx.mutes_state,
-                        is_group_or_stream,
-                        self_payable_x402_address: self_wallet_ref,
-                        unsafe_raw: ctx.opts.unsafe_raw,
-                        now_ms: ctx.now_ms,
-                    };
-                    let start_passed = |_: u64, id: &str| seen_event_ids.contains(id);
-                    let pins_before = session.state.feed_cache_pins.clone();
-                    let (state, judge) = session.state_and_text_judge();
-                    let selection = select_and_pin_cached_rows(
-                        state,
-                        judge,
-                        &start_pass,
-                        start_cached.into_iter().collect(),
-                        &sanitized_bodies,
-                        &start_passed,
-                    );
-                    start_selection = if session.state.feed_cache_pins == pins_before {
-                        selection
-                    } else {
-                        match session.save_feed_pins_async().await {
-                            Ok(()) => selection,
-                            Err(err) => {
-                                crate::cli_eprintln!(
-                                    "warning: could not pin cached messages for feed source {} ({}); they show at a later read",
-                                    src.sid,
-                                    err.body.message
-                                );
-                                selection.unsaved()
-                            }
+                        Err(err) => {
+                            drop(session);
+                            crate::cli_eprintln!(
+                                "warning: could not render cached messages of feed source {} ({}); it stays at its position this read",
+                                src.sid,
+                                err.body.message
+                            );
+                            start_selection = CachedSelection::unavailable(0);
                         }
-                    };
-                    drop(session);
-                    if let Some(id) = &start_selection.refused {
-                        note_feed_pins_full(&src.sid, id);
                     }
                 }
                 Ok(None) => {}

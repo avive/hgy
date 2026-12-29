@@ -482,27 +482,80 @@ async fn release_and_cap_private_positions(
             );
         }
     }
-    let caps: Vec<(&FeedSourcePins, Option<u64>)> = feed_pins
-        .iter()
-        .map(|pins| {
-            let pos_before = read.pos_before(&pins.sid);
-            let left = session.state.feed_pins_for(&pins.source_key);
-            let pinned = oldest_event_above(left.iter(), pos_before);
-            let new_pos = position_updates
-                .iter()
-                .find(|(sid, _, _)| *sid == pins.sid)
-                .map_or(pos_before, |(_, pos, _)| *pos);
-            let unshown = (pos_before > 0)
-                .then(|| oldest_unshown_cached_message(&session, pins, pos_before, new_pos, read))
-                .flatten();
-            let cap = match (pinned, unshown) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+    let mut per_source_caps: Vec<(&FeedSourcePins, Option<u64>, Option<u64>)> =
+        Vec::with_capacity(feed_pins.len());
+    let mut unshown_inputs: Vec<crate::mls_cache_render::OldestUnshownFeedSourceInput> = Vec::new();
+    for pins in feed_pins {
+        let pos_before = read.pos_before(&pins.sid);
+        let left = session.state.feed_pins_for(&pins.source_key);
+        let pinned = oldest_event_above(left.iter(), pos_before);
+        let new_pos = position_updates
+            .iter()
+            .find(|(sid, _, _)| *sid == pins.sid)
+            .map_or(pos_before, |(_, pos, _)| *pos);
+        let mut fallback_oldest_candidate_raw: Option<u64> = None;
+        if pos_before > 0
+            && new_pos > pos_before
+            && let Some(channel_id) = pins.source_key.split('|').next()
+        {
+            let mut printed = session
+                .state
+                .feed_catchup_printed_timer_ids_for(&pins.source_key);
+            if let Some(synced) = read.synced_shown_timers.get(&pins.sid) {
+                printed.extend(synced.iter().copied());
+            }
+            let snap = private::snapshot_cached_channel_inputs(
+                &session.state,
+                session.saved_text_judge(),
+                channel_id,
+                pos_before,
+                Some(new_pos),
+                None,
+                read.now_ms,
+                false,
+                |raw, _| !read.emitted_event_ids.contains(&raw) && !printed.contains(&raw),
+            );
+            fallback_oldest_candidate_raw = snap.candidates.first().map(|row| row.evt_raw);
+            if !snap.candidates.is_empty() {
+                unshown_inputs.push(crate::mls_cache_render::OldestUnshownFeedSourceInput {
+                    sid: pins.sid.clone(),
+                    legacy_scheduled_receipts_json: snap.legacy_scheduled_receipts_json,
+                    candidates: snap.candidates,
+                    stream_agent: snap.stream_agent,
+                    is_group_or_stream: read.is_group_or_stream(&pins.sid),
+                });
+            }
+        }
+        per_source_caps.push((pins, pinned, fallback_oldest_candidate_raw));
+    }
+    drop(session);
+
+    let worker_res = crate::mls_cache_render::find_oldest_unshown_feed_cached_async(
+        unshown_inputs,
+        read.mutes.clone(),
+        read.unsafe_raw,
+        read.now_ms,
+    )
+    .await;
+    if let Err(ref err) = worker_res {
+        crate::cli_eprintln!(
+            "warning: could not inspect remaining cached messages for feed position cap ({}); holding affected sources below their oldest unread cached row",
+            err.body.message
+        );
+    }
+    let caps: Vec<(&FeedSourcePins, Option<u64>)> = per_source_caps
+        .into_iter()
+        .map(|(pins, pinned, fallback_raw)| {
+            let cap = crate::mls_cache_render::resolve_oldest_unshown_cap(
+                pinned,
+                worker_res
+                    .as_ref()
+                    .map(|map| map.get(&pins.sid).copied().flatten()),
+                fallback_raw,
+            );
             (pins, cap)
         })
         .collect();
-    drop(session);
     apply_position_caps(&caps, position_updates, catchup_printed_updates);
 }
 
@@ -511,55 +564,6 @@ fn oldest_event_above<'a>(ids: impl Iterator<Item = &'a String>, pos: u64) -> Op
     ids.filter_map(|id| parse_typed_id(IdKind::Event, id).ok())
         .filter(|raw| *raw > pos)
         .min()
-}
-
-/// The oldest message in the source's group cache in `pos_before..=new_pos` that this read
-/// neither emitted nor consumed: printed during catch-up, muted, or a reaction, which no read
-/// shows.
-fn oldest_unshown_cached_message(
-    session: &crate::mls_sync::MlsSession,
-    pins: &FeedSourcePins,
-    pos_before: u64,
-    new_pos: u64,
-    read: &ReadRecord<'_>,
-) -> Option<u64> {
-    if new_pos <= pos_before {
-        return None;
-    }
-    let channel_id = pins.source_key.split('|').next()?;
-    let mut printed = session
-        .state
-        .feed_catchup_printed_timer_ids_for(&pins.source_key);
-    if let Some(synced) = read.synced_shown_timers.get(&pins.sid) {
-        printed.extend(synced.iter().copied());
-    }
-    let (entries, bodies) = private::load_cached_channel_entries(
-        &session.state,
-        channel_id,
-        pos_before,
-        Some(new_pos),
-        None,
-        read.now_ms,
-    );
-    let is_group_or_stream = read.is_group_or_stream(&pins.sid);
-    entries
-        .into_iter()
-        .find(|(raw, cached)| {
-            !read.emitted_event_ids.contains(raw)
-                && !printed.contains(raw)
-                && private::render_cached_mls_message(
-                    cached,
-                    session.saved_text_judge(),
-                    &bodies,
-                    read.mutes,
-                    is_group_or_stream,
-                    None,
-                    read.unsafe_raw,
-                    read.now_ms,
-                )
-                .is_some()
-        })
-        .map(|(raw, _)| raw)
 }
 
 /// Hold each source's position (and its catch-up settled position) below its cap, and say so on

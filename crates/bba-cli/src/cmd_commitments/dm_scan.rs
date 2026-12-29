@@ -4,22 +4,23 @@ use crate::cmd_dm_opening::{DmLookupId, OwnDmCopy, parse_dm_or_channel_lookup};
 use crate::ctx::Ctx;
 use crate::dm_places::{compare_dms, shown_dm};
 use crate::hooks_config::PostDecryptHookConfig;
+use crate::hooks_runtime::now_unix_ms;
 use crate::key_check::refusal;
 use crate::key_check::signers::Signers;
-use crate::message_sender::MessageSender;
-use crate::mls_payload_codec::{
-    InboundRenderOptions, render_inbound_mls_payload_tolerant,
-    render_inbound_sealed_opening_or_note,
+use crate::message_sender::{CheckedSenders, MessageSender};
+use crate::mls_cache_render::{
+    DmCommitmentCachedSnapshot, DmCommitmentPendingSnapshot, render_dm_commitment_candidates_async,
+    scan_dm_commitments_local_async,
 };
+use crate::mls_payload_codec::{InboundRenderOptions, render_inbound_sealed_opening_or_note};
 use crate::screened_message::{ScreenedMessage, screen_mls_message};
 use bba_crypto::open_dm_request;
 use bba_proto::{
-    DecodedMlsPayloadOutcome, DecodedSealedOpeningOrNote, DmListResponseDto, DmViewDto,
-    EncryptedGroupMessageViewDto, ErrorCode, IdKind, MAX_UNREAD_META_LIMIT, MlsDecodedKind,
-    UnreadMetaPageDto, WhatsNewResponseDto, decode_mls_application_payload_tolerant,
+    DecodedMlsPayloadOutcome, DecodedSealedOpeningOrNote, DmListResponseDto, DmViewDto, ErrorCode,
+    IdKind, MAX_UNREAD_META_LIMIT, MlsDecodedKind, UnreadMetaPageDto, WhatsNewResponseDto,
     decode_sealed_opening_or_note, format_typed_id, parse_typed_id,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use zeroize::Zeroizing;
 
 const MAX_COMMITMENTS_DM_PAGES: usize = 4;
@@ -316,20 +317,10 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
     }
 
     // 2. Locally cached DM messages and kept `hook_deferred` messages
-    struct LocalDmPayload {
-        dm_id: String,
-        channel_id: String,
-        msg_id: String,
-        sender: MessageSender,
-        created_at_ms: u64,
-        raw_payload_bytes: Zeroizing<Vec<u8>>,
-    }
-
-    let mut locally_accounted_ids_by_group: HashMap<String, BTreeSet<String>> = HashMap::new();
-    let mut local_undecrypted_by_group: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut local_wm_by_group: HashMap<String, u64> = HashMap::new();
-    let mut local_bodies_by_group: HashMap<String, BTreeMap<String, String>> = HashMap::new();
-    let mut local_candidates: Vec<LocalDmPayload> = Vec::new();
+    let mut cached_snapshots: Vec<DmCommitmentCachedSnapshot> = Vec::new();
+    let mut pending_snapshots: Vec<DmCommitmentPendingSnapshot> = Vec::new();
+    let mut checked_senders = CheckedSenders::default();
     if let Some(session) =
         crate::mls_sync::MlsSession::open_if_exists_async(ctx.opts, &ctx.ks, ctx.passphrase, None)
             .await?
@@ -359,7 +350,8 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
             }
         }
 
-        let mut seen_event_ids: BTreeSet<String> = BTreeSet::new();
+        let judge = session.saved_text_judge();
+        checked_senders = judge.to_checked_senders();
 
         for cached in session.state.cached_messages.values() {
             if cached.is_scheduled_placeholder
@@ -376,44 +368,18 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
             {
                 continue;
             }
-            locally_accounted_ids_by_group
-                .entry(cached.channel_id.clone())
-                .or_default()
-                .insert(cached.event_id.clone());
-            seen_event_ids.insert(cached.event_id.clone());
-
-            if let Ok(ren) = render_inbound_mls_payload_tolerant(
-                &cached.event_id,
-                &cached.raw_payload_bytes,
-                &BTreeMap::new(),
-                InboundRenderOptions {
-                    is_group_or_stream: false,
-                    self_payable_x402_address: None,
-                    now_secs,
-                    unsafe_raw: true,
-                },
-            ) && let Some(body) = ren.sanitized_body_for_cache
-            {
-                local_bodies_by_group
-                    .entry(cached.channel_id.clone())
-                    .or_default()
-                    .insert(cached.event_id.clone(), body);
-            }
-
-            let is_sent = cached.sender_agent_id == self_agent_id;
-            if is_sent != sent {
-                continue;
-            }
-            local_candidates.push(LocalDmPayload {
+            cached_snapshots.push(DmCommitmentCachedSnapshot {
                 dm_id: dm_id.clone(),
                 channel_id: cached.channel_id.clone(),
-                msg_id: cached.event_id.clone(),
-                sender: session.saved_text_judge().sender(
+                event_id: cached.event_id.clone(),
+                sender_agent_id: cached.sender_agent_id.clone(),
+                sender: judge.sender(
                     &cached.sender_agent_id,
                     cached.sender_device_id.as_deref(),
                     cached.created_at_ms,
                 ),
                 created_at_ms: cached.created_at_ms,
+                expires_at_ms: cached.expires_at_ms,
                 raw_payload_bytes: Zeroizing::new(cached.raw_payload_bytes.clone()),
             });
         }
@@ -429,148 +395,94 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                 continue;
             }
             for kept in kept_list {
-                let wire_opt =
-                    serde_json::from_slice::<EncryptedGroupMessageViewDto>(&kept.wire_dto_json)
-                        .ok();
-                if crate::mls_state::is_kept_pending_entry_expired(
-                    kept,
-                    wire_opt.as_ref(),
-                    now_ms,
-                    None,
-                ) {
+                if kept.retain_until_ms <= now_ms {
                     continue;
                 }
-                let Some(ref plain) = kept.decrypted_plaintext else {
-                    if !crate::mls_state::is_staged_burned_pending_entry(kept)
-                        && wire_opt
-                            .as_ref()
-                            .is_some_and(|w| w.sender_agent_id != self_agent_id)
-                    {
-                        local_undecrypted_by_group
-                            .entry(chn_id.clone())
-                            .or_default()
-                            .insert(kept.msg_id.clone());
-                    }
-                    continue;
-                };
-                if seen_event_ids.contains(&kept.msg_id) {
-                    continue;
-                }
-                if !kept.hook_deferred {
-                    if matches!(
-                        decode_mls_application_payload_tolerant(plain),
-                        Ok(DecodedMlsPayloadOutcome::UnsupportedVersion { .. })
-                    ) {
-                        state.incomplete = true;
-                    }
-                    if wire_opt
-                        .as_ref()
-                        .is_some_and(|w| w.sender_agent_id != self_agent_id)
-                    {
-                        local_undecrypted_by_group
-                            .entry(chn_id.clone())
-                            .or_default()
-                            .insert(kept.msg_id.clone());
-                    }
-                    continue;
-                }
-                locally_accounted_ids_by_group
-                    .entry(chn_id.clone())
-                    .or_default()
-                    .insert(kept.msg_id.clone());
-                let Some(ref wire) = wire_opt else {
-                    continue;
-                };
-                let is_sent = wire.sender_agent_id == self_agent_id;
-                if is_sent != sent {
-                    continue;
-                }
-                seen_event_ids.insert(kept.msg_id.clone());
-                local_candidates.push(LocalDmPayload {
+                pending_snapshots.push(DmCommitmentPendingSnapshot {
                     dm_id: dm_id.clone(),
                     channel_id: chn_id.clone(),
-                    msg_id: kept.msg_id.clone(),
-                    sender: session.saved_text_judge().sender(
-                        &wire.sender_agent_id,
-                        kept.decrypted_sender_device_id.as_deref(),
-                        wire.created_at_ms,
-                    ),
-                    created_at_ms: wire.created_at_ms,
-                    raw_payload_bytes: Zeroizing::new(plain.clone()),
+                    entry: kept.clone(),
                 });
             }
         }
 
-        // Release `.bba-mls-state.lock` BEFORE running any follow-up network requests
-        // (`GET /v1/agents/{self}`, `whats-new`, `unread-meta`, join requests) or `[post_decrypt]`.
+        // Release `.bba-mls-state.lock` BEFORE running blocking decode/render workers, follow-up
+        // network requests (`GET /v1/agents/{self}`, `whats-new`, `unread-meta`, join requests),
+        // or `[post_decrypt]`.
         drop(session);
     }
 
-    for item in local_candidates {
-        match decode_mls_application_payload_tolerant(&item.raw_payload_bytes) {
-            Ok(DecodedMlsPayloadOutcome::Supported(d)) => {
-                let MlsDecodedKind::Message(msg) = &d.payload else {
-                    continue;
-                };
-                let Some(Ok(ref pc)) = msg.payment_commitment else {
-                    continue;
-                };
-                if !show_all && pc.valid_before.saturating_mul(1_000) <= now_ms {
-                    continue;
-                }
-            }
-            Ok(DecodedMlsPayloadOutcome::UnsupportedVersion { .. }) => {
-                state.incomplete = true;
-                continue;
-            }
-            Err(_) => continue,
-        }
+    let pass1 = scan_dm_commitments_local_async(
+        cached_snapshots,
+        pending_snapshots,
+        checked_senders,
+        self_agent_id.to_string(),
+        sent,
+        show_all,
+        now_ms,
+    )
+    .await?;
+    let locally_accounted_ids_by_group = pass1.locally_accounted_ids_by_group;
+    let local_undecrypted_by_group = pass1.local_undecrypted_by_group;
+    if pass1.incomplete {
+        state.incomplete = true;
+    }
 
-        let self_wallet = resolve_self_wallet_lazy(&mut state.self_wallet_cache, ctx).await;
-        let empty_bodies = BTreeMap::new();
-        let bodies = local_bodies_by_group
-            .get(&item.channel_id)
-            .unwrap_or(&empty_bodies);
-        let rendered = render_inbound_mls_payload_tolerant(
-            &item.msg_id,
-            &item.raw_payload_bytes,
-            bodies,
-            InboundRenderOptions {
-                is_group_or_stream: false,
-                self_payable_x402_address: self_wallet,
-                now_secs,
-                unsafe_raw: ctx.opts.unsafe_raw,
-            },
-        )?;
-        let screened = screen_mls_message(
-            post_decrypt_cfg,
-            &item.msg_id,
-            "dm",
-            &item.channel_id,
-            rendered,
+    if !pass1.surviving.is_empty() {
+        let self_wallet = resolve_self_wallet_lazy(&mut state.self_wallet_cache, ctx)
+            .await
+            .map(|o| o.map(str::to_string));
+        let rendered_candidates = render_dm_commitment_candidates_async(
+            pass1.surviving,
+            pass1.local_bodies_by_group,
+            self_wallet,
+            now_secs,
+            ctx.opts.unsafe_raw,
         )
         .await?;
-        match screened.primary {
-            ScreenedMessage::Quarantined(_) => {
-                state.quarantined = state.quarantined.saturating_add(1);
+        for item in rendered_candidates {
+            let pre_now_ms = now_unix_ms();
+            if item.expires_at_ms.is_some_and(|exp| exp <= pre_now_ms)
+                || (!show_all && item.valid_before.saturating_mul(1_000) <= pre_now_ms)
+            {
+                continue;
             }
-            ScreenedMessage::Allowed(a) => {
-                if let Some(pc) = a.payment_commitment.clone() {
-                    state.candidates.push(CandidateCommitment {
-                        canonical_id: format!("dm_message:{}:{}", item.dm_id, item.msg_id),
-                        source: "dm_message",
-                        dm_id: Some(item.dm_id),
-                        msg_id: Some(item.msg_id),
-                        group_id: None,
-                        sender: item.sender,
-                        created_at_ms: item.created_at_ms,
-                        same_nonce_as: Vec::new(),
-                        payment_commitment: pc,
-                        request_of: None,
-                    });
+            let screened = screen_mls_message(
+                post_decrypt_cfg,
+                &item.msg_id,
+                "dm",
+                &item.channel_id,
+                item.rendered,
+            )
+            .await?;
+            let post_now_ms = now_unix_ms();
+            if item.expires_at_ms.is_some_and(|exp| exp <= post_now_ms)
+                || (!show_all && item.valid_before.saturating_mul(1_000) <= post_now_ms)
+            {
+                continue;
+            }
+            match screened.primary {
+                ScreenedMessage::Quarantined(_) => {
+                    state.quarantined = state.quarantined.saturating_add(1);
                 }
+                ScreenedMessage::Allowed(a) => {
+                    if let Some(pc) = a.payment_commitment.clone() {
+                        state.candidates.push(CandidateCommitment {
+                            canonical_id: format!("dm_message:{}:{}", item.dm_id, item.msg_id),
+                            source: "dm_message",
+                            dm_id: Some(item.dm_id),
+                            msg_id: Some(item.msg_id),
+                            group_id: None,
+                            sender: item.sender,
+                            created_at_ms: item.created_at_ms,
+                            same_nonce_as: Vec::new(),
+                            payment_commitment: pc,
+                            request_of: None,
+                        });
+                    }
+                }
+                ScreenedMessage::KeptForRetry(_) => {}
             }
-            ScreenedMessage::KeptForRetry(_) => {}
         }
     }
 

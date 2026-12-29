@@ -12,10 +12,9 @@ use crate::blocking_io::run_blocking;
 use crate::client::CliError;
 use crate::ctx::Ctx;
 use crate::key_check::judge::LeafVerdict;
-use crate::mls_payload_codec::RenderedMlsPayloadTolerant;
-use crate::mls_state::{CachedMlsMessage, LeftOutReason, LocalMlsStateV2};
+use crate::mls_state::{LeftOutReason, LocalMlsStateV2};
 use crate::mls_sync::MlsSession;
-use crate::stream_places::{is_no_post, stream_agent_in};
+use crate::stream_places::stream_agent_in;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder, plain_typed_id};
 use bba_crypto::{MlsDeviceBindingCredential, MlsGroup, verify_bound_mls_credential};
 use bba_proto::{IdKind, format_typed_id, parse_typed_id};
@@ -342,8 +341,8 @@ pub(crate) fn leaves_in(group: &MlsGroup) -> impl Iterator<Item = (DeviceLeaf, L
 }
 
 /// The devices that wrote the messages of one read, each judged once.
-#[derive(Default)]
-pub(crate) struct CheckedSenders {
+#[derive(Debug, Clone, Default)]
+pub struct CheckedSenders {
     verdicts: HashMap<DeviceLeaf, LeafVerdict>,
 }
 
@@ -388,20 +387,17 @@ impl SavedTextJudge<'_> {
         )
     }
 
-    /// The sender of a saved message, and whether the message is no post of its stream's agent.
-    pub(crate) fn judge(
-        &self,
-        saved: &CachedMlsMessage,
-        text: &RenderedMlsPayloadTolerant,
-    ) -> (MessageSender, bool) {
-        let sender = self.sender(
-            &saved.sender_agent_id,
-            saved.sender_device_id.as_deref(),
-            saved.created_at_ms,
-        );
-        let stream_agent = stream_agent_in(self.stream_agents, &saved.channel_id);
-        let is_no_post = is_no_post(stream_agent.as_deref(), &sender, text);
-        (sender, is_no_post)
+    /// The agent that owns `channel_id` when it is a followers-only stream, or `None`.
+    pub(crate) fn stream_agent(&self, channel_id: &str) -> Option<String> {
+        stream_agent_in(self.stream_agents, channel_id)
+    }
+
+    /// Snapshot the cached device verdicts into an owned, `Send` [`CheckedSenders`] for use
+    /// inside a `spawn_blocking` leaf worker after releasing `MlsSession`.
+    pub(crate) fn to_checked_senders(self) -> CheckedSenders {
+        CheckedSenders {
+            verdicts: self.devices.verdicts.clone(),
+        }
     }
 }
 

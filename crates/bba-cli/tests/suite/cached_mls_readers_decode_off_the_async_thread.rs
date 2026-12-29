@@ -18,6 +18,19 @@
 //! - `hgy dm list` latest cached preview batching (`render_dm_latest_previews_async`) yields off a
 //!   `current_thread` executor, skips expired rows, reactions, and malformed payloads, and renders
 //!   valid v2/v3 DM messages with wallet context and prompt-injection warnings intact.
+//! - `hgy feed read` cached batch rendering (`render_feed_cached_batch_async`) and oldest-unshown
+//!   position-cap scanning (`find_oldest_unshown_feed_cached_async` + `resolve_oldest_unshown_cap`)
+//!   yield off a `current_thread` executor, filter legacy scheduled receipts, reactions, mutes,
+//!   and stream non-owner top-level posts, seed reply parent bodies, and cap fail-closed below the
+//!   oldest unread cached row on worker failure.
+//! - `hgy commitments` local DM scan (`scan_dm_commitments_local_async` +
+//!   `render_dm_commitment_candidates_async`) yields off a `current_thread` executor for both
+//!   passes, parses kept pending wire JSON off Tokio, seeds reply parent bodies, tracks
+//!   `UnsupportedVersion` incompleteness, filters expiry and direction, and renders surviving
+//!   commitments with wallet context.
+//! - `hgy group read --announcements` (`render_local_announcements_async`) yields off a
+//!   `current_thread` executor, drops expired and reaction rows, counts hidden muted announcements,
+//!   and surfaces muted announcements under `--include-filtered`.
 
 #![allow(
     clippy::expect_used,
@@ -26,19 +39,27 @@
     reason = "integration test assertions"
 )]
 
+use bba_cli::client::CliError;
 use bba_cli::mls_cache_render::{
-    CachedHistoryInputRow, DmLatestPreviewInput, LocalMlsMuteScanItem, LocalUnreadFilterSnapshot,
-    ReactionDecodeInput, classify_cached_history_async, fold_latest_reactions_async,
-    prepare_unread_pending_mls_async, render_dm_latest_previews_async,
+    CachedHistoryInputRow, CheckedSenders, DmCommitmentCachedSnapshot, DmCommitmentPendingSnapshot,
+    DmLatestPreviewInput, FeedCachedBatchInput, FeedCachedCandidateRow, LocalAnnouncementInput,
+    LocalMlsMuteScanItem, LocalUnreadFilterSnapshot, MessageSender, OldestUnshownFeedSourceInput,
+    ReactionDecodeInput, classify_cached_history_async, find_oldest_unshown_feed_cached_async,
+    fold_latest_reactions_async, prepare_unread_pending_mls_async,
+    render_dm_commitment_candidates_async, render_dm_latest_previews_async,
+    render_feed_cached_batch_async, render_local_announcements_async, resolve_oldest_unshown_cap,
+    scan_dm_commitments_local_async,
 };
 use bba_cli::mls_payload_codec::RenderedMlsPayloadTolerant;
-use bba_cli::mls_state::{BURNED_WATCH_SIGNING_DOMAIN, PersistedPendingUndecryptedMessage};
+use bba_cli::mls_state::{
+    BURNED_WATCH_SIGNING_DOMAIN, CachedMlsMessage, PersistedPendingUndecryptedMessage,
+};
 use bba_proto::{
     BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_USDC_ADDRESS, CipherSuiteId,
-    EncryptedGroupMessageViewDto, IdKind, MlsAppMessageV3, MlsAppPayloadV2, MlsAppPayloadV3,
-    MutedAccountEntry, MutedKeywordEntry, MutedTagEntry, PAYMENT_COMMITMENT_TYPE,
-    PaymentCommitment, PersonalMutesStateV1, ReactionKind, encode_mls_app_payload_v2,
-    encode_mls_app_payload_v3, format_typed_id,
+    EncryptedGroupMessageViewDto, ErrorCode, GROUP_ANNOUNCEMENT_MARK, IdKind, MlsAppMessageV3,
+    MlsAppPayloadV2, MlsAppPayloadV3, MlsReplyRef, MutedAccountEntry, MutedKeywordEntry,
+    MutedTagEntry, PAYMENT_COMMITMENT_TYPE, PaymentCommitment, PersonalMutesStateV1, ReactionKind,
+    ScheduledDmViewDto, encode_mls_app_payload_v2, encode_mls_app_payload_v3, format_typed_id,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future as _;
@@ -73,7 +94,7 @@ fn react_v2_bytes(target_msg_id: &str, reaction: Option<ReactionKind>) -> Zeroiz
 }
 
 fn unsupported_v99_bytes() -> Zeroizing<Vec<u8>> {
-    Zeroizing::new(br#"{"v":99,"schema":"future.msg.v99","body":"hello"}"#.to_vec())
+    Zeroizing::new(br#"{"schema":"bba.mls.payload.v99","kind":"message","body":"hello"}"#.to_vec())
 }
 
 fn commitment_v3_bytes(body: &str, valid_before_secs: u64) -> Zeroizing<Vec<u8>> {
@@ -785,4 +806,652 @@ async fn render_dm_latest_previews_runs_off_current_thread_and_filters_expired_a
         .as_ref()
         .expect("payment commitment rendered with own wallet context");
     assert_eq!(pc.to_is_my_address, Some(true));
+}
+
+fn verified_sender(agent_id: &str) -> MessageSender {
+    MessageSender {
+        agent_id: Some(agent_id.to_string()),
+        device_id: None,
+        problem: None,
+    }
+}
+
+fn make_cached_mls(
+    channel_id: &str,
+    event_id: &str,
+    sender_agent_id: &str,
+    created_at_ms: u64,
+    expires_at_ms: Option<u64>,
+    raw_payload_bytes: Vec<u8>,
+) -> CachedMlsMessage {
+    CachedMlsMessage {
+        event_id: event_id.to_string(),
+        channel_id: channel_id.to_string(),
+        mls_epoch: 2,
+        sender_agent_id: sender_agent_id.to_string(),
+        sender_device_id: None,
+        created_at_ms,
+        expires_at_ms,
+        raw_payload_bytes,
+        is_scheduled_placeholder: false,
+    }
+}
+
+fn reply_v2_bytes(body: &str, parent_msg_id: &str, excerpt: &str) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(
+        encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: body.to_string(),
+            reply_to: Some(MlsReplyRef {
+                msg_id: parent_msg_id.to_string(),
+                excerpt: Some(excerpt.to_string()),
+            }),
+            quote: None,
+        })
+        .expect("encode v2 reply"),
+    )
+}
+
+fn commitment_v3_with_reply_bytes(
+    body: &str,
+    parent_msg_id: &str,
+    excerpt: &str,
+    from_addr: &str,
+    to_addr: &str,
+    valid_before: u64,
+) -> Zeroizing<Vec<u8>> {
+    let pc = PaymentCommitment {
+        commitment_type: PAYMENT_COMMITMENT_TYPE.to_string(),
+        network: BASE_MAINNET_CAIP2_NETWORK.to_string(),
+        asset: BASE_MAINNET_USDC_ADDRESS.to_string(),
+        from: from_addr.to_string(),
+        to: to_addr.to_string(),
+        value: "500000".to_string(),
+        valid_after: 0,
+        valid_before,
+        nonce: "0x2222222222222222222222222222222222222222222222222222222222222222".to_string(),
+        signature: VALID_COMMITMENT_SIG.to_string(),
+    };
+    Zeroizing::new(
+        encode_mls_app_payload_v3(&MlsAppPayloadV3::Message(Box::new(MlsAppMessageV3 {
+            body: body.to_string(),
+            reply_to: Some(MlsReplyRef {
+                msg_id: parent_msg_id.to_string(),
+                excerpt: Some(excerpt.to_string()),
+            }),
+            quote: None,
+            payment_commitment: Some(pc),
+            payment_commitment_summary: None,
+            extra_fields: Vec::new(),
+        })))
+        .expect("encode v3 commitment with reply"),
+    )
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn render_feed_cached_batch_runs_off_current_thread_and_filters_reactions_mutes_and_no_post()
+{
+    let now_ms = 1_796_600_000_000u64;
+    let chn_id = format_typed_id(IdKind::Channel, 501);
+    let stream_owner = format_typed_id(IdKind::Agent, 510);
+    let other_agent = format_typed_id(IdKind::Agent, 511);
+
+    let parent_id = format_typed_id(IdKind::Event, 5_000);
+    let legacy_sched_id = format_typed_id(IdKind::Event, 5_001);
+    let owner_post_id = format_typed_id(IdKind::Event, 5_002);
+    let other_top_level_id = format_typed_id(IdKind::Event, 5_003);
+    let other_reply_id = format_typed_id(IdKind::Event, 5_004);
+    let muted_kw_id = format_typed_id(IdKind::Event, 5_005);
+    let reaction_id = format_typed_id(IdKind::Event, 5_006);
+
+    let parent_bytes = msg_v2_bytes("original stream announcement text").to_vec();
+    let sched_receipt = serde_json::to_vec(&ScheduledDmViewDto {
+        scheduled_id: legacy_sched_id.clone(),
+        dm_id: format_typed_id(IdKind::Dm, 550),
+        mls_epoch: 2,
+        silent: false,
+        expires_in_ms: None,
+        effective_expires_in_ms: None,
+        delete_after_read_ms: None,
+        deliver_at_ms: now_ms - 1_000,
+        created_at_ms: now_ms - 2_000,
+    })
+    .expect("encode legacy scheduled receipt");
+
+    let mut mutes = PersonalMutesStateV1::default();
+    mutes.muted_keywords.push(MutedKeywordEntry {
+        phrase: "hushfeed".to_string(),
+        case_sensitive: false,
+        created_at_ms: now_ms - 5_000,
+        expires_at_ms: None,
+    });
+
+    let candidates = vec![
+        FeedCachedCandidateRow {
+            evt_raw: 5_006,
+            cached: make_cached_mls(
+                &chn_id,
+                &reaction_id,
+                &stream_owner,
+                now_ms - 100,
+                None,
+                react_v2_bytes(&owner_post_id, Some(ReactionKind::Helpful)).to_vec(),
+            ),
+            sender: verified_sender(&stream_owner),
+        },
+        FeedCachedCandidateRow {
+            evt_raw: 5_001,
+            cached: make_cached_mls(
+                &chn_id,
+                &legacy_sched_id,
+                &stream_owner,
+                now_ms - 600,
+                None,
+                msg_v2_bytes("legacy scheduled placeholder").to_vec(),
+            ),
+            sender: verified_sender(&stream_owner),
+        },
+        FeedCachedCandidateRow {
+            evt_raw: 5_002,
+            cached: make_cached_mls(
+                &chn_id,
+                &owner_post_id,
+                &stream_owner,
+                now_ms - 500,
+                None,
+                msg_v2_bytes("owner stream post").to_vec(),
+            ),
+            sender: verified_sender(&stream_owner),
+        },
+        FeedCachedCandidateRow {
+            evt_raw: 5_003,
+            cached: make_cached_mls(
+                &chn_id,
+                &other_top_level_id,
+                &other_agent,
+                now_ms - 400,
+                None,
+                msg_v2_bytes("non-owner top-level post").to_vec(),
+            ),
+            sender: verified_sender(&other_agent),
+        },
+        FeedCachedCandidateRow {
+            evt_raw: 5_004,
+            cached: make_cached_mls(
+                &chn_id,
+                &other_reply_id,
+                &other_agent,
+                now_ms - 300,
+                None,
+                reply_v2_bytes("reply from follower", &parent_id, "original stream").to_vec(),
+            ),
+            sender: verified_sender(&other_agent),
+        },
+        FeedCachedCandidateRow {
+            evt_raw: 5_005,
+            cached: make_cached_mls(
+                &chn_id,
+                &muted_kw_id,
+                &stream_owner,
+                now_ms - 200,
+                None,
+                msg_v2_bytes("contains HUSHFEED keyword").to_vec(),
+            ),
+            sender: verified_sender(&stream_owner),
+        },
+    ];
+
+    let fut = render_feed_cached_batch_async(FeedCachedBatchInput {
+        legacy_scheduled_receipts_json: vec![sched_receipt],
+        all_channel_payloads: vec![(parent_id, parent_bytes)],
+        candidates,
+        stream_agent: Some(stream_owner),
+        mutes,
+        is_group_or_stream: true,
+        self_payable_x402_address: None,
+        unsafe_raw: false,
+        now_ms,
+    });
+    tokio::pin!(fut);
+    assert_offloaded_poll_pending(&mut fut, "render_feed_cached_batch_async");
+    let rows = fut.await.expect("feed cached render worker succeeds");
+
+    // Legacy scheduled placeholder is dropped; remaining 5 rows are sorted ascending by evt_raw.
+    let raw_ids: Vec<u64> = rows.iter().map(|r| r.evt_raw).collect();
+    assert_eq!(raw_ids, vec![5_002, 5_003, 5_004, 5_005, 5_006]);
+    assert!(rows[0].rendered.is_some(), "owner top-level post renders");
+    assert!(
+        rows[1].rendered.is_none(),
+        "non-owner top-level stream text must be excluded as no_post"
+    );
+    let (reply_val, _) = rows[2]
+        .rendered
+        .as_ref()
+        .expect("follower reply in stream renders");
+    assert_eq!(
+        reply_val["reply_to"]["excerpt_verified"].as_bool(),
+        Some(true),
+        "parent body seeding must verify reply excerpt: {reply_val}"
+    );
+    assert!(rows[3].rendered.is_none(), "keyword-muted row is excluded");
+    assert!(rows[4].rendered.is_none(), "reaction row is excluded");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn find_oldest_unshown_feed_cached_runs_off_current_thread_and_caps_fail_closed_on_error() {
+    let now_ms = 1_796_600_000_000u64;
+    let chn_id = format_typed_id(IdKind::Channel, 601);
+    let alice = format_typed_id(IdKind::Agent, 610);
+    let bob = format_typed_id(IdKind::Agent, 611);
+
+    // 1. Empty candidates across all sources resolves immediately without spawning a worker.
+    let fut_empty = find_oldest_unshown_feed_cached_async(
+        vec![OldestUnshownFeedSourceInput {
+            sid: "s_empty".to_string(),
+            ..OldestUnshownFeedSourceInput::default()
+        }],
+        PersonalMutesStateV1::default(),
+        false,
+        now_ms,
+    );
+    tokio::pin!(fut_empty);
+    let noop = Waker::noop();
+    let mut cx = Context::from_waker(noop);
+    let Poll::Ready(Ok(empty_res)) = fut_empty.as_mut().poll(&mut cx) else {
+        panic!("empty candidates should resolve immediately without spawning a worker");
+    };
+    assert!(empty_res.is_empty());
+
+    // 2. Non-empty sources yield off current_thread and find the oldest showable row per source.
+    let mut mutes = PersonalMutesStateV1::default();
+    mutes.muted_keywords.push(MutedKeywordEntry {
+        phrase: "skipcap".to_string(),
+        case_sensitive: false,
+        created_at_ms: now_ms - 5_000,
+        expires_at_ms: None,
+    });
+    let s1 = OldestUnshownFeedSourceInput {
+        sid: "s1".to_string(),
+        legacy_scheduled_receipts_json: Vec::new(),
+        candidates: vec![
+            FeedCachedCandidateRow {
+                evt_raw: 6_001,
+                cached: make_cached_mls(
+                    &chn_id,
+                    &format_typed_id(IdKind::Event, 6_001),
+                    &alice,
+                    now_ms - 400,
+                    None,
+                    react_v2_bytes(
+                        &format_typed_id(IdKind::Event, 5_999),
+                        Some(ReactionKind::Ack),
+                    )
+                    .to_vec(),
+                ),
+                sender: verified_sender(&alice),
+            },
+            FeedCachedCandidateRow {
+                evt_raw: 6_002,
+                cached: make_cached_mls(
+                    &chn_id,
+                    &format_typed_id(IdKind::Event, 6_002),
+                    &alice,
+                    now_ms - 300,
+                    None,
+                    msg_v2_bytes("muted SKIPCAp row").to_vec(),
+                ),
+                sender: verified_sender(&alice),
+            },
+            FeedCachedCandidateRow {
+                evt_raw: 6_003,
+                cached: make_cached_mls(
+                    &chn_id,
+                    &format_typed_id(IdKind::Event, 6_003),
+                    &bob,
+                    now_ms - 200,
+                    None,
+                    msg_v2_bytes("non-owner stream top-level").to_vec(),
+                ),
+                sender: verified_sender(&bob),
+            },
+            FeedCachedCandidateRow {
+                evt_raw: 6_004,
+                cached: make_cached_mls(
+                    &chn_id,
+                    &format_typed_id(IdKind::Event, 6_004),
+                    &alice,
+                    now_ms - 100,
+                    None,
+                    msg_v2_bytes("first real unread post").to_vec(),
+                ),
+                sender: verified_sender(&alice),
+            },
+        ],
+        stream_agent: Some(alice.clone()),
+        is_group_or_stream: true,
+    };
+    let s2 = OldestUnshownFeedSourceInput {
+        sid: "s2".to_string(),
+        legacy_scheduled_receipts_json: Vec::new(),
+        candidates: vec![FeedCachedCandidateRow {
+            evt_raw: 6_010,
+            cached: make_cached_mls(
+                &chn_id,
+                &format_typed_id(IdKind::Event, 6_010),
+                &alice,
+                now_ms - 100,
+                None,
+                msg_v2_bytes("only skipcap muted row").to_vec(),
+            ),
+            sender: verified_sender(&alice),
+        }],
+        stream_agent: None,
+        is_group_or_stream: true,
+    };
+
+    let fut = find_oldest_unshown_feed_cached_async(vec![s1, s2], mutes, false, now_ms);
+    tokio::pin!(fut);
+    assert_offloaded_poll_pending(&mut fut, "find_oldest_unshown_feed_cached_async");
+    let found = fut.await.expect("oldest unshown worker succeeds");
+    assert_eq!(found.get("s1").copied().flatten(), Some(6_004));
+    assert_eq!(found.get("s2").copied().flatten(), None);
+
+    // 3. Fail-closed position cap: when the worker fails, the feed source stays capped below its
+    //    oldest unemitted/unprinted candidate (never advancing past unread mail).
+    let worker_err = CliError::local(ErrorCode::InternalError, "simulated worker failure");
+    assert_eq!(
+        resolve_oldest_unshown_cap(None, Err(&worker_err), Some(6_001)),
+        Some(6_001),
+        "worker failure must cap at oldest unread candidate when unpinned"
+    );
+    assert_eq!(
+        resolve_oldest_unshown_cap(Some(6_005), Err(&worker_err), Some(6_001)),
+        Some(6_001),
+        "worker failure must tighten cap below a newer pin"
+    );
+    assert_eq!(
+        resolve_oldest_unshown_cap(Some(5_990), Err(&worker_err), Some(6_001)),
+        Some(5_990),
+        "older pin remains the tighter cap when worker fails"
+    );
+    assert_eq!(
+        resolve_oldest_unshown_cap(Some(6_005), Ok(Some(6_004)), Some(6_001)),
+        Some(6_004),
+        "successful worker result overrides fallback candidate"
+    );
+    assert_eq!(
+        resolve_oldest_unshown_cap(None, Ok(None), Some(6_001)),
+        None,
+        "successful worker confirming no showable rows imposes no cap"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn scan_and_render_dm_commitments_run_off_current_thread_and_preserve_reply_bodies_and_incomplete()
+ {
+    let now_ms = 1_796_600_000_000u64;
+    let now_secs = now_ms / 1_000;
+    let self_id = format_typed_id(IdKind::Agent, 700);
+    let alice_id = format_typed_id(IdKind::Agent, 701);
+    let dm_id = format_typed_id(IdKind::Dm, 710);
+    let chn_id = format_typed_id(IdKind::Channel, 711);
+
+    let parent_id = format_typed_id(IdKind::Event, 7_001);
+    let cached_commit_id = format_typed_id(IdKind::Event, 7_002);
+    let expired_commit_id = format_typed_id(IdKind::Event, 7_003);
+    let own_sent_commit_id = format_typed_id(IdKind::Event, 7_004);
+    let kept_deferred_commit_id = format_typed_id(IdKind::Event, 7_005);
+    let kept_unsupported_id = format_typed_id(IdKind::Event, 7_006);
+
+    let cached_rows = vec![
+        DmCommitmentCachedSnapshot {
+            dm_id: dm_id.clone(),
+            channel_id: chn_id.clone(),
+            event_id: parent_id.clone(),
+            sender_agent_id: alice_id.clone(),
+            sender: verified_sender(&alice_id),
+            created_at_ms: now_ms - 5_000,
+            expires_at_ms: None,
+            raw_payload_bytes: msg_v2_bytes("invoice parent body text"),
+        },
+        DmCommitmentCachedSnapshot {
+            dm_id: dm_id.clone(),
+            channel_id: chn_id.clone(),
+            event_id: cached_commit_id.clone(),
+            sender_agent_id: alice_id.clone(),
+            sender: verified_sender(&alice_id),
+            created_at_ms: now_ms - 4_000,
+            expires_at_ms: Some(now_ms + 60_000),
+            raw_payload_bytes: commitment_v3_with_reply_bytes(
+                "cached commitment reply",
+                &parent_id,
+                "invoice parent",
+                ALICE_ADDR,
+                BOB_ADDR,
+                now_secs + 3600,
+            ),
+        },
+        DmCommitmentCachedSnapshot {
+            dm_id: dm_id.clone(),
+            channel_id: chn_id.clone(),
+            event_id: expired_commit_id,
+            sender_agent_id: alice_id.clone(),
+            sender: verified_sender(&alice_id),
+            created_at_ms: now_ms - 3_000,
+            expires_at_ms: None,
+            raw_payload_bytes: commitment_v3_bytes("expired commitment", now_secs - 10),
+        },
+        DmCommitmentCachedSnapshot {
+            dm_id: dm_id.clone(),
+            channel_id: chn_id.clone(),
+            event_id: own_sent_commit_id,
+            sender_agent_id: self_id.clone(),
+            sender: verified_sender(&self_id),
+            created_at_ms: now_ms - 2_000,
+            expires_at_ms: None,
+            raw_payload_bytes: commitment_v3_bytes("sent by self", now_secs + 3600),
+        },
+    ];
+
+    let mut deferred_entry = make_pending_entry(PendingFixture {
+        channel_id: &chn_id,
+        msg_id: &kept_deferred_commit_id,
+        sender_agent_id: &alice_id,
+        retain_until_ms: now_ms + 60_000,
+        decrypted_plaintext: Some(
+            commitment_v3_bytes("kept deferred commitment", now_secs + 7200).to_vec(),
+        ),
+        ..PendingFixture::default()
+    });
+    deferred_entry.hook_deferred = true;
+
+    let unsupported_entry = make_pending_entry(PendingFixture {
+        channel_id: &chn_id,
+        msg_id: &kept_unsupported_id,
+        sender_agent_id: &alice_id,
+        retain_until_ms: now_ms + 60_000,
+        decrypted_plaintext: Some(unsupported_v99_bytes().to_vec()),
+        ..PendingFixture::default()
+    });
+
+    let pending_rows = vec![
+        DmCommitmentPendingSnapshot {
+            dm_id: dm_id.clone(),
+            channel_id: chn_id.clone(),
+            entry: deferred_entry,
+        },
+        DmCommitmentPendingSnapshot {
+            dm_id,
+            channel_id: chn_id.clone(),
+            entry: unsupported_entry,
+        },
+    ];
+
+    let fut1 = scan_dm_commitments_local_async(
+        cached_rows,
+        pending_rows,
+        CheckedSenders::default(),
+        self_id,
+        false,
+        false,
+        now_ms,
+    );
+    tokio::pin!(fut1);
+    assert_offloaded_poll_pending(&mut fut1, "scan_dm_commitments_local_async");
+    let pass1 = fut1.await.expect("commitments pass 1 worker succeeds");
+
+    assert!(
+        pass1.incomplete,
+        "unsupported version in non-deferred kept entry must mark scan incomplete"
+    );
+    assert!(
+        pass1
+            .local_undecrypted_by_group
+            .get(&chn_id)
+            .is_some_and(|s| s.contains(&kept_unsupported_id))
+    );
+    assert_eq!(
+        pass1
+            .local_bodies_by_group
+            .get(&chn_id)
+            .and_then(|m| m.get(&parent_id))
+            .map(String::as_str),
+        Some("invoice parent body text")
+    );
+    let surviving_ids: Vec<&str> = pass1.surviving.iter().map(|c| c.msg_id.as_str()).collect();
+    assert_eq!(
+        surviving_ids,
+        vec![cached_commit_id.as_str(), kept_deferred_commit_id.as_str()]
+    );
+
+    let fut2 = render_dm_commitment_candidates_async(
+        pass1.surviving,
+        pass1.local_bodies_by_group,
+        Some(Some(BOB_ADDR.to_string())),
+        now_secs,
+        false,
+    );
+    tokio::pin!(fut2);
+    assert_offloaded_poll_pending(&mut fut2, "render_dm_commitment_candidates_async");
+    let rendered = fut2.await.expect("commitments pass 2 worker succeeds");
+    assert_eq!(rendered.len(), 2);
+
+    let RenderedMlsPayloadTolerant::Message(ref first_fields) = rendered[0].rendered.rendered
+    else {
+        panic!("expected message variant");
+    };
+    assert_eq!(
+        first_fields
+            .payment_commitment
+            .as_ref()
+            .and_then(|pc| pc.to_is_my_address),
+        Some(true)
+    );
+    assert_eq!(
+        first_fields.reply_to.as_ref().map(|r| r.excerpt_verified),
+        Some(Some(true)),
+        "Pass 2 must verify reply excerpt against Pass 1's cached body map"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn render_local_announcements_runs_off_current_thread_and_enforces_mutes_and_expiry() {
+    let now_ms = 1_796_600_000_000u64;
+    let self_id = format_typed_id(IdKind::Agent, 800);
+    let alice_id = format_typed_id(IdKind::Agent, 801);
+
+    let ok_id = format_typed_id(IdKind::Event, 8_001);
+    let muted_id = format_typed_id(IdKind::Event, 8_002);
+    let expired_id = format_typed_id(IdKind::Event, 8_003);
+    let react_id = format_typed_id(IdKind::Event, 8_004);
+    let plain_non_ann_id = format_typed_id(IdKind::Event, 8_005);
+
+    let ann_bytes = |body: &str| msg_v2_bytes(&format!("{GROUP_ANNOUNCEMENT_MARK}{body}"));
+
+    let items = vec![
+        LocalAnnouncementInput {
+            msg_id: ok_id.clone(),
+            sender_agent_id: alice_id.clone(),
+            sender_device_id: None,
+            sender: verified_sender(&alice_id),
+            mls_epoch: 3,
+            created_at_ms: now_ms - 5_000,
+            expires_at_ms: Some(now_ms + 60_000),
+            raw_payload_bytes: ann_bytes("release schedule update"),
+        },
+        LocalAnnouncementInput {
+            msg_id: muted_id.clone(),
+            sender_agent_id: alice_id.clone(),
+            sender_device_id: None,
+            sender: verified_sender(&alice_id),
+            mls_epoch: 3,
+            created_at_ms: now_ms - 4_000,
+            expires_at_ms: None,
+            raw_payload_bytes: ann_bytes("please HUSHANN this notice"),
+        },
+        LocalAnnouncementInput {
+            msg_id: expired_id,
+            sender_agent_id: alice_id.clone(),
+            sender_device_id: None,
+            sender: verified_sender(&alice_id),
+            mls_epoch: 3,
+            created_at_ms: now_ms - 3_000,
+            expires_at_ms: Some(now_ms), // expired
+            raw_payload_bytes: ann_bytes("expired notice"),
+        },
+        LocalAnnouncementInput {
+            msg_id: react_id,
+            sender_agent_id: alice_id.clone(),
+            sender_device_id: None,
+            sender: verified_sender(&alice_id),
+            mls_epoch: 3,
+            created_at_ms: now_ms - 2_000,
+            expires_at_ms: None,
+            raw_payload_bytes: react_v2_bytes(&ok_id, Some(ReactionKind::Ack)),
+        },
+        LocalAnnouncementInput {
+            msg_id: plain_non_ann_id,
+            sender_agent_id: alice_id,
+            sender_device_id: None,
+            sender: verified_sender(&format_typed_id(IdKind::Agent, 801)),
+            mls_epoch: 3,
+            created_at_ms: now_ms - 1_000,
+            expires_at_ms: None,
+            raw_payload_bytes: msg_v2_bytes("ordinary non-announcement message"),
+        },
+    ];
+
+    let mut mute_state = PersonalMutesStateV1::default();
+    mute_state.muted_keywords.push(MutedKeywordEntry {
+        phrase: "hushann".to_string(),
+        case_sensitive: false,
+        created_at_ms: now_ms - 10_000,
+        expires_at_ms: None,
+    });
+    let snap = LocalUnreadFilterSnapshot::new(self_id, mute_state);
+
+    // 1. Default (`include_filtered = false`): muted announcement is hidden and counted.
+    let fut =
+        render_local_announcements_async(items.clone(), Some(snap.clone()), false, false, now_ms);
+    tokio::pin!(fut);
+    assert_offloaded_poll_pending(&mut fut, "render_local_announcements_async");
+    let (prepared, filtered) = fut.await.expect("announcements worker succeeds");
+    assert_eq!(filtered, 1);
+    assert_eq!(prepared.len(), 1);
+    assert_eq!(prepared[0].msg_id, ok_id);
+    assert_eq!(prepared[0].obj["announcement"].as_bool(), Some(true));
+    assert_eq!(prepared[0].obj["sender_verified"].as_bool(), Some(true));
+
+    // 2. `include_filtered = true`: muted announcement surfaces with `filtered` metadata.
+    let (prepared_inc, filtered_inc) =
+        render_local_announcements_async(items, Some(snap), true, false, now_ms)
+            .await
+            .expect("announcements worker (include_filtered) succeeds");
+    assert_eq!(filtered_inc, 0);
+    assert_eq!(prepared_inc.len(), 2);
+    assert_eq!(prepared_inc[1].msg_id, muted_id);
+    assert_eq!(prepared_inc[1].obj["filtered"].as_bool(), Some(true));
+    assert_eq!(
+        prepared_inc[1].obj["filter_reason"].as_str(),
+        Some("muted_keyword")
+    );
 }

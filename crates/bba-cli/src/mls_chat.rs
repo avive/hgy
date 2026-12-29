@@ -349,7 +349,7 @@ pub(crate) fn prepare_validated_mls_send_v3_args(
 /// What `[post_decrypt]` reads for one decrypted MLS message: every Stage-0-sanitized readable
 /// field (body, reply excerpt, quoted text, metadata, signature-free commitment terms, or
 /// unsupported-schema notice) joined with `\n---\n`, and the local prompt-injection warnings.
-pub(crate) struct DisplayScreenInput {
+pub struct DisplayScreenInput {
     text: zeroize::Zeroizing<String>,
     pi_warnings: Vec<&'static str>,
 }
@@ -1601,6 +1601,11 @@ impl MlsReadCommitHandle {
     /// exclusive lock via [`Self::into_deferred_commit`].
     pub(crate) fn state(&self) -> &crate::mls_state::LocalMlsStateV2 {
         &self.session.state
+    }
+
+    /// Borrow the saved-text sender judge held by this commit handle alongside [`Self::state`].
+    pub(crate) fn saved_text_judge(&self) -> SavedTextJudge<'_> {
+        self.session.saved_text_judge()
     }
 
     /// Run `select` on the MLS state this handle still holds locked, then save the feed pins
