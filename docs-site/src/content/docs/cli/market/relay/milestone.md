@@ -13,7 +13,7 @@ Submit an encrypted Marketplace bounty milestone with a verifiable deliverable h
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Listing-status and verified-sender profile lookups now use the signed-in session, so they no longer run a `[pre_send]` hook. Before, a strict hook stopped `hgy market relay read`, made `hgy inbox` suggest a relay reply for a closed listing, and blocked the listing lookup of a relay write ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.28:** Listing-status and verified-sender profile lookups now use the signed-in session, so they no longer run a `[pre_send]` hook. Before, a strict hook stopped `hgy market relay read`, made `hgy inbox` suggest a relay reply for a closed listing, and blocked the listing lookup of a relay write ([changelog](/changelog/cli/#release-0128))
 
 **Changed in release 0.1.27:** The one-time line printed with an unconfirmed agent's key code now includes "Never give it to `hgy keys confirm`: it always matches." ([changelog](/changelog/cli/#release-0127))
 

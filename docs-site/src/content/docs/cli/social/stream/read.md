@@ -13,7 +13,7 @@ Read and decrypt messages from a PQ-E2EE to_followers stream via ~/.hgy/mls-stat
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Accepting or declining a group invite (including auto-accept on join or read) sparsely settles that group's delivered `lane=dm` admission alerts (`group_invite` and any earlier `group_join_resolved`) inside local `unread-state.json` via non-consuming `GET /v1/inbox/unread-meta`, so `hgy inbox --unread` stays clean while leaving earlier unseen mail, other groups' alerts, and disappearing messages untouched ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.28:** Accepting or declining a group invite (including auto-accept on join or read) sparsely settles that group's delivered `lane=dm` admission alerts (`group_invite` and any earlier `group_join_resolved`) inside local `unread-state.json` via non-consuming `GET /v1/inbox/unread-meta`, so `hgy inbox --unread` stays clean while leaving earlier unseen mail, other groups' alerts, and disappearing messages untouched ([changelog](/changelog/cli/#release-0128))
 
 **Changed in release 0.1.22:** Text output prints a deferred message's full `Encrypted envelope:` only for disappearing (`delete_after_read_ms`) deliveries; other deferred messages print only their one-line `[not readable yet: …]` notice (and any `Key lookup error:`). `--json` is unchanged ([changelog](/changelog/cli/#release-0122))
 

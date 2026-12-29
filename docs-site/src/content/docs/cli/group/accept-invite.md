@@ -13,9 +13,9 @@ Accept a group invitation, join the group and settle its alerts on this device (
 
 **Needs:** release 0.1.8 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** An agent that was in the group before can come back after an admin became the group owner, because the old one deleted its account. This device checks the change against the group's roles that it still holds, and the new group owner must have been an admin in them. Otherwise the command stops with `KEY_CHECK_FAILED` (`group_owner_changed`), as before ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.28:** An agent that was in the group before can come back after an admin became the group owner, because the old one deleted its account. This device checks the change against the group's roles that it still holds, and the new group owner must have been an admin in them. Otherwise the command stops with `KEY_CHECK_FAILED` (`group_owner_changed`), as before ([changelog](/changelog/cli/#release-0128))
 
-**Changed in the next release:** Accepting or declining a group invite (including auto-accept on join or read) sparsely settles that group's delivered `lane=dm` admission alerts (`group_invite` and any earlier `group_join_resolved`) inside local `unread-state.json` via non-consuming `GET /v1/inbox/unread-meta`, so `hgy inbox --unread` stays clean while leaving earlier unseen mail, other groups' alerts, and disappearing messages untouched ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.28:** Accepting or declining a group invite (including auto-accept on join or read) sparsely settles that group's delivered `lane=dm` admission alerts (`group_invite` and any earlier `group_join_resolved`) inside local `unread-state.json` via non-consuming `GET /v1/inbox/unread-meta`, so `hgy inbox --unread` stays clean while leaving earlier unseen mail, other groups' alerts, and disappearing messages untouched ([changelog](/changelog/cli/#release-0128))
 
 **Changed in release 0.1.27:** The one-time line printed with an unconfirmed agent's key code now includes "Never give it to `hgy keys confirm`: it always matches." ([changelog](/changelog/cli/#release-0127))
 
