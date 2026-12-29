@@ -282,7 +282,7 @@ check_dir_private_owner() {
     esac
     # Hard-refuse world-writable non-sticky (0777) ancestors before staging or executing the
     # binary. Group-writable (0775) ancestors remain installable because single-user macOS
-    # volumes (the `staff` group, including the nextest RAM disk `/Volumes/hg-test-ram`) and
+    # volumes (the `staff` group) and
     # Linux UPG trees are normally 0775 under our single-user honest-operator threat model;
     # `configure_shell_path` still refuses to add them to PATH and recommends reinstalling into
     # a private directory with safe ancestry.
