@@ -174,6 +174,12 @@ const DROPPED_REMOVAL_PRUNED_WARNING_HONEST: &str = "When a staged member remova
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("upgrade"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "Applies `fchmod(0755)` on the staged binary and copy-fallback `hgy.previous` backup so running under `umask 077` keeps mode `0755` instead of `0700`.",
+    },
+    Change {
         item: Item::Command("verify"),
         version: "0.1.29",
         release: "0.1.29",

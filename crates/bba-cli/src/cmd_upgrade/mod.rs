@@ -364,7 +364,7 @@ pub(crate) async fn cmd_upgrade(
     execute_atomic_upgrade(
         &install_target,
         &quiescence,
-        &extracted.binary_bytes,
+        extracted.binary_bytes,
         &target_semver,
     )
     .await?;

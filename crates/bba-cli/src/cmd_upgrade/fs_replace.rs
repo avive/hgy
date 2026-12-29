@@ -1285,6 +1285,21 @@ fn sync_parent_dir(parent_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn set_executable_mode_0755(file: &File, label: &str, path: &Path) -> Result<(), CliError> {
+    use std::os::unix::fs::PermissionsExt as _;
+    // `open(2)` masks `OpenOptionsExt::mode(0o755)` by the process umask, leaving newly created
+    // binaries `0o700` under `umask 077`. Apply `fchmod(0o755)` on the open fd so staged binaries
+    // and rollback copies keep `0o755` (matching `install.sh`) without a path-based chmod race.
+    file.set_permissions(std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| {
+            CliError::local(
+                ErrorCode::InternalError,
+                format!("set mode 0755 on {label} {}: {e}", path.display()),
+            )
+        })
+}
+
 fn stage_new_binary_temp(
     parent_dir: &Path,
     binary_bytes: &[u8],
@@ -1336,6 +1351,8 @@ fn stage_new_binary_temp(
             )
         }
     })?;
+    #[cfg(unix)]
+    set_executable_mode_0755(&file, "staged binary", &staged_path)?;
     if let Err(e) = file.write_all(binary_bytes) {
         return Err(if is_disk_full_io(&e) {
             internal_hint(
@@ -1431,6 +1448,8 @@ fn copy_live_to_backup_temp(live_exe: &Path, backup_path: &Path) -> Result<(), C
             )
         }
     })?;
+    #[cfg(unix)]
+    set_executable_mode_0755(&dst, "rollback backup", backup_path)?;
 
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -1688,7 +1707,7 @@ fn attempt_rollback_to_previous(target: &UpgradeInstallTarget, cause: String) ->
 pub(crate) async fn execute_atomic_upgrade(
     target: &UpgradeInstallTarget,
     quiescence: &QuiescenceLockPaths,
-    binary_bytes: &[u8],
+    binary_bytes: Vec<u8>,
     expected_semver: &str,
 ) -> Result<(), CliError> {
     let _dir_lock = acquire_upgrade_dir_lock(target)?;
@@ -1706,12 +1725,21 @@ pub(crate) async fn execute_atomic_upgrade(
     verify_live_exe_unchanged_under_lock(target)?;
     cleanup_scoped_leftover_temps(&target.parent_dir, euid)?;
 
-    let mut staged_guard = stage_new_binary_temp(&target.parent_dir, binary_bytes)?;
+    let parent_for_stage = target.parent_dir.clone();
+    let mut staged_guard = crate::blocking_io::run_blocking("stage upgraded binary", move || {
+        stage_new_binary_temp(&parent_for_stage, &binary_bytes)
+    })
+    .await?;
     verify_binary_version_self_check(staged_guard.path(), expected_semver, "pre-replace")
         .await
         .map_err(|msg| CliError::local(ErrorCode::InternalError, msg))?;
 
-    let mut backup_guard = stage_rollback_temp(&target.parent_dir, &target.live_exe)?;
+    let parent_for_backup = target.parent_dir.clone();
+    let live_exe_for_backup = target.live_exe.clone();
+    let mut backup_guard = crate::blocking_io::run_blocking("stage rollback backup", move || {
+        stage_rollback_temp(&parent_for_backup, &live_exe_for_backup)
+    })
+    .await?;
     #[cfg(feature = "test-doubles")]
     if test_fault_matches("backup_rename") {
         return Err(CliError::local(
