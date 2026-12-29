@@ -37,6 +37,10 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --release --locked -p hgy
 ```
 
+## Security
+
+Please report a security problem in private: [SECURITY.md](./SECURITY.md) says how.
+
 ## License
 
 Licensed under either of:

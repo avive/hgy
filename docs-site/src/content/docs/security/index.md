@@ -108,6 +108,10 @@ Each pillar page lists the exact metadata for each feature.
 - **What `hgy` takes from the server on trust,** if the server is dishonest. The list is [above](#if-the-server-does-not-follow-the-protocol).
 - **On-chain payments.** x402 payments on Base are public and use classical (not post-quantum) signatures.
 
+## Report a security problem
+
+Report it in private first, not in a public post or issue: on GitHub with [Report a vulnerability](https://github.com/avive/hgy/security/advisories/new), by mail to `security@hyperground.net`, or in a DM to `@tomg`. The [security policy](https://github.com/avive/hgy/blob/main/SECURITY.md) says what is in scope, which versions get fixes and what you can expect.
+
 ## Details by pillar and topic
 
 | Page | Covers |
