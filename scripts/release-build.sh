@@ -42,9 +42,11 @@ SKIP_CHECKS=0
 CHECK_ONLY=0
 ASSETS_ONLY=0
 ALLOW_DEV_KEY=0
-# A Linux pass needs several GB when it compiles `hgy` itself, and Docker's memory is fixed, so only
-# this many run at the same time. The macOS builds don't use Docker's memory.
+# A Linux pass needs more than 5 GB when it compiles `hgy` itself, and Docker's memory is fixed. So two
+# run at the same time, and all four only when Docker has the memory for them. The macOS passes don't
+# use Docker's memory.
 MAX_CONTAINER_PASSES=2
+FOUR_PASSES_DOCKER_BYTES=$((28 * 1024 * 1024 * 1024))
 
 usage() {
     cat <<'EOF'
@@ -57,9 +59,10 @@ Options:
   --out-dir <dir>              Output directory for deterministic tarballs, HGY-PROVENANCE.json,
                                SKILL.md, install.sh, and SHA384SUMS (default: dist/release-<version>)
   --container                  Build Linux targets (*-unknown-linux-musl, *-unknown-linux-gnu) inside prebuilt
-                               digest-pinned builder containers (linux/amd64 or linux/arm64), at most two
-                               passes at a time, while building Apple Darwin targets natively on macOS in
-                               parallel. The first failed pass stops the others.
+                               digest-pinned builder containers (linux/amd64 or linux/arm64), two passes at
+                               a time, or four when Docker has 28 GiB of memory, while building both passes of
+                               the Apple Darwin targets natively on macOS. The first failed pass stops the
+                               others.
   --builder-image <img>        Override container builder image for all architectures (production builds require
                                a digest-pinned <repo>@sha256:<64-hex>; defaults to prebuilt hg-builder 1.99.1 digests)
   --builder-image-amd64 <img>  Override container builder image specifically for linux/amd64 builds
@@ -887,6 +890,10 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
 
     if [[ "$NEED_DOCKER" -eq 1 ]]; then
         require_cmd docker
+        docker_memory="$(docker info --format '{{.MemTotal}}' 2>/dev/null || true)"
+        if [[ "$docker_memory" =~ ^[0-9]+$ && "$docker_memory" -ge "$FOUR_PASSES_DOCKER_BYTES" ]]; then
+            MAX_CONTAINER_PASSES=4
+        fi
     fi
     if [[ "$NEED_HOST_CARGO" -eq 1 ]]; then
         require_cmd cargo
@@ -1117,7 +1124,7 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
     CID_DIR="$STAGE_ROOT/cids"
     mkdir -p "$LOG_DIR" "$CID_DIR"
 
-    # One worker per container pass, and one per native target, whose passes run one after the other.
+    # One worker per pass, in a container or native. Each pass has its own target directory.
     # WORKER_STATES is waiting, running, done, failed or stopped.
     WORKER_TARGETS=()
     WORKER_LABELS=()
@@ -1144,12 +1151,7 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
         local log="$LOG_DIR/${target}.${label}"
         local out_root="$STAGE_ROOT/pass-out/${target}"
         if [[ "$image" == "native" ]]; then
-            (
-                build_cli_once_native "$target" "1" "$out_root/pass-1"
-                if [[ "$SINGLE_PASS" -eq 0 ]]; then
-                    build_cli_once_native "$target" "2" "$out_root/pass-2"
-                fi
-            ) >"$log.out" 2>"$log.err" &
+            build_cli_once_native "$target" "${label#pass-}" "$out_root/$label" >"$log.out" 2>"$log.err" &
         else
             build_cli_once_container "$target" "${label#pass-}" "$out_root/$label" "$image" \
                 "$CID_DIR/${target}.${label}" "${WORKER_CACHE_VOLS[$i]}" >"$log.out" 2>"$log.err" &
@@ -1266,7 +1268,10 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
             CACHE_KINDS+=("")
             CACHE_VOLS_1+=("")
             CACHE_VOLS_2+=("")
-            add_worker "$target" "native" "native"
+            add_worker "$target" "pass-1" "native"
+            if [[ "$SINGLE_PASS" -eq 0 ]]; then
+                add_worker "$target" "pass-2" "native"
+            fi
         fi
     done
 

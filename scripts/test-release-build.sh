@@ -18,8 +18,9 @@
 #   7. Production `--single-pass` without `--allow-dev-key`, `--single-pass --allow-dev-key` with
 #      stale `HGY-PROVENANCE.json`, mismatched `--version`, dirty open repo, and dev placeholder key
 #      without `--allow-dev-key` all fail closed.
-#   8. At most two container passes run at the same time, and all of them run.
-#   9. The first failed pass stops the container and the native build that still run, starts no
+#   8. Two container passes run at the same time, or four when Docker has the memory, and all of
+#      them run. Both native passes of a target run at the same time.
+#   9. The first failed pass stops the container and the native builds that still run, starts no
 #      waiting pass, and is named in the last line.
 #
 # Usage: scripts/test-release-build.sh [<shell>]
@@ -135,6 +136,11 @@ if [ "${1:-}" = "kill" ]; then
     : > "${MOCK_HOLD_DIR:?}/killed.$2"
     exit 0
 fi
+if [ "${1:-}" = "info" ]; then
+    # What Docker Desktop reports when it is set to 16 GB.
+    echo "${MOCK_DOCKER_MEMORY:-16744968192}"
+    exit 0
+fi
 cid_file=""
 out_host_dir=""
 out_base=""
@@ -181,7 +187,7 @@ if [ -n "${MOCK_HOLD_DIR:-}" ]; then
     case "$out_host_dir" in
         */pass-1)
             # Fail only when everything that has to be stopped is running.
-            until [ -e "$MOCK_HOLD_DIR/held" ] && { [ "${MOCK_NATIVE_HOLD:-0}" = "0" ] || [ -s "$MOCK_HOLD_DIR/native.pid" ]; }; do
+            until [ -e "$MOCK_HOLD_DIR/held" ] && { [ "${MOCK_NATIVE_HOLD:-0}" = "0" ] || [ "$(ls "$MOCK_HOLD_DIR" | grep -c '^native-pid')" = "2" ]; }; do
                 tries=$((tries + 1)); [ "$tries" -lt 300 ] || exit 99
                 sleep 0.1
             done
@@ -245,8 +251,15 @@ if [ "${1:-}" = "build" ]; then
     if [ "${MOCK_NATIVE_HOLD:-0}" = "1" ]; then
         # A compiler below cargo that would run on for a minute.
         sleep 60 &
-        printf '%s' "$!" > "${MOCK_HOLD_DIR:?}/native.pid"
+        : > "${MOCK_HOLD_DIR:?}/native-pid.$!"
         wait
+    fi
+    if [ -n "${MOCK_COUNT_DIR:-}" ]; then
+        : > "$MOCK_COUNT_DIR/native.$$"
+        sleep 1
+        ls "$MOCK_COUNT_DIR" | grep -c '^native\.' >> "$MOCK_COUNT_DIR/native-counts"
+        sleep 1
+        rm -f "$MOCK_COUNT_DIR/native.$$"
     fi
     out_dir="${CARGO_TARGET_DIR:?}/${t}/release"
     mkdir -p "$out_dir"
@@ -541,8 +554,20 @@ PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-count.log" MOCK_COUNT_DIR="$WORK
     "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets x86_64-unknown-linux-musl,aarch64-unknown-linux-musl --out-dir "$WORK/dist-count" >/dev/null
 assert_ok "8a: all four container passes ran" test "$(wc -l < "$WORK/docker-count.log" | tr -d ' ')" = "4"
 assert_ok "8b: two container passes at a time, never more and not one by one" test "$(sort -n "$WORK/count/counts" | tail -n 1)" = "2"
+mkdir -p "$WORK/count-32"
+PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-count-32.log" MOCK_COUNT_DIR="$WORK/count-32" MOCK_DOCKER_MEMORY="33500000000" SOURCE_DATE_EPOCH="1700000123" \
+    "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets x86_64-unknown-linux-musl,aarch64-unknown-linux-musl --out-dir "$WORK/dist-count-32" >/dev/null
+assert_ok "8c: four container passes at a time when Docker is set to 32 GB" test "$(sort -n "$WORK/count-32/counts" | tail -n 1)" = "4"
+if [[ "$HOST_TRIPLE" == *apple-darwin ]]; then
+    mkdir -p "$WORK/count-native"
+    PATH="$TEST_PATH" MOCK_CARGO_LOG="$WORK/cargo-count.log" MOCK_COUNT_DIR="$WORK/count-native" SOURCE_DATE_EPOCH="1700000123" \
+        "$TEST_SH" "$REPO/scripts/release-build.sh" --targets "$HOST_TRIPLE" --out-dir "$WORK/dist-count-native" >/dev/null
+    assert_ok "8d: both native passes of a target ran" test "$(wc -l < "$WORK/cargo-count.log" | tr -d ' ')" = "2"
+    assert_ok "8e: they run at the same time" test "$(sort -n "$WORK/count-native/native-counts" | tail -n 1)" = "2"
+    assert_ok "8f: each has its own target directory" test "$(grep -o '[^ =]*=/bba-target' "$WORK/cargo-count.log" | sort -u | wc -l | tr -d ' ')" = "2"
+fi
 
-# 9. One pass fails while another container and a native build run and two passes wait.
+# 9. One pass fails while another container and two native builds run and two passes wait.
 HOLD="$WORK/hold"
 mkdir -p "$HOLD"
 hold_targets="x86_64-unknown-linux-musl,aarch64-unknown-linux-musl"
@@ -561,7 +586,7 @@ assert_ok "9b: it ends within seconds, not after the others" test "$hold_secs" -
 assert_ok "9c: the container that still ran is stopped by its own ID" test -e "$HOLD/killed.cid-x86_64-unknown-linux-musl-pass-2"
 assert_not_contains "9d: no waiting pass starts" "$(cat "$WORK/docker-hold.log")" "target=aarch64-unknown-linux-musl"
 if [[ "$hold_native" -eq 1 ]]; then
-    assert_ok "9e: the compiler below the native cargo is gone" bash -c '! kill -0 "$1" 2>/dev/null' _ "$(cat "$HOLD/native.pid")"
+    assert_ok "9e: the compilers below both native cargos are gone" bash -c 'for f in "$1"/native-pid.*; do ! kill -0 "${f##*.}" 2>/dev/null || exit 1; done' _ "$HOLD"
 fi
 assert_contains "9f: the output of the failed pass is shown" "$out_hold" "simulated compiler killed by signal 9"
 assert_ok "9g: the last line names the failed pass" test "$(printf '%s\n' "$out_hold" | tail -n 1)" = "error: build worker failed (target=x86_64-unknown-linux-musl, stage=pass-1, exit=101)"
