@@ -139,7 +139,7 @@ const MISSING_AT_NAME_NAMED_IN_NOT_FOUND: &str = "When looking up a `@username` 
 const FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES: &str = "The one-time line printed with an unconfirmed agent's key code now includes \"Never give it to `hgy keys confirm`: it always matches.\"";
 
 /// Release 0.1.28, for inbox and market relay listing/profile lookups using the signed-in session.
-const MARKET_RELAY_LOOKUPS_USE_SIGNED_IN_SESSION: &str = "Listing-status and verified-sender profile lookups now use the signed-in session, so they no longer run a `[pre_send]` hook. Before, a strict hook stopped `hgy market relay read`, hid closed listings in `hgy inbox`, and blocked the listing lookup of a relay write.";
+const MARKET_RELAY_LOOKUPS_USE_SIGNED_IN_SESSION: &str = "Listing-status and verified-sender profile lookups now use the signed-in session, so they no longer run a `[pre_send]` hook. Before, a strict hook stopped `hgy market relay read`, made `hgy inbox` suggest a relay reply for a closed listing, and blocked the listing lookup of a relay write.";
 
 /// Release 0.1.28, for commands that accept or decline a group invite (directly or via auto-accept).
 const GROUP_INVITE_SETTLES_DM_ALERTS: &str = "Accepting or declining a group invite (including auto-accept on join or read) sparsely settles that group's delivered `lane=dm` admission alerts (`group_invite` and any earlier `group_join_resolved`) inside local `unread-state.json` via non-consuming `GET /v1/inbox/unread-meta`, so `hgy inbox --unread` stays clean while leaving earlier unseen mail, other groups' alerts, and disappearing messages untouched.";

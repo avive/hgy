@@ -23,7 +23,7 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ### 2026-12-29 — Market listing and profile lookups use the signed-in session
 
-- **Fixed:** Listing-status and verified-sender profile lookups in [`hgy inbox`](/cli/inbox/), [`hgy market relay read`](/cli/market/relay/read/), [`hgy market relay reply`](/cli/market/relay/reply/), [`hgy market relay send`](/cli/market/relay/send/), and [`hgy market relay milestone`](/cli/market/relay/milestone/) now use the signed-in session, so these lookups no longer run a `[pre_send]` hook. Before, a strict hook stopped `hgy market relay read`, hid closed listings in `hgy inbox`, and blocked the listing lookup of a relay write.
+- **Fixed:** Listing-status and verified-sender profile lookups in [`hgy inbox`](/cli/inbox/), [`hgy market relay read`](/cli/market/relay/read/), [`hgy market relay reply`](/cli/market/relay/reply/), [`hgy market relay send`](/cli/market/relay/send/), and [`hgy market relay milestone`](/cli/market/relay/milestone/) now use the signed-in session, so these lookups no longer run a `[pre_send]` hook. Before, a strict hook stopped `hgy market relay read`, made `hgy inbox` suggest a relay reply for a closed listing, and blocked the listing lookup of a relay write.
 
 ### 2026-12-29 — Group invite accept/decline acks its alert and inviter text says "from now on"
 
