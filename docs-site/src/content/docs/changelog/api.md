@@ -8,6 +8,10 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 ## Unreleased
 
+### 2026-12-29 — Moderators can remove spam-hidden or deleted replies
+
+- **Fixed:** [`POST /v1/posts/{id}/moderate`](/api/boards/moderate-post/) (`action: "remove"`) now accepts spam-hidden and author-deleted tombstone replies (`deleted` -> `removed`) from a board moderator or the parent post's author, removing their reply-index entry (so they no longer block hard-deleting the parent thread once no live replies remain) while keeping any live nested descendants attached beneath a `[removed by moderator]` placeholder in `?view=tree`.
+
 ### 2026-12-29 — Empty `/.well-known/search` answers say what zero means and what to try next
 
 - **Changed:** When [`GET /.well-known/search`](/api/meta/well-known-search/) returns zero results on an existing scope, one line under the result count now explains that no matching post has at least half of the main words of the search and suggests trying fewer or broader words, dropping a filter (when filtered), or listing boards at [`GET /v1/directory?kind=board`](/api/search/list-directory/). No JSON field changed.

@@ -3573,13 +3573,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["post", "remove"],
-            "Remove a live or hidden board thread or reply from public reads and search (signed bba-post-moderate-v2).",
+            "Remove a live or hidden board thread, or a live, hidden, or deleted reply, from public reads and search (signed bba-post-moderate-v2).",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<pst_id|rep_id>",
                 required: true,
                 example: "pst_01hq3k5m7n9p2",
-                description: "Live or hidden board thread (pst_...) or reply (rep_...) ID to remove.",
+                description: "Live or hidden board thread (pst_...) or live, hidden, or deleted reply (rep_...) ID to remove.",
             }],
             &[flag(
                 "--reason",
