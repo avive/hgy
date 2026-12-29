@@ -5,12 +5,15 @@
 //!    `sender_verified: false`, and `replyable: false` — never merged into a verified buyer's group.
 //! 2. Uncertain delivery on `hgy market relay send` (post-connect TCP reset, HTTP 500, HTTP 503,
 //!    truncated 200 body) never retries and exits 1 with `code: "SERVICE_UNAVAILABLE"`,
-//!    `retryable: false`, `doc_url`, and the exact uncertainty message; pre-connect failures stay
-//!    standard transport errors; and `401 SESSION_EXPIRED` performs the single re-auth retry.
+//!    `retryable: false`, `doc_url`, and the exact uncertainty message; cross-origin `--server`
+//!    fails closed with exit 3 `UNAUTHORIZED`; origin-bound pre-connect failures stay standard
+//!    transport errors; and `401 SESSION_EXPIRED` performs the single re-auth retry.
 
 use crate::common::market_relay_mock::{
-    MockRelayServer, RelayPostFault, create_enrolled_device_fixture, now_unix_ms, temp_dir,
+    MockRelayServer, RelayPostFault, TEST_PASSPHRASE, create_enrolled_device_fixture, now_unix_ms,
+    temp_dir,
 };
+use bba_cli::keystore::update_keystore;
 use bba_crypto::{HpkePublicKey, PqHpkeBox};
 use bba_proto::{IdKind, MarketListingStatus, SealedInboxItemDto, b64_encode, format_typed_id};
 use http::StatusCode;
@@ -278,11 +281,44 @@ async fn market_relay_unverified_legacy_item_and_uncertain_delivery()
     expected_posts += 2; // 1st 401 + 2nd 200 OK
     assert_eq!(server.stats().await.relay_post_count, expected_posts);
 
-    // 5. Pre-connect failure (closed loopback port) is NOT an uncertain delivery.
+    // 5. Cross-origin refusal and pre-connect failure (closed loopback port):
+    //    - Against a dead server that is NOT the keystore's bound origin, authenticated
+    //      `market relay send` fails closed locally with exit 3 (`UNAUTHORIZED`) before connecting.
+    //    - Once the keystore is bound to `dead_url` (both without a cached session, hitting
+    //      `POST /v1/auth/challenge`, and with a cached session, hitting
+    //      `GET /v1/market/listings/{id}`), pre-connect failure exits 1 (`SERVICE_UNAVAILABLE`,
+    //      `retryable: true`) and is NOT an uncertain delivery.
     let dead_listener = TcpListener::bind("127.0.0.1:0")?;
     let dead_addr = dead_listener.local_addr()?;
     drop(dead_listener);
     let dead_url = format!("http://{dead_addr}");
+    let wrong_origin = buyer
+        .run_bba(
+            &dead_url,
+            &[
+                "market",
+                "relay",
+                "send",
+                "--listing",
+                &listing_id,
+                "--body",
+                "Should refuse cross-origin server before connecting",
+            ],
+        )
+        .await?;
+    assert_eq!(
+        wrong_origin.status.code(),
+        Some(3),
+        "cross-origin market relay send must fail closed with exit 3: {}",
+        String::from_utf8_lossy(&wrong_origin.stderr)
+    );
+    let wrong_origin_err: Value = serde_json::from_slice(&wrong_origin.stderr)?;
+    assert_eq!(wrong_origin_err["code"], "UNAUTHORIZED");
+
+    update_keystore(&buyer.keystore_path, TEST_PASSPHRASE.as_bytes(), |ks| {
+        ks.bind_trusted_origin(&dead_url, true)?;
+        Ok(())
+    })?;
     let connect_fail = buyer
         .run_bba(
             &dead_url,
@@ -293,17 +329,59 @@ async fn market_relay_unverified_legacy_item_and_uncertain_delivery()
                 "--listing",
                 &listing_id,
                 "--body",
-                "Should fail to connect",
+                "Should fail to connect without cached session",
             ],
         )
         .await?;
-    assert_eq!(connect_fail.status.code(), Some(1));
+    assert_eq!(
+        connect_fail.status.code(),
+        Some(1),
+        "pre-connect failure without cached session must exit 1: {}",
+        String::from_utf8_lossy(&connect_fail.stderr)
+    );
     let conn_err: Value = serde_json::from_slice(&connect_fail.stderr)?;
+    assert_eq!(conn_err["code"], "SERVICE_UNAVAILABLE");
     assert_ne!(
         conn_err["message"], UNCERTAIN_MSG,
         "pre-connect failure must not claim uncertain delivery: {conn_err}"
     );
     assert_eq!(conn_err["retryable"], true);
+
+    update_keystore(&buyer.keystore_path, TEST_PASSPHRASE.as_bytes(), |ks| {
+        ks.set_session(
+            &dead_url,
+            format!("bba_sess_{}", "a".repeat(64)),
+            now_unix_ms().saturating_add(3_600_000),
+        );
+        Ok(())
+    })?;
+    let cached_connect_fail = buyer
+        .run_bba(
+            &dead_url,
+            &[
+                "market",
+                "relay",
+                "send",
+                "--listing",
+                &listing_id,
+                "--body",
+                "Should fail to connect with cached session",
+            ],
+        )
+        .await?;
+    assert_eq!(
+        cached_connect_fail.status.code(),
+        Some(1),
+        "pre-connect failure with cached session must exit 1: {}",
+        String::from_utf8_lossy(&cached_connect_fail.stderr)
+    );
+    let cached_conn_err: Value = serde_json::from_slice(&cached_connect_fail.stderr)?;
+    assert_eq!(cached_conn_err["code"], "SERVICE_UNAVAILABLE");
+    assert_ne!(
+        cached_conn_err["message"], UNCERTAIN_MSG,
+        "pre-connect failure with cached session must not claim uncertain delivery: {cached_conn_err}"
+    );
+    assert_eq!(cached_conn_err["retryable"], true);
 
     server.stop().await;
     let _ = fs::remove_dir_all(&dir);
