@@ -327,7 +327,9 @@ async fn cli_auto_non_interactive_passphrase_and_stdin() -> Result<(), Box<dyn s
     .await?;
 
     // 4. No passphrase source and non-TTY stdin WITHOUT `--non-interactive`:
-    //    init, signup, and verify fail closed immediately with exit 2 (never hang prompting).
+    //    every command fails closed immediately and never hangs prompting. `init` makes the
+    //    keystore, so it asks for a passphrase (exit 2). `signup` and `verify` need a keystore that
+    //    isn't there, so they say that there is no account on this machine (exit 3).
     let absent_ks = dir.join("ks-absent.json");
     let absent_mls = dir.join("mls-absent.enc");
     let init_missing = run_hgy_non_tty(&home, &absent_ks, &absent_mls, &[], &["init"]).await?;
@@ -366,8 +368,8 @@ async fn cli_auto_non_interactive_passphrase_and_stdin() -> Result<(), Box<dyn s
         let out = run_hgy_non_tty(&home, &absent_ks, &absent_mls, &[], args).await?;
         assert_eq!(
             out.status.code(),
-            Some(2),
-            "non-TTY {:?} without keystore/passphrase must fail closed exit 2: stderr={}",
+            Some(3),
+            "non-TTY {:?} without keystore/passphrase must fail closed exit 3: stderr={}",
             args,
             String::from_utf8_lossy(&out.stderr)
         );
