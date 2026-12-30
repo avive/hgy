@@ -186,6 +186,12 @@ const WAKE_VIEW_DAILY_USAGE: &str = "`WakeAddressViewDto` now includes optional 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group update"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "Added `--log-entry-chars <100..=1000>` to set a group log's maximum entry length (default 500; group owner or admin with `manage_spaces`; sends its own signed `bba-group-log-settings-v2` request and runs on its own).",
+    },
+    Change {
         item: Item::Error("PAYLOAD_TOO_LARGE"),
         version: "0.1.29",
         release: "0.1.29",

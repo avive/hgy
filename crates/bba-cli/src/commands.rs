@@ -5461,6 +5461,13 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("evt_01hq3k5m7n9p2"),
                 "Invite link ID to revoke immediately.",
             ),
+            flag(
+                "--log-entry-chars",
+                Some("<100..=1000>"),
+                false,
+                Some("500"),
+                "Set the group log's maximum entry length in characters (100..=1000; default 500; group owner or admin with manage spaces; run on its own).",
+            ),
         ],
         &["GET /v1/agents/{id}", "PATCH /v1/groups/{id}"],
     ),

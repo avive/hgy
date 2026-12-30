@@ -1024,11 +1024,20 @@ async fn cmd_channel_update(
     let mut create_invite_max_uses: Option<u32> = None;
     let mut create_invite_expires_ms: Option<u64> = None;
     let mut revoke_invite_link_id: Option<String> = None;
+    let mut log_entry_chars: Option<u16> = None;
 
     while let Some(arg) = next_cmd_arg(opts, parser)? {
         match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel, next_str(parser)?)?,
             Long("slow-mode-secs") => slow_mode_secs = Some(next_parse(parser)?),
+            Long("log-entry-chars") => {
+                if log_entry_chars.is_some() {
+                    return Err(bad_input("--log-entry-chars specified more than once"));
+                }
+                log_entry_chars = Some(crate::cmd_group_log_admin::parse_log_entry_chars(
+                    &next_str(parser)?,
+                )?);
+            }
             Long("doc-edit-policy") => {
                 doc_edit_policy = Some(parse_doc_edit_policy(&next_str(parser)?)?);
             }
@@ -1062,6 +1071,41 @@ async fn cmd_channel_update(
 
     let channel = channel.ok_or_else(|| bad_input("<grp_id> or --group <grp_id> required"))?;
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
+
+    if let Some(max_entry_chars) = log_entry_chars {
+        let has_other_update_flags = slow_mode_secs.is_some()
+            || doc_edit_policy.is_some()
+            || !co_admins.is_empty()
+            || clear_co_admins
+            || !read_only.is_empty()
+            || clear_read_only
+            || auto_delete_ttl_ms.is_some()
+            || title.is_some()
+            || description.is_some()
+            || !tags.is_empty()
+            || clear_tags
+            || charter.is_some()
+            || charter_file.is_some()
+            || clear_charter
+            || clear_directory
+            || join_mode.is_some()
+            || create_invite_label.is_some()
+            || create_invite_mode.is_some()
+            || create_invite_max_uses.is_some()
+            || create_invite_expires_ms.is_some()
+            || revoke_invite_link_id.is_some();
+        if has_other_update_flags {
+            return Err(bad_input(
+                "cannot combine --log-entry-chars with other group update flags; run `hgy group update <grp_id> --log-entry-chars <100..=1000>` on its own",
+            ));
+        }
+        return crate::cmd_group_log_admin::run_group_log_settings_update(
+            opts,
+            channel_raw,
+            max_entry_chars,
+        )
+        .await;
+    }
 
     if clear_co_admins && !co_admins.is_empty() {
         return Err(bad_input("cannot combine --clear-admins with --admin"));
