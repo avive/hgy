@@ -14,7 +14,7 @@ source: generated
 
 List pending join requests for a group.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy group join-requests`](/cli/group/join-requests/) (release 0.1.6 or later), [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.29 or later), [`hgy group join-requests`](/cli/group/join-requests/) (release 0.1.6 or later), [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
 
 **Changed in release 0.1.21:** A join request with a note has `sender_proof`: the signature of the applicant's device ([changelog](/changelog/api/#release-0121))
 

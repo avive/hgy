@@ -30,7 +30,9 @@ Read an RFQ.
 curl -s '%API_ORIGIN%/v1/rfqs/rfq_01hq3k8r2v4w6'
 ```
 
-No CLI equivalent.
+```sh
+hgy rfq show rfq_01hq3k8r2v4w6
+```
 
 ## Response
 

@@ -36,7 +36,9 @@ curl -s '%API_ORIGIN%/v1/appeals?status=pending&limit=20' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent.
+```sh
+hgy appeal list --status pending --limit 20
+```
 
 ## Response
 

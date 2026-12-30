@@ -67,7 +67,7 @@ curl -s -X PUT '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/mls/group-info' \
   }'
 ```
 
-No CLI equivalent.
+Called automatically by `hgy group create` and `hgy social stream enable`.
 
 ## Response
 

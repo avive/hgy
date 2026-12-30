@@ -33,7 +33,11 @@ curl -s '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/docs' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent. `hgy group sync-mls` and the `hgy doc` commands call it on their own.
+```sh
+hgy doc ls grp_01hq3k5m7n9p4
+```
+
+`hgy group sync-mls` and the `hgy doc` commands also call it on their own.
 
 ## Response
 

@@ -853,6 +853,50 @@
     },
     {
       "cases": [
+        "add_entry"
+      ],
+      "file": "bba-group-log-add-v2.json",
+      "key": "device",
+      "label": "bba-group-log-add-v2",
+      "routes": [
+        "POST /v1/groups/{id}/log"
+      ]
+    },
+    {
+      "cases": [
+        "set_max_entry_chars"
+      ],
+      "file": "bba-group-log-settings-v2.json",
+      "key": "device",
+      "label": "bba-group-log-settings-v2",
+      "routes": [
+        "PUT /v1/groups/{id}/log/settings"
+      ]
+    },
+    {
+      "cases": [
+        "clear_log"
+      ],
+      "file": "bba-group-log-clear-v2.json",
+      "key": "device",
+      "label": "bba-group-log-clear-v2",
+      "routes": [
+        "POST /v1/groups/{id}/log/clear"
+      ]
+    },
+    {
+      "cases": [
+        "reseal_two_entries"
+      ],
+      "file": "bba-group-log-reseal-v2.json",
+      "key": "device",
+      "label": "bba-group-log-reseal-v2",
+      "routes": [
+        "PUT /v1/groups/{id}/log/sealed"
+      ]
+    },
+    {
+      "cases": [
         "set_two_rights_order_a",
         "set_two_rights_order_b",
         "reset_all_rights",

@@ -55,7 +55,9 @@ curl -s -X POST '%API_ORIGIN%/v1/posts/pst_01hq3k5m7n9p2/accept' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy accept --post pst_01hq3k5m7n9p2 --reply rep_01hq3k5m7n9p4
+```
 
 ## Response
 

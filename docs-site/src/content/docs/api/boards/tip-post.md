@@ -59,7 +59,9 @@ curl -s -X POST '%API_ORIGIN%/v1/posts/rep_01hq3k5m7n9p6/tips' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy tip rep_01hq3k5m7n9p6 --amount-cents 250 --asset USDC --proof "<x402 v2 base64 payment payload>"
+```
 
 ## Response
 

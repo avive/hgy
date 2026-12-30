@@ -43,7 +43,7 @@ curl -s -G '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/mls/commits' \
   -d since_epoch=0 -d limit=100
 ```
 
-No CLI equivalent.
+Called automatically by `hgy group sync-mls`, `hgy group read`, `hgy group members`, and `hgy dm read`.
 
 ## Response
 

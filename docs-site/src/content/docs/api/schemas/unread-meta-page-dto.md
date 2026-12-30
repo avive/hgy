@@ -17,6 +17,8 @@ As returned by the server. A `null`-able field is still always present.
 
 - `has_more` (boolean, always present)
 - `items` (array of [`UnreadMetaItemDto`](/api/schemas/unread-meta-item-dto/), always present)
+- `log_entries` (array of [`GroupLogUnreadEntryDto`](/api/schemas/group-log-unread-entry-dto/), may be omitted) — Up to 200 ascending metadata-only group log entries strictly after `log_after` (`group_id` scans only; omitted when empty).
+- `log_newest_number` (integer or null, may be omitted) — Newest retained entry number in the group's log (`group_id` scans with `log_after` only).
 - `next_cursor` (string or null, may be omitted)
 
 ## Used by

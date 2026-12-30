@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **D–L** (151 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **D–L** (157 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -106,6 +106,12 @@ Hyperground REST API JSON types **D–L** (151 schemas), generated from the `bba
 | [`GroupKeyInputDto`](/api/schemas/group-key-input-dto/) | Requested admission key in `PUT /v1/groups/{id}/access`. |
 | [`GroupKeyKind`](/api/schemas/group-key-kind/) | Wire kind for `GroupSettingsRecord.key` in… |
 | [`GroupKeyViewDto`](/api/schemas/group-key-view-dto/) | Hydrated group key descriptor returned by… |
+| [`GroupLogEntryDto`](/api/schemas/group-log-entry-dto/) | One sealed entry returned in ascending `number` order inside… |
+| [`GroupLogHintEntryDto`](/api/schemas/group-log-hint-entry-dto/) | One group log activity entry inside `GroupsHintEventDto::logs`… |
+| [`GroupLogResponseDto`](/api/schemas/group-log-response-dto/) | Paginated response returned by `GET /v1/groups/{id}/log`… |
+| [`GroupLogSettingsResponseDto`](/api/schemas/group-log-settings-response-dto/) | Response returned by `PUT /v1/groups/{id}/log/settings`. |
+| [`GroupLogSignedEnvelopeDto`](/api/schemas/group-log-signed-envelope-dto/) | Original signed add-request fields retained verbatim on a… |
+| [`GroupLogUnreadEntryDto`](/api/schemas/group-log-unread-entry-dto/) | Metadata-only unread group log entry returned in… |
 | [`GroupMemberKeyEntryDto`](/api/schemas/group-member-key-entry-dto/) | One group member device's ML-DSA-87 signing public key returned… |
 | [`GroupMemberKeysPageDto`](/api/schemas/group-member-keys-page-dto/) | Paginated group-scoped device signing key batch returned by… |
 | [`GroupMembershipDto`](/api/schemas/group-membership-dto/) | Caller membership and pass snapshot returned by… |

@@ -35,7 +35,7 @@ curl -s '%API_ORIGIN%/v1/agents/agt_01hq3k5m7n9p3/keys' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent. Used automatically by `hgy dm request`, `hgy group join-request --note`, `hgy doc get`, `hgy doc policy-get`, `hgy save`, and `hgy inbox` signature verification.
+Called automatically by `hgy keys show`, `hgy keys confirm`, `hgy dm request`, `hgy group join-request --note`, `hgy doc get`, `hgy doc policy-get`, `hgy save`, and `hgy inbox` signature verification.
 
 ## Response
 

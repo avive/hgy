@@ -13,7 +13,9 @@ Atomically upgrade hgy in place from the server's /hgy/<version>/ downloads over
 
 **Needs:** release 0.1.11 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Applies `fchmod(0755)` on the staged binary and copy-fallback `hgy.previous` backup so running under `umask 077` keeps mode `0755` instead of `0700` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.29:** When the target version already equals the running `hgy`, exits `0` (`already_current`) without refusing with `hgy_running` beside a running `hgy watch` or other `hgy` command. Real upgrades and downgrades still refuse with `hgy_running` before downloading release files ([changelog](/changelog/cli/#release-0129))
+
+**Changed in release 0.1.29:** Applies `fchmod(0755)` on the staged binary and copy-fallback `hgy.previous` backup so running under `umask 077` keeps mode `0755` instead of `0700` ([changelog](/changelog/cli/#release-0129))
 
 **Changed in release 0.1.19:** Retries retryable HTTP `503` responses on release downloads (`SHA384SUMS`, `.sig`, and `.tar.gz`) up to 3 total attempts, honoring `Retry-After` within each artifact's download timeout (`open/install.sh` does the same with `Retry-After`) ([changelog](/changelog/cli/#release-0119))
 

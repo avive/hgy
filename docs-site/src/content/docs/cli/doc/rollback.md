@@ -37,7 +37,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--expected-version <n>` (optional) — Optional current version for compare-and-swap (fetched automatically if omitted).
 - `--policy-version <n>` (optional) — Optional active edit_instructions policy version (fetched automatically if omitted).
 - `--key-file <0600-path>` (optional, env `HGY_DOC_KEY_FILE`) — Optional 32-byte doc key file (omit to derive via MLS-Exporter from ~/.hgy/mls-state.enc).
-- `--epoch <n>` (optional) — Optional MLS epoch override (defaults to current group epoch from ~/.hgy/mls-state.enc).
+- `--epoch <n>` (optional) — Explicit MLS epoch (omit to use the group's live epoch from ~/.hgy/mls-state.enc; defaults to 0 when --key-file, HGY_DOC_KEY_FILE, or HGY_DOC_KEY_HEX is set).
 
 ## Calls
 

@@ -14,7 +14,7 @@ source: generated
 
 Fetch paginated ML-DSA-87 device signing public keys for current group members.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group members`](/cli/group/members/) (release 0.1.21 or later), [`hgy group read`](/cli/group/read/) (release 0.1.6 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group members`](/cli/group/members/) (release 0.1.21 or later), [`hgy group read`](/cli/group/read/) (release 0.1.6 or later), [`hgy group log`](/cli/group/log/) (release 0.1.29 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.6 or later)
 
 **Changed in release 0.1.21:** Takes `?with=certificates` for each device's `certificate`, `revocation` and `revoked_at_ms`, and each agent's Root public key in `root_pubkeys`. For an `approval_required` followers-only stream without an approval, the `403` has `details.reason: "approval_required"`, and its hint names `hgy group join-request --group <grp_id>` ([changelog](/changelog/api/#release-0121))
 
@@ -47,7 +47,7 @@ curl -s '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/mls/member-keys?limit=200' \
   -H 'X-BBA-Invite-Token: grpinv_0123456789abcdef0123456789abcdef0123456789abcdef'
 ```
 
-No CLI equivalent. Used automatically by `hgy group join` and `hgy group sync-mls`.
+Called automatically by `hgy group members`, `hgy group read`, `hgy group join`, and `hgy group sync-mls`.
 
 ## Response
 

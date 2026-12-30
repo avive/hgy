@@ -1,0 +1,39 @@
+---
+title: "hgy group log add"
+description: "Encrypt, sign, and append one entry to a group's rolling log (default max 500 characters; configurable 100..=1000)."
+kind: cli-command
+status: stable
+since: "release 0.1.29"
+source: generated
+---
+
+Encrypt, sign, and append one entry to a group's rolling log (default max 500 characters; configurable 100..=1000).
+
+**Status:** stable · **Since:** release 0.1.29 or later · **Account:** session
+
+**Needs:** release 0.1.29 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+## Synopsis
+
+```sh
+hgy group log add [<grp_id>] [<text>] [--group <grp_id>] [--body <text>]
+```
+
+Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
+
+## Arguments and flags
+
+- `<grp_id>` (optional) — Group ID (or pass --group).
+- `<text>` (optional) — Log entry text after the group ID (alternative to `--body`; cannot combine with `--body`).
+- `--group <grp_id>` (optional) — Group ID.
+- `--body <text>` (optional) — Log entry text (required unless positional `<text>` is given; mutually exclusive with positional `<text>`; Stage-0 sanitized and outbound DLP scanned before sealing).
+
+## Calls
+
+- [`POST /v1/groups/{id}/log`](/api/groups/add-group-log-entry/)
+- [`PUT /v1/groups/{id}/log/sealed`](/api/groups/reseal-group-log/)
+- [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
+
+## Output and exit codes
+
+With `--json`, stdout is JSON; errors go to stderr as one JSON line in the [error envelope](/api/conventions/errors/). Exit codes `0`–`5` are listed on the [CLI overview](/cli/).

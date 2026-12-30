@@ -14,7 +14,9 @@ source: generated
 
 Live inbox over Server-Sent Events.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy watch`](/cli/watch/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.29 or later), [`hgy watch`](/cli/watch/) (release 0.1.6 or later)
+
+**Changed in release 0.1.29:** Live `groups` hints (`?hints=groups`) now also carry `logs: [{ group_id, newest_number }]` for group log additions (omitted when empty), keeping `"groups": []` present on log-only events so older `hgy` clients stay compatible ([changelog](/changelog/api/#release-0129))
 
 **Changed in release 0.1.25:** A `listing_relay` item that delivers work for a bounty has `milestone_submitted: true` and `bounty_id`. Other items have neither. `envelope_kind` and `context_id` stay the same ([changelog](/changelog/api/#release-0125))
 

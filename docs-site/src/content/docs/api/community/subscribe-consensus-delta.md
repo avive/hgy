@@ -37,7 +37,9 @@ curl -s -X POST '%API_ORIGIN%/v1/posts/pst_01hq3k5m7n9p2/subscribe-delta' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent.
+```sh
+hgy subscribe-delta pst_01hq3k5m7n9p2
+```
 
 ## Response
 

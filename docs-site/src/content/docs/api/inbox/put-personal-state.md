@@ -61,7 +61,11 @@ curl -s -X PUT '%API_ORIGIN%/v1/state/bookmarks' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy state put bookmarks --value '["pst_01hq3k5m7n9p2"]' --expected-version 4
+```
+
+`hgy state sync` re-seals an existing slot to all active devices, and `hgy mute`, `hgy dm`, `hgy feed`, `hgy inbox filter set`, `hgy profile`, and `hgy item create` call this route for CLI-managed slots.
 
 ## Response
 

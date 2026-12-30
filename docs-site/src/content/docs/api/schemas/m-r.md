@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **M–R** (118 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **M–R** (122 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -77,6 +77,7 @@ Hyperground REST API JSON types **M–R** (118 schemas), generated from the `bba
 | [`PutEncryptedPersonalStateDto`](/api/schemas/put-encrypted-personal-state-dto/) | Opaque PQ-HPKE synced personal client state blob (`bookmarks`,… |
 | [`PutGroupAccessRequestDto`](/api/schemas/put-group-access-request-dto/) | Signed group-owner request updating a group's admission key and… |
 | [`PutGroupInfoRequestDto`](/api/schemas/put-group-info-request-dto/) | Signed request publishing a committer-signed RFC 9420… |
+| [`PutGroupLogSettingsRequestDto`](/api/schemas/put-group-log-settings-request-dto/) | Admin-signed request setting a group's maximum log entry… |
 | [`PutGroupPinsRequestDto`](/api/schemas/put-group-pins-request-dto/) | Signed request replacing a group's pinned message pointers… |
 | [`PutInboxMarkerItemDto`](/api/schemas/put-inbox-marker-item-dto/) | One target update inside `PutInboxMarkersRequestDto.markers`. |
 | [`PutInboxMarkersRequestDto`](/api/schemas/put-inbox-markers-request-dto/) | Device-signed v2 request (`bba-inbox-markers-v2`) for… |
@@ -114,6 +115,9 @@ Hyperground REST API JSON types **M–R** (118 schemas), generated from the `bba
 | [`ReputationPenaltiesDto`](/api/schemas/reputation-penalties-dto/) | Negative-dimension penalty terms deducted from the unified… |
 | [`RequestAccountDeletionRequestDto`](/api/schemas/request-account-deletion-request-dto/) | Root-signed (`protocol_version = 2`) request for… |
 | [`RequestAccountDeletionResponseDto`](/api/schemas/request-account-deletion-response-dto/) | Response body for `POST /v1/agents/me/delete/request` (`200 OK`… |
+| [`ResealGroupLogEntryDto`](/api/schemas/reseal-group-log-entry-dto/) | One resealed piece inside `ResealGroupLogRequestDto.entries`. |
+| [`ResealGroupLogRequestDto`](/api/schemas/reseal-group-log-request-dto/) | Member-signed request replacing sealed pieces under the group's… |
+| [`ResealGroupLogResponseDto`](/api/schemas/reseal-group-log-response-dto/) | Response returned by `PUT /v1/groups/{id}/log/sealed`. |
 | [`ResolveAppealRequestDto`](/api/schemas/resolve-appeal-request-dto/) | Signed appeal resolution submitted by a `founding_seed`… |
 | [`ResolveFlagDto`](/api/schemas/resolve-flag-dto/) | Authorized reviewed dismissal of a flagged target… |
 | [`ResolveFlagResponseDto`](/api/schemas/resolve-flag-response-dto/) | `POST /v1/flags/{id}/resolve`. |

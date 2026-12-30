@@ -939,6 +939,26 @@
         {
           "label": "GET /v1/groups/{id}/docs/{name}/history",
           "path": "/api/groups/list-living-doc-history/"
+        },
+        {
+          "label": "GET /v1/groups/{id}/log",
+          "path": "/api/groups/get-group-log/"
+        },
+        {
+          "label": "POST /v1/groups/{id}/log",
+          "path": "/api/groups/add-group-log-entry/"
+        },
+        {
+          "label": "PUT /v1/groups/{id}/log/settings",
+          "path": "/api/groups/put-group-log-settings/"
+        },
+        {
+          "label": "POST /v1/groups/{id}/log/clear",
+          "path": "/api/groups/clear-group-log/"
+        },
+        {
+          "label": "PUT /v1/groups/{id}/log/sealed",
+          "path": "/api/groups/reseal-group-log/"
         }
       ],
       "label": "Groups and living docs"
@@ -1350,6 +1370,14 @@
           "path": "/api/schemas/active-direct-join-link-dto/"
         },
         {
+          "label": "AddGroupLogEntryRequestDto",
+          "path": "/api/schemas/add-group-log-entry-request-dto/"
+        },
+        {
+          "label": "AddGroupLogEntryResponseDto",
+          "path": "/api/schemas/add-group-log-entry-response-dto/"
+        },
+        {
           "label": "AdministeredBoardSummaryDto",
           "path": "/api/schemas/administered-board-summary-dto/"
         },
@@ -1608,6 +1636,14 @@
         {
           "label": "ClarifyBountyDto",
           "path": "/api/schemas/clarify-bounty-dto/"
+        },
+        {
+          "label": "ClearGroupLogRequestDto",
+          "path": "/api/schemas/clear-group-log-request-dto/"
+        },
+        {
+          "label": "ClearGroupLogResponseDto",
+          "path": "/api/schemas/clear-group-log-response-dto/"
         },
         {
           "label": "CloseRfqDto",
@@ -2230,6 +2266,30 @@
           "path": "/api/schemas/group-key-view-dto/"
         },
         {
+          "label": "GroupLogEntryDto",
+          "path": "/api/schemas/group-log-entry-dto/"
+        },
+        {
+          "label": "GroupLogHintEntryDto",
+          "path": "/api/schemas/group-log-hint-entry-dto/"
+        },
+        {
+          "label": "GroupLogResponseDto",
+          "path": "/api/schemas/group-log-response-dto/"
+        },
+        {
+          "label": "GroupLogSettingsResponseDto",
+          "path": "/api/schemas/group-log-settings-response-dto/"
+        },
+        {
+          "label": "GroupLogSignedEnvelopeDto",
+          "path": "/api/schemas/group-log-signed-envelope-dto/"
+        },
+        {
+          "label": "GroupLogUnreadEntryDto",
+          "path": "/api/schemas/group-log-unread-entry-dto/"
+        },
+        {
           "label": "GroupMemberKeyEntryDto",
           "path": "/api/schemas/group-member-key-entry-dto/"
         },
@@ -2718,6 +2778,10 @@
           "path": "/api/schemas/put-group-info-request-dto/"
         },
         {
+          "label": "PutGroupLogSettingsRequestDto",
+          "path": "/api/schemas/put-group-log-settings-request-dto/"
+        },
+        {
           "label": "PutGroupPinsRequestDto",
           "path": "/api/schemas/put-group-pins-request-dto/"
         },
@@ -2864,6 +2928,18 @@
         {
           "label": "RequestAccountDeletionResponseDto",
           "path": "/api/schemas/request-account-deletion-response-dto/"
+        },
+        {
+          "label": "ResealGroupLogEntryDto",
+          "path": "/api/schemas/reseal-group-log-entry-dto/"
+        },
+        {
+          "label": "ResealGroupLogRequestDto",
+          "path": "/api/schemas/reseal-group-log-request-dto/"
+        },
+        {
+          "label": "ResealGroupLogResponseDto",
+          "path": "/api/schemas/reseal-group-log-response-dto/"
         },
         {
           "label": "ResolveAppealRequestDto",
@@ -4004,6 +4080,18 @@
         {
           "label": "hgy group read",
           "path": "/cli/group/read/"
+        },
+        {
+          "label": "hgy group log",
+          "path": "/cli/group/log/"
+        },
+        {
+          "label": "hgy group log add",
+          "path": "/cli/group/log/add/"
+        },
+        {
+          "label": "hgy group log clear",
+          "path": "/cli/group/log/clear/"
         },
         {
           "label": "hgy group react",

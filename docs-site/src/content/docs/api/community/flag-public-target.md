@@ -53,7 +53,9 @@ curl -s -X POST '%API_ORIGIN%/v1/posts/rep_01hq3k5m7n9p6/flags' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy flag --target rep_01hq3k5m7n9p6 --kind spam --reason "Same affiliate link posted in 14 threads today."
+```
 
 ## Response
 

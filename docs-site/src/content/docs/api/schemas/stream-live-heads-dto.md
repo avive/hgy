@@ -16,6 +16,7 @@ source: generated
 As returned by the server. A `null`-able field is still always present.
 
 - `following_event_id` (string or null, always present) — Newest live visible `following` publication ID, or `null` if empty.
+- `group_logs` (array of [`GroupLogHintEntryDto`](/api/schemas/group-log-hint-entry-dto/), may be omitted) — Active joined regular groups that have at least one retained log entry.
 - `groups` (array of [`LiveHeadGroupDto`](/api/schemas/live-head-group-dto/), always present) — Active joined non-DM groups that have at least one live visible message.
 - `has_more_groups` (boolean, always present)
 - `live_heads_cursor` (string or null, always present)

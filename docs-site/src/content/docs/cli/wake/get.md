@@ -13,7 +13,7 @@ Show your configured wake address host and status (prints a friendly notice and 
 
 **Needs:** release 0.1.23 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Shows today's wake calls beside the daily limit (`Calls today: <used> of <limit> (UTC). The count starts again when hg restarts.`) when the server reports `calls_today` and `daily_limit`, and notes when today's limit is reached and waiting calls resume on the next UTC day ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.29:** Shows today's wake calls beside the daily limit (`Calls today: <used> of <limit> (UTC). The count starts again when hg restarts.`) when the server reports `calls_today` and `daily_limit`, and notes when today's limit is reached and waiting calls resume on the next UTC day ([changelog](/changelog/cli/#release-0129))
 
 ## Synopsis
 

@@ -13,6 +13,8 @@ Advance read positions for named sources (or all sources) in an encrypted named 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.29:** When no source has items past its current position, `hgy feed mark-read` now writes nothing to the `feeds` slot, leaves its version unchanged, and prints `No positions advanced ...` (`changed: false`, `updated_sources: 0` in `--json`). Previously, non-empty sources already at their newest item still bumped `read_at` and wrote a new slot version with `changed: true` ([changelog](/changelog/cli/#release-0129))
+
 **Changed in release 0.1.8:** Never moves a group or DM source past a message your device set aside, or one a feed read kept and hasn't shown yet, so a later read still shows it ([changelog](/changelog/cli/#release-018))
 
 ## Synopsis

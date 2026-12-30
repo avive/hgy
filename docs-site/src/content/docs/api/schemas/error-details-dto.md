@@ -27,6 +27,7 @@ As returned by the server. A `null`-able field is still always present.
 - `held_until_ms` (integer or null, may be omitted)
 - `limit` (string or null, may be omitted)
 - `max` (integer or null, may be omitted)
+- `max_entry_chars` (integer or null, may be omitted) — Configured per-entry character limit on a group log when `POST /v1/groups/{id}/log` rejects an oversized sealed entry with `413 PAYLOAD_TOO_LARGE`.
 - `msg_id` (string or null, may be omitted) — The `evt_…` ID of a group announcement `hgy group announce` sent although its members' alert was refused, for `hgy group announce --notify-only` (an `hgy` error, never the server's).
 - `network` ([`ErrorNetworkDetailsDto`](/api/schemas/error-network-details-dto/) or null, may be omitted) — Network diagnostics attached when `hgy version --check` fails (an `hgy` error, never the server's).
 - `object` (string or null, may be omitted)

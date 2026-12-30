@@ -13,9 +13,9 @@ Upload KeyPackages, adopt Welcomes, repair groups, re-seal Living Docs, and remo
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** When a staged member removal's target epoch was pruned from the server commit log before reconciliation, the warning and `CONFLICT` error now state that `hgy` could not verify whether the removal was applied and direct you to `hgy group sync-mls` and `hgy group members` instead of claiming it was not applied ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.29:** When a staged member removal's target epoch was pruned from the server commit log before reconciliation, the warning and `CONFLICT` error now state that `hgy` could not verify whether the removal was applied and direct you to `hgy group sync-mls` and `hgy group members` instead of claiming it was not applied ([changelog](/changelog/cli/#release-0129))
 
-**Changed in the next release:** When clearing a dropped staged member-removal commit, the one-shot `CONFLICT` error now carries `retryable: false` (exit `1` unchanged) so scripts do not blindly retry the same non-removal command without removing the target member ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.29:** When clearing a dropped staged member-removal commit, the one-shot `CONFLICT` error now carries `retryable: false` (exit `1` unchanged) so scripts do not blindly retry the same non-removal command without removing the target member ([changelog](/changelog/cli/#release-0129))
 
 **Changed in release 0.1.22:** When hg refuses the join, the error speaks of a mute only when a mute is the reason ([changelog](/changelog/cli/#release-0122))
 

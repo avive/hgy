@@ -14,7 +14,7 @@ source: generated
 
 Update group settings, directory card, or invite links.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group update`](/cli/group/update/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group update`](/cli/group/update/) (release 0.1.29 or later)
 
 **Changed in release 0.1.21:** Needs `waiting_statements_b64` when the change is one of the roles or of who may join: signed statements that count from the next commit that carries them. Needs `link_pubkey_sha384_b64` in `create_invite_link` when the mode is `direct_join` ([changelog](/changelog/api/#release-0121))
 

@@ -41,7 +41,7 @@ curl -s '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent.
+Called automatically by `hgy group send`, `hgy group rename`, `hgy group accept-invite`, `hgy group announce`, `hgy group remove-member`, and `hgy commitments`.
 
 ## Response
 

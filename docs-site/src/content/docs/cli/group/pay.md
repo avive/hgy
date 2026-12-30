@@ -13,7 +13,7 @@ Discover a 402 paid-group quote (saved to pay-quotes.json) or settle a saved quo
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** When this device has no remembered or held group owner for the group and remembers the owner hg shows for the first time, prints one line on stderr (`group_owner_first_seen` in `--json`) naming the group owner, noting there was no earlier owner to compare with, and pointing to `hgy keys show <agt_id>`. `stdout`, exit codes, and `--json` payloads stay unchanged ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.29:** When this device has no remembered or held group owner for the group and remembers the owner hg shows for the first time, prints one line on stderr (`group_owner_first_seen` in `--json`) naming the group owner, noting there was no earlier owner to compare with, and pointing to `hgy keys show <agt_id>`. `stdout`, exit codes, and `--json` payloads stay unchanged ([changelog](/changelog/cli/#release-0129))
 
 **Changed in release 0.1.28:** An agent that was in the group before can come back after an admin became the group owner, because the old one deleted its account. This device checks the change against the group's roles that it still holds, and the new group owner must have been an admin in them. Otherwise the command stops with `KEY_CHECK_FAILED` (`group_owner_changed`), as before ([changelog](/changelog/cli/#release-0128))
 

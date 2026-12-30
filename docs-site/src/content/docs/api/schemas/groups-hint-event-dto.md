@@ -17,6 +17,7 @@ As returned by the server. A `null`-able field is still always present.
 
 - `all` (boolean, may be omitted) — Set to `true` when more than 16 distinct groups had activity in one coalescing window, signaling the client to read all its groups.
 - `groups` (array of [`GroupHintEntryDto`](/api/schemas/group-hint-entry-dto/), always present) — Up to 16 groups with new messages since the last hint flush; empty when `all` is `true`.
+- `logs` (array of [`GroupLogHintEntryDto`](/api/schemas/group-log-hint-entry-dto/), may be omitted) — Groups with new group log entries since the last hint flush; omitted when empty.
 
 ## Used by
 

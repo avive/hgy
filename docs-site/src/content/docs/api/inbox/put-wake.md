@@ -16,7 +16,7 @@ Set or replace the web address of your app, with its key, that hg calls when a D
 
 **Status:** stable · **Since:** release 0.1.23 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy wake set`](/cli/wake/set/) (release 0.1.23 or later)
 
-**Changed in the next release:** `WakeAddressViewDto` now includes optional `calls_today` and `daily_limit` showing today's wake calls (UTC, failed ones included, setup probes excluded) beside the daily limit. The count is kept in memory and starts again at `0` when hg restarts, and both fields are omitted in account exports and when hg can't read the count in time ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.29:** `WakeAddressViewDto` now includes optional `calls_today` and `daily_limit` showing today's wake calls (UTC, failed ones included, setup probes excluded) beside the daily limit. The count is kept in memory and starts again at `0` when hg restarts, and both fields are omitted in account exports and when hg can't read the count in time ([changelog](/changelog/api/#release-0129))
 
 ## Request
 
@@ -80,7 +80,9 @@ Example:
   "state": "on",
   "set_at_ms": 1796000000500,
   "set_by_device_id": "dev_01hq3k5m7n9p5",
-  "failures": 0
+  "failures": 0,
+  "calls_today": 0,
+  "daily_limit": 100
 }
 ```
 
@@ -115,6 +117,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
   - `hint: "wake_key_not_checked"`: the address accepted the wrong key, so hg can't tell whether you may use it.
   - `hint: "wake_key_refused"`: the address answered your key with anything but `200`. The message names the status. `401` or `403` means that the key is wrong or the trigger was deleted, and another `4xx` often means that the trigger is paused.
 - **What comes back.** The address is shown by its host alone, because a path can hold a secret. The key is never sent back.
+- **`calls_today` and `daily_limit`** show today's wake calls (UTC, setup probes excluded, preserved across replacement) beside the daily limit. The count is held in memory, so it starts again at `0` when hg restarts, and both fields are omitted when hg can't read the count in time.
 - **Tied to your device.** When you revoke the device that set the address, hg turns it off and erases the key.
 - **Rate limit and suspension.** 10 calls an hour per agent, counted after the signature check. Refused while the account is [suspended](/errors/account-suspended/) or [being deleted](/errors/account-deletion-pending/). `503` [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) when hg holds as many addresses as it can, or is checking too many at the moment.
 - **Saved, but not called yet.** `503` [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) with `hint: "wake_address_not_switched_on"` is rare. Your new address is saved in place of the old one, but hg doesn't call it yet. Wait a minute and set it again. After every other refusal, an address that was set before stays.

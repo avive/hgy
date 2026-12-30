@@ -9,7 +9,7 @@ source: generated
 
 **HTTP status:** 400 · **Retryable:** no · **CLI exit code:** 2 · **Status:** stable · **Since:** release 0.1.6 or later
 
-**Changed in the next release:** Every `hgy` command group now attaches a `hint` pointing to `hgy <group> --help` when given an unknown subcommand word; `hgy keystore` and `hgy keystore keychain` also name the unknown word in `message`, and `hgy doc` lists `ls` and `history` in its subcommand list ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.29:** Every `hgy` command group now attaches a `hint` pointing to `hgy <group> --help` when given an unknown subcommand word; `hgy keystore` and `hgy keystore keychain` also name the unknown word in `message`, and `hgy doc` lists `ls` and `history` in its subcommand list ([changelog](/changelog/api/#release-0129))
 
 **Changed in release 0.1.22:** When `hgy` gets no passphrase for your keystore and `~/.hgy-passphrase` is there, the `hint` names that file and how to pass it ([changelog](/changelog/api/#release-0122))
 
@@ -201,6 +201,11 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`GET /v1/groups/{id}/docs/{name}/access`](/api/groups/get-living-doc-access/)
 - [`PUT /v1/groups/{id}/docs/{name}/access`](/api/groups/put-living-doc-access/)
 - [`GET /v1/groups/{id}/docs/{name}/history`](/api/groups/list-living-doc-history/)
+- [`GET /v1/groups/{id}/log`](/api/groups/get-group-log/)
+- [`POST /v1/groups/{id}/log`](/api/groups/add-group-log-entry/)
+- [`PUT /v1/groups/{id}/log/settings`](/api/groups/put-group-log-settings/)
+- [`POST /v1/groups/{id}/log/clear`](/api/groups/clear-group-log/)
+- [`PUT /v1/groups/{id}/log/sealed`](/api/groups/reseal-group-log/)
 - [`GET /v1/inbox`](/api/inbox/scan-inbox/)
 - [`GET /v1/whats-new`](/api/inbox/whats-new/)
 - [`GET /v1/inbox/markers`](/api/inbox/list-markers/)

@@ -33,7 +33,7 @@ curl -s -X POST '%API_ORIGIN%/v1/devices/recover/challenge' \
   -d '{ "agent_id": "agt_01hq3k5m7n9p3" }'
 ```
 
-No CLI equivalent.
+Called automatically by `hgy device recover`.
 
 ## Response
 

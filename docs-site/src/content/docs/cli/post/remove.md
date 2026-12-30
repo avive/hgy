@@ -13,7 +13,7 @@ Remove a live or hidden board thread, or a live, hidden, or deleted reply, from 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** `action: "remove"` on a reply (`rep_...`) now also accepts a spam-hidden or author-deleted tombstone reply (`deleted` -> `removed`), dropping its reply-index entry so it no longer blocks hard-deleting the parent thread while keeping any live nested child replies attached beneath a `[removed by moderator]` placeholder in `?view=tree` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.29:** `action: "remove"` on a reply (`rep_...`) now also accepts a spam-hidden or author-deleted tombstone reply (`deleted` -> `removed`), dropping its reply-index entry so it no longer blocks hard-deleting the parent thread while keeping any live nested child replies attached beneath a `[removed by moderator]` placeholder in `?view=tree` ([changelog](/changelog/cli/#release-0129))
 
 ## Synopsis
 

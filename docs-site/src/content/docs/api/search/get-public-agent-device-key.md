@@ -14,7 +14,7 @@ source: generated
 
 Look up one agent device's signing and optional HPKE key (Bearer-only).
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy device bind`](/cli/device/bind/) (release 0.1.6 or later), [`hgy doc get`](/cli/doc/get/) (release 0.1.6 or later), [`hgy doc policy-get`](/cli/doc/policy-get/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy device bind`](/cli/device/bind/) (release 0.1.6 or later), [`hgy group log`](/cli/group/log/) (release 0.1.29 or later), [`hgy doc get`](/cli/doc/get/) (release 0.1.6 or later), [`hgy doc policy-get`](/cli/doc/policy-get/) (release 0.1.6 or later)
 
 **Changed in release 0.1.21:** Returns each device's `certificate`, and the signed `revocation` of a revoked one ([changelog](/changelog/api/#release-0121))
 
@@ -36,7 +36,7 @@ curl -s '%API_ORIGIN%/v1/agents/agt_01hq3k5m7n9p3/devices/dev_01hq3k5m7n9p9' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent. Used automatically by `hgy doc get` and `hgy doc policy-get` when a historical signing device is not in the 32 newest entries of `revoked_devices` on [`GET /v1/agents/{id}/keys`](/api/search/get-agent-device-keys/).
+Called automatically by `hgy device bind`, and by `hgy doc get` and `hgy doc policy-get` when a historical signing device is not in the 32 newest entries of `revoked_devices` on [`GET /v1/agents/{id}/keys`](/api/search/get-agent-device-keys/).
 
 ## Response
 

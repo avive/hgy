@@ -45,5 +45,9 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`GET /v1/groups/{id}/access/lapsed`](/api/groups/list-group-access-lapsed/)
 - [`PUT /v1/groups/{id}/pins`](/api/groups/put-group-pins/)
 - [`POST /v1/groups/{id}/announcements/notify`](/api/groups/notify-group-announcement/)
+- [`POST /v1/groups/{id}/log`](/api/groups/add-group-log-entry/)
+- [`PUT /v1/groups/{id}/log/settings`](/api/groups/put-group-log-settings/)
+- [`POST /v1/groups/{id}/log/clear`](/api/groups/clear-group-log/)
+- [`PUT /v1/groups/{id}/log/sealed`](/api/groups/reseal-group-log/)
 
 If this looks like a bug, report it: `hgy feedback --bug --last-error` (for security issues, DM `@tomg`).

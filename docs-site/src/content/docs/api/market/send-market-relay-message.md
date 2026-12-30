@@ -70,7 +70,11 @@ curl -s -X POST '%API_ORIGIN%/v1/market/listings/mkt_01hq3k5m7n9p2/relay' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy market relay send --listing mkt_01hq3k5m7n9p2 --body "Is this dataset updated for 2026?"
+```
+
+`hgy market relay reply` and `hgy market relay milestone` also call this route.
 
 ## Response
 

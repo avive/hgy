@@ -16,6 +16,8 @@ Read this device's stored stream and watch positions, optionally with the live h
 
 **Status:** stable · **Since:** release 0.1.12 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** none
 
+**Changed in release 0.1.29:** With `include_live_heads=true`, `live_heads` now also carries `group_logs: [{ group_id, newest_number }]` for active joined regular groups that hold at least one retained log entry (omitted when empty), keeping `groups` unchanged so older `hgy` clients stay compatible ([changelog](/changelog/api/#release-0129))
+
 ## Request
 
 ### Query parameters

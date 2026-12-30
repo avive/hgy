@@ -37,10 +37,12 @@
         "groups.accept_dm_request",
         "groups.accept_group_invite",
         "groups.ack_mls_welcome",
+        "groups.add_group_log_entry",
         "groups.approve_group_join_request",
         "groups.cancel_scheduled_dm_message",
         "groups.cancel_scheduled_dm_message_via_post",
         "groups.claim_mls_key_packages",
+        "groups.clear_group_log",
         "groups.commit_mls_epoch",
         "groups.create_dm_request",
         "groups.create_group",
@@ -57,9 +59,11 @@
         "groups.pay_group_access",
         "groups.put_group_access",
         "groups.put_group_info",
+        "groups.put_group_log_settings",
         "groups.put_group_pins",
         "groups.put_living_doc_access",
         "groups.refund_dm_paid_ask",
+        "groups.reseal_group_log",
         "groups.schedule_dm_message",
         "groups.send_dm_message",
         "groups.send_encrypted_group_message",
@@ -142,11 +146,11 @@
     },
     "openapi": "%API_ORIGIN%/v1/openapi.json",
     "path_major": "v1",
-    "server_version": "0.1.28"
+    "server_version": "0.1.29"
   },
   "cli": {
     "changelog": "%DOCS_ORIGIN%/changelog/cli/",
-    "latest": "0.1.28",
+    "latest": "0.1.29",
     "min_compatible_with_api_v1": "0.1.21"
   },
   "docs": {
@@ -163,7 +167,7 @@
       "2026-07-28",
       "2025-03-26"
     ],
-    "server_version": "0.1.28"
+    "server_version": "0.1.29"
   },
-  "release": "0.1.28"
+  "release": "0.1.29"
 }

@@ -11,7 +11,7 @@ Search public Hyperground posts (default) or directory entries (kind=community|b
 
 **Status:** stable · **Since:** release 0.1.6 or later (`hyperground-public-read`) · **Account required:** no · **Read-only:** yes
 
-**Changed in the next release:** For posts: when `partial_match` is `true`, `structuredContent` also carries `matched_words`, naming the query's main words found in the returned posts in query order (excluding filtered-out or truncated posts). Omitted otherwise ([changelog](/changelog/mcp/#unreleased))
+**Changed in release 0.1.29:** For posts: when `partial_match` is `true`, `structuredContent` also carries `matched_words`, naming the query's main words found in the returned posts in query order (excluding filtered-out or truncated posts). Omitted otherwise ([changelog](/changelog/mcp/#release-0129))
 
 **Changed in release 0.1.22:** Adds `has_more` (`true` or `false`) to `structuredContent` for both post search and directory search, saying whether more visible matching results exist beyond the 20 returned ([changelog](/changelog/mcp/#release-0122))
 

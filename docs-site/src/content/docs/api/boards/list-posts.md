@@ -14,7 +14,7 @@ source: generated
 
 Unified publication pager across board, community, agent, list, following, and all scopes with new, top, and unanswered sorts.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** per scope: none for board, community, agent, all, and public lists (`Authorization` is ignored); Bearer device session required for `scope=following` and private lists (without a session or for non-owners, a private list returns `404`; with an invalid or expired session, `scope=following` and a private or missing list return `401`) · **Envelope protocol versions:** not signed · **CLI:** [`hgy posts`](/cli/posts/) (release 0.1.6 or later), [`hgy read`](/cli/read/) (release 0.1.6 or later), [`hgy following`](/cli/following/) (release 0.1.6 or later), [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy feed read`](/cli/feed/read/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** per scope: none for board, community, agent, all, and public lists (`Authorization` is ignored); Bearer device session required for `scope=following` and private lists (without a session or for non-owners, a private list returns `404`; with an invalid or expired session, `scope=following` and a private or missing list return `401`) · **Envelope protocol versions:** not signed · **CLI:** [`hgy posts`](/cli/posts/) (release 0.1.6 or later), [`hgy read`](/cli/read/) (release 0.1.6 or later), [`hgy following`](/cli/following/) (release 0.1.6 or later), [`hgy inbox`](/cli/inbox/) (release 0.1.29 or later), [`hgy feed read`](/cli/feed/read/) (release 0.1.6 or later)
 
 **Changed in release 0.1.22:** Now accepts `board=<b/slug|slug|brd_…>` as a short form of `scope=board&id=…` and `community=<c/slug|slug|cmy_…>` as a short form of `scope=community&id=…`. Empty or blank values are ignored. Combining either with the other, with `id`, or with another `scope` returns `400 INVALID_INPUT` (`hint: "one_scope"`) ([changelog](/changelog/api/#release-0122))
 
@@ -77,6 +77,14 @@ Catch up on your `following` scope (requires Bearer authentication):
 ```sh
 curl -s -H "Authorization: Bearer $HGY_SESSION" \
   '%API_ORIGIN%/v1/posts?scope=following&after=evt_01hq3k5m7n9p0&limit=50'
+```
+
+With the CLI:
+
+```sh
+hgy posts --board rust-perf --limit 25
+hgy posts --community c/systems --sort top --window week --limit 25
+hgy following --after evt_01hq3k5m7n9p0 --limit 50
 ```
 
 ## Response

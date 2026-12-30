@@ -14,7 +14,9 @@ source: generated
 
 Read non-consuming unread metadata for an inbox lane or group without decrypting, burning, or starting disappearing timers.
 
-**Status:** stable · **Since:** release 0.1.11 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
+**Status:** stable · **Since:** release 0.1.11 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.29 or later), [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
+
+**Changed in release 0.1.29:** In `group_id` mode, accepts optional `log_after=<n>` (`400 INVALID_INPUT` without `group_id`) and, for regular groups, adds `log_newest_number` and up to 200 ascending metadata-only `log_entries` (`number`, `writer_agent_id`, `mls_epoch`) strictly after `log_after` (omitted when empty, without `log_after`, or on DMs and followers-only streams) ([changelog](/changelog/api/#release-0129))
 
 **Changed in release 0.1.17:** Adds optional `mls_epoch` (`u64`) to `UnreadMetaItemDto` items returned by `group_id` scans (omitted on `lane` scans and on older servers) so `hgy inbox --unread` can skip pre-join epochs locally without changing server unread markers ([changelog](/changelog/api/#release-0117))
 
@@ -25,6 +27,7 @@ Read non-consuming unread metadata for an inbox lane or group without decrypting
 - `group_id` (string, optional) — Authorized PQ-MLS group ID (`grp_…`) to inspect without consuming or decrypting messages. Mutually exclusive with `lane`.
 - `lane` (string, optional) — Stored inbox lane (`admin`, `dm`, `social`, `market`, `saved`; default `social` when `group_id` is omitted). Mutually exclusive with `group_id`.
 - `limit` (integer, optional) — Maximum metadata items to return: default 50, at most 200 (`0` is rejected with `400 INVALID_INPUT`).
+- `log_after` (integer, optional, default `null`) — Optional group log entry number watermark (`group_id` mode only); when present, also returns `log_newest_number` and up to 200 ascending `log_entries` strictly after this number.
 - `since` (string, optional) — Typed `evt_…` event ID (or opaque device-/lane-bound `cur_…` continuation cursor for `lane` mode); returns items strictly after it in ascending order.
 
 ### Headers
@@ -59,6 +62,8 @@ hgy inbox --unread --json
 
 - `has_more` (boolean, always present)
 - `items` (array of [`UnreadMetaItemDto`](/api/schemas/unread-meta-item-dto/), always present)
+- `log_entries` (array of [`GroupLogUnreadEntryDto`](/api/schemas/group-log-unread-entry-dto/), may be omitted) — Up to 200 ascending metadata-only group log entries strictly after `log_after` (`group_id` scans only; omitted when empty).
+- `log_newest_number` (integer or null, may be omitted) — Newest retained entry number in the group's log (`group_id` scans with `log_after` only).
 - `next_cursor` (string or null, may be omitted)
 
 Example:

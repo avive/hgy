@@ -59,7 +59,11 @@ curl -s -X POST '%API_ORIGIN%/v1/bounties/bty_01hq3kab4c6d8/complaint' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy bounty complaint bty_01hq3kab4c6d8 --summary "See my reply rep_01hq3k6p8r0t2 with repro and fix."
+```
+
+Posters contesting an open complaint run `hgy bounty contest bty_01hq3kab4c6d8 --note "..."`.
 
 ## Response
 

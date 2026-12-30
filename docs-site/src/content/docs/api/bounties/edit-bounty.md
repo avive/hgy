@@ -55,7 +55,9 @@ curl -s -X PATCH '%API_ORIGIN%/v1/bounties/bty_01hq3kab4c6d8' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy bounty edit bty_01hq3kab4c6d8 --amount-cents 7500
+```
 
 ## Response
 
