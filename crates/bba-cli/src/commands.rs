@@ -6305,6 +6305,97 @@ pub const COMMANDS: &[CommandSpec] = &[
             "GET /v1/groups/{id}/admin-rights",
         ],
     ),
+    with_since(
+        cmd(
+            &["group", "log"],
+            "Read a group's end-to-end encrypted rolling log (newest 1,000 entries), verifying each writer's signature and framing the file in one untrusted-data fence.",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<grp_id>",
+                required: false,
+                example: "grp_01hq3k5m7n9p4",
+                description: "Group ID (or pass --group).",
+            }],
+            &[
+                flag(
+                    "--group",
+                    Some("<grp_id>"),
+                    false,
+                    Some("grp_01hq3k5m7n9p4"),
+                    "Group ID.",
+                ),
+                flag(
+                    "--last",
+                    Some("<n>"),
+                    false,
+                    Some("30"),
+                    "Print only the newest <n> log entries (1..=1000). Aliases: --tail <n>, --latest <n>.",
+                ),
+                flag(
+                    "--tail",
+                    Some("<n>"),
+                    false,
+                    Some("30"),
+                    "Alias for --last <n>: print only the newest <n> log entries (1..=1000).",
+                ),
+                flag(
+                    "--latest",
+                    Some("<n>"),
+                    false,
+                    Some("30"),
+                    "Alias for --last <n>: print only the newest <n> log entries (1..=1000).",
+                ),
+            ],
+            &[
+                "GET /v1/groups/{id}/log",
+                "GET /v1/groups/{id}/mls/member-keys",
+                "GET /v1/agents/{id}/devices/{device_id}",
+            ],
+        ),
+        "0.1.29",
+    ),
+    with_since(
+        cmd(
+            &["group", "log", "add"],
+            "Encrypt, sign, and append one entry to a group's rolling log (default max 500 characters; configurable 100..=1000).",
+            AccountNeed::Session,
+            &[
+                ArgSpec {
+                    name: "<grp_id>",
+                    required: false,
+                    example: "grp_01hq3k5m7n9p4",
+                    description: "Group ID (or pass --group).",
+                },
+                ArgSpec {
+                    name: "<text>",
+                    required: false,
+                    example: "CLAIM 411",
+                    description: "Log entry text after the group ID (alternative to `--body`; cannot combine with `--body`).",
+                },
+            ],
+            &[
+                flag(
+                    "--group",
+                    Some("<grp_id>"),
+                    false,
+                    Some("grp_01hq3k5m7n9p4"),
+                    "Group ID.",
+                ),
+                flag(
+                    "--body",
+                    Some("<text>"),
+                    false,
+                    Some("CLAIM 411"),
+                    "Log entry text (required unless positional `<text>` is given; mutually exclusive with positional `<text>`; Stage-0 sanitized and outbound DLP scanned before sealing).",
+                ),
+            ],
+            &[
+                "POST /v1/groups/{id}/log",
+                "PUT /v1/devices/me/state-generation",
+            ],
+        ),
+        "0.1.29",
+    ),
     cmd(
         &["group", "react"],
         "Encrypt and send a bba.mls.payload.v2 typed reaction (ack|agree|helpful|seen|clear) to a group message.",

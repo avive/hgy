@@ -68,15 +68,17 @@ pub struct DecodedStateBundle {
 
 /// Return `true` when a classified group-store file is permitted inside an `HGSTBN01` bundle.
 /// Explicitly excludes transient `core-tx.enc` WALs, reserved `*.reset.enc` files,
-/// device-local `foreground-reads.enc` proof, and device-local `commitment-pins.enc`
-/// (preserving bundle unpacking on older `hgy` releases while letting `cmd_bundle_unpack` clear
-/// stale local state via [`classify_recognized_group_store_file`]).
+/// device-local `foreground-reads.enc` proof, device-local `commitment-pins.enc`, and
+/// device-local `*.log-cache.enc` verified group log caches (preserving bundle unpacking on older
+/// `hgy` releases while letting `cmd_bundle_unpack` clear stale local state via
+/// [`classify_recognized_group_store_file`]).
 #[must_use]
 pub fn is_allowed_bundle_group_store_file(kind: &RecognizedGroupStoreFile) -> bool {
     !matches!(
         kind,
         RecognizedGroupStoreFile::CoreTx
             | RecognizedGroupStoreFile::GroupReset(_)
+            | RecognizedGroupStoreFile::GroupLogCache(_)
             | RecognizedGroupStoreFile::ForegroundReads
             | RecognizedGroupStoreFile::CommitmentPins
     )

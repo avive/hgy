@@ -50,6 +50,7 @@ mod cmd_feed_read;
 mod cmd_feed_resolve;
 mod cmd_feedback;
 mod cmd_following;
+mod cmd_group_log;
 mod cmd_group_log_admin;
 mod cmd_group_members;
 mod cmd_identity;

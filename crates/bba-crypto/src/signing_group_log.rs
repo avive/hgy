@@ -87,6 +87,9 @@ pub fn unpack_group_log_plaintext(
     let mut len_bytes = [0u8; GROUP_LOG_TEXT_LEN_BYTES];
     len_bytes.copy_from_slice(&buf[GROUP_LOG_SALT_BYTES..header_len]);
     let text_len = u32::from_be_bytes(len_bytes) as usize;
+    if text_len > GROUP_LOG_MAX_TEXT_BYTES {
+        return Err(CryptoError::AeadOpen);
+    }
     let Some(raw_len) = header_len.checked_add(text_len) else {
         return Err(CryptoError::AeadOpen);
     };

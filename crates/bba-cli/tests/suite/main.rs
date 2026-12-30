@@ -165,6 +165,7 @@ mod group_announcement_mark_codec_and_watch_route;
 mod group_announcement_verdicts_alerts_and_titles;
 mod group_duplicate_id_error_preserved;
 mod group_invite_secret_validation_redaction_and_local_proof;
+mod group_log_cache_read_and_add;
 mod group_log_outbox_store_persists_bounds_bundles_and_forgets;
 mod group_name_body_padding_and_reader_rules;
 mod group_send_positional_body_hint;

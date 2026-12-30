@@ -29,6 +29,7 @@ mod bundle_guard;
 mod burned_spool;
 mod caches;
 pub mod commitment_pins;
+pub mod group_log_cache;
 mod group_log_outbox;
 mod group_statements_store;
 mod group_store;
@@ -71,6 +72,10 @@ pub use commitment_pins::{
     MAX_COMMITMENT_PINS_FILE_BYTES, MAX_COMMITMENT_PINS_PER_SENDER,
     MAX_TRACKED_UNPINNED_COMMITMENTS, UnpinnedCommitmentRecord, eligible_dm_commitment_pin_request,
     eligible_dm_commitment_pin_request_from_decoded,
+};
+pub use group_log_cache::{
+    GroupLogCacheEntryV1, GroupLogCacheFileV1, HKDF_SALT_GROUP_LOG_CACHE_V1,
+    MAGIC_GROUP_LOG_CACHE_V1, MAX_GROUP_LOG_CACHE_FILE_BYTES,
 };
 pub use group_log_outbox::{
     GroupLogOutboxEntry, GroupLogOutboxFileV1, GroupLogOutboxStore, HINT_GROUP_LOG_OUTBOX_CORRUPT,

@@ -359,6 +359,29 @@ fn group_log_sealing_padding_aad_digest_and_exporter_key_work_end_to_end()
     assert_eq!(packed_221.len(), 512);
     assert_eq!(unpack_group_log_plaintext(&packed_221)?, (salt, over_221));
 
+    // Boundary lengths: 0 bytes, exact 4,000-byte maximum, and 4,001-byte rejection on both
+    // pack and unpack (even when the 4,001-byte buffer is validly padded to 4,096 bytes).
+    let packed_zero = pack_group_log_plaintext(&salt, "")?;
+    assert_eq!(packed_zero.len(), 256);
+    assert_eq!(
+        unpack_group_log_plaintext(&packed_zero)?,
+        (salt, String::new())
+    );
+
+    let max_4000 = "a".repeat(bba_proto::GROUP_LOG_MAX_TEXT_BYTES);
+    let packed_4000 = pack_group_log_plaintext(&salt, &max_4000)?;
+    assert_eq!(packed_4000.len(), 4_096);
+    assert_eq!(unpack_group_log_plaintext(&packed_4000)?, (salt, max_4000));
+
+    let over_4001 = "a".repeat(bba_proto::GROUP_LOG_MAX_TEXT_BYTES + 1);
+    assert!(pack_group_log_plaintext(&salt, &over_4001).is_err());
+    let mut forged_4001 = vec![0u8; 4_096];
+    forged_4001[..32].copy_from_slice(&salt);
+    forged_4001[32..36]
+        .copy_from_slice(&((bba_proto::GROUP_LOG_MAX_TEXT_BYTES + 1) as u32).to_be_bytes());
+    forged_4001[36..36 + bba_proto::GROUP_LOG_MAX_TEXT_BYTES + 1].fill(b'a');
+    assert!(unpack_group_log_plaintext(&forged_4001).is_err());
+
     // Reject non-zero pad bytes and non-minimal extra padding blocks.
     let mut non_zero_pad = packed_short.to_vec();
     non_zero_pad[255] = 1;

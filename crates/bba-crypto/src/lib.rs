@@ -2013,6 +2013,17 @@ impl MlsAgentClient {
         derive_living_doc_epoch_key(group, prov, channel_id, doc_name)
     }
 
+    /// Derive the 32-byte group log AES-256-GCM key for `group` at its current RFC 9420 PQ-MLS
+    /// epoch via `MLS-Exporter("bba-group-log-v1", "{group_id}", 32)`.
+    pub fn derive_group_log_key(
+        &self,
+        group: &MlsGroup,
+        group_id: u64,
+    ) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+        let prov = self.provider_for_group(group)?;
+        derive_group_log_epoch_key(group, prov, group_id)
+    }
+
     /// Remove and zeroize an isolated per-group provider (e.g. after leaving or channel reset).
     pub fn remove_group_provider(&mut self, group_id: &[u8]) {
         let _ = self.group_providers.remove(group_id);

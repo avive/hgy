@@ -15,6 +15,10 @@ use super::commitment_pins::{
     CommitmentPinsFileV1, HKDF_SALT_COMMITMENT_PINS_V1, MAGIC_COMMITMENT_PINS_V1,
     MAX_COMMITMENT_PINS_FILE_BYTES,
 };
+use super::group_log_cache::{
+    AAD_PREFIX_GROUP_LOG_CACHE, GroupLogCacheFileV1, HKDF_SALT_GROUP_LOG_CACHE_V1,
+    MAGIC_GROUP_LOG_CACHE_V1, MAX_GROUP_LOG_CACHE_FILE_BYTES,
+};
 use super::group_log_outbox::{AAD_PREFIX_GROUP_LOG_OUTBOX, GroupLogOutboxStore};
 use super::group_statements_store::{AAD_PREFIX_GROUP_STATEMENTS, GroupStatementsStore};
 use super::io::{
@@ -173,6 +177,7 @@ fn is_known_group_store_magic(prefix: &[u8]) -> bool {
                 | b"BBACMP01"
                 | b"BBARKY01"
                 | b"BBAGST01"
+                | b"BBAGLC01"
         )
 }
 
@@ -190,6 +195,7 @@ fn is_group_store_orphan_tmp_name(name: &str) -> bool {
             || name.starts_with(".bba-fgr-")
             || name.starts_with(".bba-gnm-")
             || name.starts_with(".bba-gst-")
+            || name.starts_with(".bba-glc-")
             || name.starts_with(".bba-glo-")
             || name.starts_with(".bba-cmp-")
             || name.starts_with(".bba-bcl-"))
@@ -1120,6 +1126,114 @@ impl MlsGroupStore {
         }
         let path = self.group_name_path(group_id)?;
         let _ = unlink_regular_file_if_exists(&self.device_dir, &path, "mls group name")?;
+        Ok(())
+    }
+
+    /// Return `<mls-state-filename>.groups/<canonical_device_id>/<canonical_group_id>.log-cache.enc`.
+    pub fn group_log_cache_path(&self, group_id: &str) -> Result<PathBuf, MlsStateError> {
+        let canon = canonical_group_id(group_id)?;
+        Ok(self.device_dir.join(format!("{canon}.log-cache.enc")))
+    }
+
+    /// Read this device's verified group log cache for one group (`None` when absent or sealed
+    /// under another store key).
+    pub fn read_group_log_cache(
+        &self,
+        group_id: &str,
+    ) -> Result<Option<GroupLogCacheFileV1>, MlsStateError> {
+        let canon = canonical_group_id(group_id)?;
+        if !self.verify_existing_device_dir()? {
+            return Ok(None);
+        }
+        let path = self.device_dir.join(format!("{canon}.log-cache.enc"));
+        let Some(raw) =
+            read_bounded_secret_file(&path, MAX_GROUP_LOG_CACHE_FILE_BYTES, "mls group log cache")?
+        else {
+            return Ok(None);
+        };
+        let subkey =
+            self.derive_subkey(HKDF_SALT_GROUP_LOG_CACHE_V1, &self.group_hkdf_info(&canon))?;
+        let aad = build_scoped_aad(AAD_PREFIX_GROUP_LOG_CACHE, &canon, &self.key_fp);
+        match open_binary_container::<GroupLogCacheFileV1>(
+            &raw,
+            MAGIC_GROUP_LOG_CACHE_V1,
+            &self.key_fp,
+            &subkey,
+            &aad,
+            &path,
+            "mls group log cache",
+        )? {
+            ContainerOpenOutcome::Ok(mut file)
+                if file.schema_version == EXTERNAL_GROUP_STORE_SCHEMA_VERSION
+                    && file.agent_id == self.agent_id
+                    && file.device_id == self.device_id
+                    && crate::hooks_state::normalize_origin_key(&file.trusted_origin)
+                        == crate::hooks_state::normalize_origin_key(&self.trusted_origin)
+                    && file.group_id_typed == canon =>
+            {
+                file.entries.retain(|_, e| e.matches_text_digest());
+                file.trim_to_cap();
+                Ok(Some(file))
+            }
+            ContainerOpenOutcome::Ok(_) => Err(MlsStateError::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "mls group log cache {} identity, group or schema mismatch",
+                    path.display()
+                ),
+            )),
+            ContainerOpenOutcome::WrongKeyFingerprint => Ok(None),
+        }
+    }
+
+    /// Atomically write this device's verified group log cache for one group. Identity fields are
+    /// stamped from this store, entries are digest-verified, and the rolling 1,000-entry cap is
+    /// enforced before sealing.
+    pub fn write_group_log_cache(
+        &self,
+        group_id: &str,
+        cache: &GroupLogCacheFileV1,
+    ) -> Result<(), MlsStateError> {
+        let canon = canonical_group_id(group_id)?;
+        let mut stamped = cache.clone();
+        stamped.schema_version = EXTERNAL_GROUP_STORE_SCHEMA_VERSION;
+        stamped.agent_id = self.agent_id.clone();
+        stamped.device_id = self.device_id.clone();
+        stamped.trusted_origin = self.trusted_origin.clone();
+        stamped.group_id_typed = canon.clone();
+        stamped.entries.retain(|_, e| e.matches_text_digest());
+        stamped.trim_to_cap();
+
+        self.ensure_device_dirs()?;
+        let subkey =
+            self.derive_subkey(HKDF_SALT_GROUP_LOG_CACHE_V1, &self.group_hkdf_info(&canon))?;
+        let aad = build_scoped_aad(AAD_PREFIX_GROUP_LOG_CACHE, &canon, &self.key_fp);
+        let sealed = seal_binary_container(
+            MAGIC_GROUP_LOG_CACHE_V1,
+            &self.key_fp,
+            &subkey,
+            &aad,
+            MAX_GROUP_LOG_CACHE_FILE_BYTES,
+            &stamped,
+            "mls group log cache",
+            "",
+        )?;
+        let target = self.device_dir.join(format!("{canon}.log-cache.enc"));
+        atomic_write_secret_file(
+            &target,
+            &format!("glc-{canon}"),
+            &sealed,
+            "mls group log cache",
+        )
+    }
+
+    /// Remove this device's verified group log cache for one group, if any.
+    pub fn delete_group_log_cache(&self, group_id: &str) -> Result<(), MlsStateError> {
+        if !self.verify_existing_device_dir()? {
+            return Ok(());
+        }
+        let path = self.group_log_cache_path(group_id)?;
+        let _ = unlink_regular_file_if_exists(&self.device_dir, &path, "mls group log cache")?;
         Ok(())
     }
 
@@ -3097,6 +3211,7 @@ impl MlsGroupStore {
                 for (path, label) in [
                     (self.group_announce_path(grp)?, "mls group announcements"),
                     (self.group_name_path(grp)?, "mls group name"),
+                    (self.group_log_cache_path(grp)?, "mls group log cache"),
                     (self.group_statements_path(grp)?, "mls group statements"),
                     (self.group_log_outbox_path(grp)?, "mls group log outbox"),
                     (self.group_reset_path(grp)?, "mls group reset"),
@@ -3133,6 +3248,7 @@ impl MlsGroupStore {
             // bundles.
             self.group_statements().delete(&canon)?;
             self.group_log_outbox().delete(&canon)?;
+            self.delete_group_log_cache(&canon)?;
             state.clear_ephemeral_group_caches(&canon);
             state.clear_all_group_doc_caches(&canon);
             return Ok(());
@@ -4162,6 +4278,7 @@ pub enum RecognizedGroupStoreFile {
     GroupReset(String),
     GroupAnnounce(String),
     GroupName(String),
+    GroupLogCache(String),
     GroupStatements(String),
     GroupLogOutbox(String),
     FeedPins,
@@ -4231,6 +4348,12 @@ pub fn classify_recognized_group_store_file(file_name: &str) -> Option<Recognize
     if let Some(stem) = file_name.strip_suffix(".name.enc") {
         if !stem.contains('.') && canonical_group_id(stem).ok().as_deref() == Some(stem) {
             return Some(RecognizedGroupStoreFile::GroupName(stem.to_string()));
+        }
+        return None;
+    }
+    if let Some(stem) = file_name.strip_suffix(".log-cache.enc") {
+        if !stem.contains('.') && canonical_group_id(stem).ok().as_deref() == Some(stem) {
+            return Some(RecognizedGroupStoreFile::GroupLogCache(stem.to_string()));
         }
         return None;
     }
@@ -4491,6 +4614,39 @@ impl MlsGroupStore {
                     &aad,
                     path,
                     "mls group name",
+                ) else {
+                    return false;
+                };
+                matches!(
+                    postcard::take_from_bytes::<GroupStoreRecordIdentity>(&plain),
+                    Ok((f, _))
+                        if f.schema_version == EXTERNAL_GROUP_STORE_SCHEMA_VERSION
+                            && f.agent_id == self.agent_id
+                            && f.device_id == self.device_id
+                            && crate::hooks_state::normalize_origin_key(&f.trusted_origin)
+                                == expected_origin_norm
+                            && f.group_id_typed == *canon_grp
+                )
+            }
+            RecognizedGroupStoreFile::GroupLogCache(canon_grp) => {
+                if raw.len() as u64 > MAX_GROUP_LOG_CACHE_FILE_BYTES {
+                    return false;
+                }
+                let Ok(subkey) = self.derive_subkey(
+                    HKDF_SALT_GROUP_LOG_CACHE_V1,
+                    &self.group_hkdf_info(canon_grp),
+                ) else {
+                    return false;
+                };
+                let aad = build_scoped_aad(AAD_PREFIX_GROUP_LOG_CACHE, canon_grp, &self.key_fp);
+                let Ok(ContainerOpenOutcome::Ok(plain)) = open_binary_container_plaintext(
+                    raw,
+                    MAGIC_GROUP_LOG_CACHE_V1,
+                    &self.key_fp,
+                    &subkey,
+                    &aad,
+                    path,
+                    "mls group log cache",
                 ) else {
                     return false;
                 };
@@ -4829,6 +4985,9 @@ impl MlsGroupStore {
     ) -> bool {
         let (max_bytes, label) = match kind {
             RecognizedGroupStoreFile::GroupName(_) => (MAX_GROUP_NAME_FILE_BYTES, "mls group name"),
+            RecognizedGroupStoreFile::GroupLogCache(_) => {
+                (MAX_GROUP_LOG_CACHE_FILE_BYTES, "mls group log cache")
+            }
             RecognizedGroupStoreFile::GroupStatements(_) => {
                 (MAX_GROUP_STATEMENTS_FILE_BYTES, "mls group statements")
             }
