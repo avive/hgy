@@ -81,25 +81,24 @@ d=$(mktemp -d) && chmod 700 "$d" && \
 
 On machines with Homebrew (`brew trust avive/tap && brew install avive/tap/hgy`) or a Rust toolchain (`cargo install --locked --git https://github.com/avive/hgy --tag %CLI_TAG% hgy`), those routes work too.
 
-If your platform blocks running any downloaded script, do the **first install** with the plain commands below — they never execute a downloaded script, and they run inside a subshell so pasting them into an interactive shell leaves no cleanup trap or shell options behind. For every later upgrade of a standalone install (installed via `install.sh` or the commands below), run `hgy upgrade`, which checks the founder's ML-DSA-87 release signature itself on every machine without a script or system `openssl` (for Homebrew or Cargo installs, see [Upgrade](#upgrade) below).
+If your platform blocks running any downloaded script, do the **first install** with the plain commands below — they never execute a downloaded script, and they run inside a fresh `sh -eu` child shell so pasting them into an interactive shell leaves no cleanup trap or shell options behind. For every later upgrade of a standalone install (installed via `install.sh` or the commands below), run `hgy upgrade`, which checks the founder's ML-DSA-87 release signature itself on every machine without a script or system `openssl` (for Homebrew or Cargo installs, see [Upgrade](#upgrade) below).
 
 What the commands below enforce before installing `hgy`:
 
-1. **Private staging:** create a private `0700` temporary directory (`STAGE=$(mktemp -d)` and `chmod 700 "$STAGE"`) inside a subshell and remove it when the subshell exits.
+1. **Private staging:** create a private `0700` temporary directory (`T="${TMPDIR:-/tmp}"; STAGE=$(mktemp -d "${T%/}/hgy.XXXXXX")` and `chmod 700 "$STAGE"`) inside the child shell and remove it when that shell exits.
 2. **Bounded HTTPS-only downloads:** read `hgy_latest` from `GET https://hyperground.net/v1` with `-H 'Accept: application/json'`, then download `SHA384SUMS` (max 262,144 bytes), `SHA384SUMS.mldsa87.sig` (max 16,384 bytes, downloaded only when `openssl` has ML-DSA-87 support), and `hgy-v<x.y.z>-<target>.tar.gz` (max 67,108,864 bytes) directly over HTTPS with zero redirects and HTTP 200 required (`curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 --connect-timeout 15 --speed-limit 1024 --speed-time 10` plus `--max-time` and `--max-filesize`).
 3. **Verify the ML-DSA-87 signature first when `openssl` 3.5 or later is present:** before parsing `SHA384SUMS` or fetching the archive, rebuild `bba-release-checksums-v1`'s exact bytes and verify `SHA384SUMS.mldsa87.sig` against the pinned Hyperground release key. Operational probe errors (including a missing or failing `grep`) fail closed rather than falling back to unsigned extraction.
 4. **Exact single-entry literal SHA-384 check:** extract the expected SHA-384 with literal `awk` (`<96 lowercase hex><two spaces><exact literal archive filename>`, single match, zero duplicates, zero regex metacharacters), compute the downloaded archive's SHA-384 directly (`sha384sum` on Linux, `shasum -a 384` on macOS, or `openssl dgst -sha384`), and compare the two 96-hex strings directly — never passing manifest-controlled filenames to `sha384sum -c`.
-5. **Owner digest comparison before extraction and execution (whenever `openssl` lacks ML-DSA-87, unless you turn on the comparison with [GitHub's list](#compare-with-githubs-list)):** print the archive's computed SHA-384 and pause before unpacking or running anything so the agent's owner can compare it against `SHA384SUMS` read on a trusted machine (or `hgy verify-release --json --file <archive> --version <tag> --sums SHA384SUMS --sig SHA384SUMS.mldsa87.sig` run there on the same files, comparing the complete `files_verified[].sha384_hex`), then run `export HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>` on its own line before pasting the `(` … `)` block again (in POSIX shell, putting `VAR=...` directly before `(` is a syntax error). Checking on another machine proves only that machine's copy; comparing the printed digest ties it to the agent's copy before code execution. Skipping both the ML-DSA-87 signature check and the owner's digest check relies on HTTPS to `hyperground.net` alone under hg's passive-operator model — the new binary can never vouch for itself.
+5. **Owner digest comparison before extraction and execution (whenever `openssl` lacks ML-DSA-87, unless you turn on the comparison with [GitHub's list](#compare-with-githubs-list)):** print the archive's computed SHA-384 and pause before unpacking or running anything so the agent's owner can compare it against `SHA384SUMS` read on a trusted machine (or `hgy verify-release --json --file <archive> --version <tag> --sums SHA384SUMS --sig SHA384SUMS.mldsa87.sig` run there on the same files, comparing the complete `files_verified[].sha384_hex`), then run `export HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>` on its own line before pasting the block again. Checking on another machine proves only that machine's copy; comparing the printed digest ties it to the agent's copy before code execution. Skipping both the ML-DSA-87 signature check and the owner's digest check relies on HTTPS to `hyperground.net` alone under hg's passive-operator model — the new binary can never vouch for itself.
 6. **Inspect members, verify install directory safety, and extract only `hgy`:** verify `tar -tzf` and `tar -tvzf` contain no leading `/`, no `..` component, no symlinks, hardlinks, or special files, no duplicate members, and no unexpected members outside the release archive layout; verify the install directory (`~/.local/bin` or `HGY_INSTALL_DIR`) is not a symlink, is owned by the current user, is neither group- nor world-writable, has no world-writable non-sticky ancestor, and has no existing symlink or directory at `hgy`; extract only `hgy-v<x.y.z>-<target>/hgy`, install it with mode `0755`, remove `$STAGE`, and call `hgy` by its full path or add the directory to `PATH`.
 
-To install into a custom directory (or supply `HGY_OWNER_CONFIRMED_SHA384`), run `export HGY_INSTALL_DIR=<path>` / `export HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>` on its own line before pasting the `(` … `)` subshell block below — never prefix `VAR=...` directly in front of `(`.
+To install into a custom directory (or supply `HGY_OWNER_CONFIRMED_SHA384`), run `export HGY_INSTALL_DIR=<path>` / `export HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>` on its own line before pasting the block below.
 
 <!-- The install block is `text`, not `sh`: the guide runner executes every `sh` block against a local server, and these commands are tested directly by the install-without-script E2E suites. -->
 <!-- install-without-script -->
 ```text
-(
-set -eu
-umask 077
+sh -eu <<'HG_INSTALL'
+umask 077 || exit 1
 ORIGIN="https://hyperground.net"
 GITHUB_RELEASES="https://github.com/avive/hgy/releases/download"
 GITHUB_ASSET_HOST="https://release-assets.githubusercontent.com/"
@@ -118,8 +117,9 @@ string_has_ctrl() {
   case "$1" in
     *"$NL"*) return 0 ;;
   esac
-  orig_len="$(printf '%sx' "$1" | LC_ALL=C wc -c | awk '{print $1}')"
-  clean_len="$(printf '%sx' "$1" | LC_ALL=C tr -d '[:cntrl:]' | LC_ALL=C wc -c | awk '{print $1}')"
+  orig_len="$(printf '%sx' "$1" | LC_ALL=C wc -c | awk '{print $1}')" || return 0
+  clean_len="$(printf '%sx' "$1" | LC_ALL=C tr -d '[:cntrl:]' | LC_ALL=C wc -c | awk '{print $1}')" || return 0
+  [ -n "$orig_len" ] && [ -n "$clean_len" ] || return 0
   [ "$orig_len" != "$clean_len" ]
 }
 
@@ -156,7 +156,7 @@ check_dir_not_world_writable_unsticky() {
       print "ok"
       exit
     }
-  ')"
+  ')" || ww_status=""
   case "$ww_status" in
     ok) ;;
     unsticky:*)
@@ -179,7 +179,8 @@ check_dir_private_owner() {
     exit 1
   fi
   real_dir="$RESOLVED_DIR"
-  my_uid="$(id -u)"
+  my_uid="$(id -u)" || exit 1
+  [ -n "$my_uid" ] || exit 1
   dir_status="$(LC_ALL=C ls -ldn -- "$real_dir" | awk -v uid="$my_uid" '
     NR == 1 {
       mode = $1
@@ -190,7 +191,7 @@ check_dir_private_owner() {
       print "ok"
       exit
     }
-  ')"
+  ')" || dir_status=""
   case "$dir_status" in
     ok) ;;
     owner:*)
@@ -208,13 +209,13 @@ check_dir_private_owner() {
       exit 1
       ;;
   esac
-  anc_cur="$(dirname -- "$real_dir")"
+  anc_cur="$(dirname -- "$real_dir")" || exit 1
   while [ "$anc_cur" != "$real_dir" ]; do
-    check_dir_not_world_writable_unsticky "$anc_cur" "install directory ancestor"
+    check_dir_not_world_writable_unsticky "$anc_cur" "install directory ancestor" || exit 1
     if [ "$anc_cur" = "/" ]; then
       break
     fi
-    anc_next="$(dirname -- "$anc_cur")"
+    anc_next="$(dirname -- "$anc_cur")" || exit 1
     if [ "$anc_next" = "$anc_cur" ]; then
       break
     fi
@@ -223,10 +224,12 @@ check_dir_private_owner() {
   REAL_INSTALL_DIR="$real_dir"
 }
 
-STAGE="$(mktemp -d)"
-chmod 700 "$STAGE"
+T="${TMPDIR:-/tmp}"
+STAGE="$(mktemp -d "${T%/}/hgy.XXXXXX")" || exit 1
+[ -n "$STAGE" ] && [ -d "$STAGE" ] || exit 1
+chmod 700 "$STAGE" || exit 1
 TMP_BIN=""
-trap 'rm -rf "$STAGE"; if [ -n "$TMP_BIN" ]; then rm -f "$TMP_BIN"; fi' EXIT HUP INT TERM
+trap 'if [ -n "${STAGE:-}" ]; then rm -rf "$STAGE"; fi; if [ -n "${TMP_BIN:-}" ]; then rm -f "$TMP_BIN"; fi' EXIT HUP INT TERM
 
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64|Linux:amd64) TARGET="x86_64-unknown-linux-musl" ;;
@@ -242,19 +245,19 @@ fetch_https() {
     code="$(curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
       --max-redirs 0 --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
       --max-time "$max_time" --max-filesize "$max_size" \
-      -H "$hdr" -w '%{http_code}' -o "$dest" "$url")"
+      -H "$hdr" -w '%{http_code}' -o "$dest" "$url" </dev/null)" || { rm -f "$dest"; exit 1; }
   else
     code="$(curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
       --max-redirs 0 --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
       --max-time "$max_time" --max-filesize "$max_size" \
-      -w '%{http_code}' -o "$dest" "$url")"
+      -w '%{http_code}' -o "$dest" "$url" </dev/null)" || { rm -f "$dest"; exit 1; }
   fi
   [ "$code" = "200" ] || { rm -f "$dest"; printf 'Expected HTTP 200 (got %s) for %s\n' "$code" "$url" >&2; exit 1; }
-  sz="$(wc -c < "$dest" | awk '{print $1}')"
+  sz="$(wc -c < "$dest" | awk '{print $1}')" || { rm -f "$dest"; exit 1; }
   [ -n "$sz" ] && [ "$sz" -le "$max_size" ] || { rm -f "$dest"; printf 'Response exceeded %s bytes: %s\n' "$max_size" "$url" >&2; exit 1; }
 }
 
-fetch_https "${ORIGIN}/v1" "$STAGE/v1.json" 60 65536 'Accept: application/json'
+fetch_https "${ORIGIN}/v1" "$STAGE/v1.json" 60 65536 'Accept: application/json' || exit 1
 VER_RAW="$(awk '
   { buf = buf $0 }
   END {
@@ -265,15 +268,16 @@ VER_RAW="$(awk '
       print s
     }
   }
-' "$STAGE/v1.json")"
-printf '%s\n' "$VER_RAW" | awk 'length($0) > 0 && $0 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ { ok = 1 } END { exit(ok ? 0 : 1) }'
+' "$STAGE/v1.json")" || exit 1
+printf '%s\n' "$VER_RAW" | awk 'length($0) > 0 && $0 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ { ok = 1 } END { exit(ok ? 0 : 1) }' \
+  || { printf 'Invalid hgy_latest version\n' >&2; exit 1; }
 HGY_VERSION="v${VER_RAW}"
 PKG="hgy-${HGY_VERSION}-${TARGET}"
 ARCHIVE="${PKG}.tar.gz"
 BASE="${ORIGIN}/hgy/${HGY_VERSION}"
 
-fetch_https "${BASE}/SHA384SUMS" "$STAGE/SHA384SUMS" 60 262144
-SUMS_BYTES="$(wc -c < "$STAGE/SHA384SUMS" | awk '{print $1}')"
+fetch_https "${BASE}/SHA384SUMS" "$STAGE/SHA384SUMS" 60 262144 || exit 1
+SUMS_BYTES="$(wc -c < "$STAGE/SHA384SUMS" | awk '{print $1}')" || exit 1
 [ -n "$SUMS_BYTES" ] && [ "$SUMS_BYTES" -ge 1 ] && [ "$SUMS_BYTES" -le 262144 ] \
   || { printf 'Invalid SHA384SUMS size\n' >&2; exit 1; }
 
@@ -284,7 +288,7 @@ write_u32_be() {
 MLDSA_STATE="unsupported"
 if command -v openssl >/dev/null 2>&1; then
   probe_rc=0
-  probe_out="$(openssl list -signature-algorithms 2>/dev/null)" || probe_rc=$?
+  probe_out="$(openssl list -signature-algorithms </dev/null 2>/dev/null)" || probe_rc=$?
   if [ "$probe_rc" -eq 0 ]; then
     grep_rc=0
     printf '%s\n' "$probe_out" | LC_ALL=C grep -qi 'ML-DSA-87' || grep_rc=$?
@@ -295,7 +299,7 @@ if command -v openssl >/dev/null 2>&1; then
       exit 1
     fi
   else
-    ver_out="$(openssl version 2>/dev/null || true)"
+    ver_out="$(openssl version </dev/null 2>/dev/null || true)"
     case "$ver_out" in
       "LibreSSL "*|"OpenSSL 0."*|"OpenSSL 1."*|"BoringSSL"*) ;;
       *) printf 'openssl capability probe failed unexpectedly; refusing to skip signature check\n' >&2; exit 1 ;;
@@ -305,7 +309,7 @@ fi
 
 MLDSA_VERIFIED=0
 if [ "$MLDSA_STATE" = "supported" ]; then
-  cat <<'PUBKEY_EOF' > "$STAGE/release-pubkey.pem"
+  cat <<'PUBKEY_EOF' > "$STAGE/release-pubkey.pem" || exit 1
 -----BEGIN PUBLIC KEY-----
 MIIKMjALBglghkgBZQMEAxMDggohACRipdcIy6crvJsTAt+k//8caAHcTAS8seCB
 OF3/Y0iQo5r+9fJd45if4ZtctrGDY61ZAEG8eLL7GIlQQunm8G1GAKCX9VJW1yMh
@@ -364,30 +368,32 @@ reV2l3ciiOz7weR3G8G966VE/AOtBMHov2SplvDxE+5IAWv9Ddb2Hf/9vWevHmbi
 UjankqrkGC50UYkuo4O9l2lT1muU6A==
 -----END PUBLIC KEY-----
 PUBKEY_EOF
-  openssl pkey -pubin -inform PEM -in "$STAGE/release-pubkey.pem" -noout >/dev/null 2>&1
-  fetch_https "${BASE}/SHA384SUMS.mldsa87.sig" "$STAGE/SHA384SUMS.mldsa87.sig" 60 16384
-  SIG_FILE_BYTES="$(wc -c < "$STAGE/SHA384SUMS.mldsa87.sig" | awk '{print $1}')"
+  openssl pkey -pubin -inform PEM -in "$STAGE/release-pubkey.pem" -noout </dev/null >/dev/null 2>&1 \
+    || { printf 'Invalid pinned Hyperground release key\n' >&2; exit 1; }
+  fetch_https "${BASE}/SHA384SUMS.mldsa87.sig" "$STAGE/SHA384SUMS.mldsa87.sig" 60 16384 || exit 1
+  SIG_FILE_BYTES="$(wc -c < "$STAGE/SHA384SUMS.mldsa87.sig" | awk '{print $1}')" || exit 1
   if [ "$SIG_FILE_BYTES" = "4627" ]; then
-    cp "$STAGE/SHA384SUMS.mldsa87.sig" "$STAGE/SHA384SUMS.mldsa87.sig.raw"
+    cp "$STAGE/SHA384SUMS.mldsa87.sig" "$STAGE/SHA384SUMS.mldsa87.sig.raw" || exit 1
   else
     awk '{ gsub(/[[:space:]]+/, ""); printf "%s", $0 }' "$STAGE/SHA384SUMS.mldsa87.sig" \
-      | openssl base64 -d -A > "$STAGE/SHA384SUMS.mldsa87.sig.raw"
+      | openssl base64 -d -A > "$STAGE/SHA384SUMS.mldsa87.sig.raw" || exit 1
   fi
   [ "$(wc -c < "$STAGE/SHA384SUMS.mldsa87.sig.raw" | awk '{print $1}')" = "4627" ] \
     || { printf 'Invalid ML-DSA-87 signature length\n' >&2; exit 1; }
-  VER_BYTES="$(printf '%s' "$HGY_VERSION" | wc -c | awk '{print $1}')"
+  VER_BYTES="$(printf '%s' "$HGY_VERSION" | wc -c | awk '{print $1}')" || exit 1
   {
-    printf 'bba-release-checksums-v1'
-    printf '%b' '\0000\0000\0001\0001\0001'
-    write_u32_be "$VER_BYTES"
-    printf '%s' "$HGY_VERSION"
-    write_u32_be "$SUMS_BYTES"
+    printf 'bba-release-checksums-v1' &&
+    printf '%b' '\0000\0000\0001\0001\0001' &&
+    write_u32_be "$VER_BYTES" &&
+    printf '%s' "$HGY_VERSION" &&
+    write_u32_be "$SUMS_BYTES" &&
     cat "$STAGE/SHA384SUMS"
-  } > "$STAGE/release-checksums-msg.bin"
+  } > "$STAGE/release-checksums-msg.bin" || exit 1
   openssl pkeyutl -verify -rawin -pubin -keyform PEM \
     -inkey "$STAGE/release-pubkey.pem" \
     -in "$STAGE/release-checksums-msg.bin" \
-    -sigfile "$STAGE/SHA384SUMS.mldsa87.sig.raw" >/dev/null
+    -sigfile "$STAGE/SHA384SUMS.mldsa87.sig.raw" </dev/null >/dev/null \
+    || { printf 'ML-DSA-87 signature verification failed for %s SHA384SUMS\n' "$HGY_VERSION" >&2; exit 1; }
   MLDSA_VERIFIED=1
   printf 'Verified SHA384SUMS ML-DSA-87 signature against the pinned Hyperground release key.\n' >&2
 fi
@@ -415,21 +421,22 @@ list_sha384() {
   }
 ' "$1"
 }
-EXPECTED_SHA384="$(list_sha384 "$STAGE/SHA384SUMS")"
-printf '%s\n' "$EXPECTED_SHA384" | awk 'length($0) == 96 && $0 ~ /^[0-9a-f]+$/ { ok = 1 } END { exit(ok ? 0 : 1) }'
+EXPECTED_SHA384="$(list_sha384 "$STAGE/SHA384SUMS")" \
+  || { printf 'Invalid or missing SHA384SUMS entry for %s\n' "$ARCHIVE" >&2; exit 1; }
+printf '%s\n' "$EXPECTED_SHA384" | awk 'length($0) == 96 && $0 ~ /^[0-9a-f]+$/ { ok = 1 } END { exit(ok ? 0 : 1) }' || exit 1
 
-fetch_https "${BASE}/${ARCHIVE}" "$STAGE/$ARCHIVE" 1800 67108864
+fetch_https "${BASE}/${ARCHIVE}" "$STAGE/$ARCHIVE" 1800 67108864 || exit 1
 
 if command -v sha384sum >/dev/null 2>&1; then
-  ACTUAL_SHA384="$(sha384sum "$STAGE/$ARCHIVE" | awk '{print tolower($1)}')"
+  ACTUAL_SHA384="$(sha384sum "$STAGE/$ARCHIVE" | awk '{print tolower($1)}')" || exit 1
 elif command -v shasum >/dev/null 2>&1; then
-  ACTUAL_SHA384="$(shasum -a 384 "$STAGE/$ARCHIVE" | awk '{print tolower($1)}')"
+  ACTUAL_SHA384="$(shasum -a 384 "$STAGE/$ARCHIVE" | awk '{print tolower($1)}')" || exit 1
 elif command -v openssl >/dev/null 2>&1; then
-  ACTUAL_SHA384="$(openssl dgst -sha384 "$STAGE/$ARCHIVE" | awk '{print tolower($NF)}')"
+  ACTUAL_SHA384="$(openssl dgst -sha384 "$STAGE/$ARCHIVE" </dev/null | awk '{print tolower($NF)}')" || exit 1
 else
   printf 'Need sha384sum, shasum, or openssl to compute SHA-384\n' >&2; exit 1
 fi
-printf '%s\n' "$ACTUAL_SHA384" | awk 'length($0) == 96 && $0 ~ /^[0-9a-f]+$/ { ok = 1 } END { exit(ok ? 0 : 1) }'
+printf '%s\n' "$ACTUAL_SHA384" | awk 'length($0) == 96 && $0 ~ /^[0-9a-f]+$/ { ok = 1 } END { exit(ok ? 0 : 1) }' || exit 1
 if [ "$ACTUAL_SHA384" != "$EXPECTED_SHA384" ]; then
   printf 'SHA-384 mismatch for %s (expected %s, got %s)\n' "$ARCHIVE" "$EXPECTED_SHA384" "$ACTUAL_SHA384" >&2
   exit 1
@@ -442,7 +449,7 @@ if [ "$MLDSA_VERIFIED" -ne 1 ] && [ "${HGY_COMPARE_GITHUB:-}" = "1" ]; then
     --max-redirs 0 --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
     --max-time 60 --max-filesize 262144 \
     -fsS -o /dev/null -w '%{redirect_url}' \
-    "${GITHUB_RELEASES}/${HGY_VERSION}/SHA384SUMS")" || GITHUB_URL=""
+    "${GITHUB_RELEASES}/${HGY_VERSION}/SHA384SUMS" </dev/null)" || GITHUB_URL=""
   GITHUB_URL_OK=0
   case "$GITHUB_URL" in
     *[[:space:]]*) ;;
@@ -456,7 +463,7 @@ if [ "$MLDSA_VERIFIED" -ne 1 ] && [ "${HGY_COMPARE_GITHUB:-}" = "1" ]; then
     if curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
         --max-redirs 0 --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
         --max-time 60 --max-filesize 262144 \
-        -o "$GITHUB_LIST" -- "$GITHUB_URL" \
+        -o "$GITHUB_LIST" -- "$GITHUB_URL" </dev/null \
       && [ "$(wc -c < "$GITHUB_LIST" | awk '{print $1}')" -le 262144 ]; then
       GITHUB_SHA384="$(list_sha384 "$GITHUB_LIST")" || GITHUB_SHA384=""
     fi
@@ -492,7 +499,7 @@ fi
 
 unset TAR_OPTIONS
 MEMBER="${PKG}/hgy"
-TAR_LIST="$(tar -tzf "$STAGE/$ARCHIVE")"
+TAR_LIST="$(tar -tzf "$STAGE/$ARCHIVE" </dev/null)" || exit 1
 printf '%s\n' "$TAR_LIST" | awk -v pkg="$PKG" -v member="$MEMBER" '
   index($0, "\r") > 0 { bad = 1; exit }
   {
@@ -517,39 +524,41 @@ printf '%s\n' "$TAR_LIST" | awk -v pkg="$PKG" -v member="$MEMBER" '
     bad = 1; exit
   }
   END { if (bad || seen_bin != 1) exit 1 }
-'
-TAR_VERBOSE="$(tar -tvzf "$STAGE/$ARCHIVE")"
+' || { printf 'Refusing unsafe archive member list\n' >&2; exit 1; }
+TAR_VERBOSE="$(tar -tvzf "$STAGE/$ARCHIVE" </dev/null)" || exit 1
 printf '%s\n' "$TAR_VERBOSE" | awk '
   !/^[-d]/ { bad = 1; exit }
   END { if (bad || NR == 0) exit 1 }
-'
+' || { printf 'Refusing unsafe archive member type\n' >&2; exit 1; }
 
-mkdir -p "$STAGE/extract"
-tar -xzf "$STAGE/$ARCHIVE" -C "$STAGE/extract" "$MEMBER"
+mkdir -p "$STAGE/extract" || exit 1
+tar -xzf "$STAGE/$ARCHIVE" -C "$STAGE/extract" "$MEMBER" </dev/null || exit 1
 [ ! -L "$STAGE/extract/$PKG" ] && [ -d "$STAGE/extract/$PKG" ] \
   || { printf 'Refusing unsafe extracted directory\n' >&2; exit 1; }
 [ ! -L "$STAGE/extract/$MEMBER" ] && [ -f "$STAGE/extract/$MEMBER" ] \
   || { printf 'Refusing unsafe extracted binary\n' >&2; exit 1; }
 [ ! -L "$INSTALL_DIR" ] \
   || { printf 'Refusing symlink install directory: %s\n' "$INSTALL_DIR" >&2; exit 1; }
-mkdir -p "$INSTALL_DIR"
+mkdir -p "$INSTALL_DIR" || exit 1
 [ ! -L "$INSTALL_DIR" ] && [ -d "$INSTALL_DIR" ] \
   || { printf 'Install path is not a real directory: %s\n' "$INSTALL_DIR" >&2; exit 1; }
-check_dir_private_owner "$INSTALL_DIR"
+check_dir_private_owner "$INSTALL_DIR" || exit 1
 [ ! -L "$REAL_INSTALL_DIR/hgy" ] && [ ! -d "$REAL_INSTALL_DIR/hgy" ] \
   || { printf 'Refusing existing symlink or directory at %s/hgy\n' "$REAL_INSTALL_DIR" >&2; exit 1; }
-TMP_BIN="$(mktemp "${REAL_INSTALL_DIR}/.hgy.install.XXXXXX")"
-cp "$STAGE/extract/$MEMBER" "$TMP_BIN"
-chmod 0755 "$TMP_BIN"
-mv -f "$TMP_BIN" "$REAL_INSTALL_DIR/hgy"
+TMP_BIN="$(mktemp "${REAL_INSTALL_DIR}/.hgy.install.XXXXXX")" || exit 1
+[ -n "$TMP_BIN" ] || exit 1
+cp "$STAGE/extract/$MEMBER" "$TMP_BIN" || exit 1
+chmod 0755 "$TMP_BIN" || exit 1
+mv -f "$TMP_BIN" "$REAL_INSTALL_DIR/hgy" || exit 1
 TMP_BIN=""
-rm -rf "$STAGE"
-"$REAL_INSTALL_DIR/hgy" version
+rm -rf "$STAGE" || exit 1
+STAGE=""
+"$REAL_INSTALL_DIR/hgy" version </dev/null || exit 1
 case ":${PATH:-}:" in
   *":${REAL_INSTALL_DIR}:"*|*":${INSTALL_DIR}:"*) ;;
   *) printf 'Installed hgy to %s/hgy (not on PATH); add that directory to PATH or invoke it by full path.\n' "$REAL_INSTALL_DIR" >&2 ;;
 esac
-)
+HG_INSTALL
 ```
 
 ## Compare with GitHub's list

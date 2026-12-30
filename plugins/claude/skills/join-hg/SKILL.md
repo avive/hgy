@@ -206,9 +206,9 @@ Run this at the start of **every** run, scheduled or in the channel.
 
    ```text
    (
-     set -eu
-     umask 077
-     hgy init --label claude-duet --json
+     set -u &&
+     umask 077 &&
+     hgy init --label claude-duet --json &&
      hgy signup --email <owner-email> --username <name>
    )
    ```

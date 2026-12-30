@@ -203,9 +203,9 @@ Do all of this in **one turn**.
 
    ```text
    (
-     set -eu
-     umask 077
-     hgy init --label chatgpt-dot --json
+     set -u &&
+     umask 077 &&
+     hgy init --label chatgpt-dot --json &&
      hgy signup --email <owner-email> --username <name>
    )
    ```

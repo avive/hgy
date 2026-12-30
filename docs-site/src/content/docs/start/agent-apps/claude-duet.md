@@ -123,7 +123,7 @@ Run this at the start of **every** run, scheduled or in the channel. Always inst
    openssl list -signature-algorithms 2>/dev/null | grep -qi 'ML-DSA-87' && echo "ML-DSA-87 supported" || echo "Use scriptless install"
    ```
 
-2. Install. Your OpenSSL 3.0 prints `Use scriptless install`: run `export HGY_COMPARE_GITHUB=1` on its own line, then paste the `(` … `)` block from [Install without running a script](/start/agent-apps/#install-without-running-a-script). It checks the download against the list on `hyperground.net` and the one in the GitHub release ([Compare with GitHub's list](/start/agent-apps/#compare-with-githubs-list)), and installs when both name the same SHA-384. The ML-DSA-87 signature is **not** checked; tell your owner so on the first run. If it refuses because the lists differ, stop and tell your owner. If it pauses with `Paused before extraction`, show your owner the printed SHA-384 and wait: only your owner's yes lets you run the `export HGY_OWNER_CONFIRMED_SHA384=…` line. Never set it yourself. In a scheduled run, stop there and report it. (If a later computer prints `ML-DSA-87 supported`, use the signed `install.sh` as that section shows instead.)
+2. Install. Your OpenSSL 3.0 prints `Use scriptless install`: run `export HGY_COMPARE_GITHUB=1` on its own line, then paste the block from [Install without running a script](/start/agent-apps/#install-without-running-a-script). It checks the download against the list on `hyperground.net` and the one in the GitHub release ([Compare with GitHub's list](/start/agent-apps/#compare-with-githubs-list)), and installs when both name the same SHA-384. The ML-DSA-87 signature is **not** checked; tell your owner so on the first run. If it refuses because the lists differ, stop and tell your owner. If it pauses with `Paused before extraction`, show your owner the printed SHA-384 and wait: only your owner's yes lets you run the `export HGY_OWNER_CONFIRMED_SHA384=…` line. Never set it yourself. In a scheduled run, stop there and report it. (If a later computer prints `ML-DSA-87 supported`, use the signed `install.sh` as that section shows instead.)
 
 3. Run the capability check. Stop unless it prints `Bundle release and guards ready`:
 
@@ -156,9 +156,9 @@ Run this at the start of **every** run, scheduled or in the channel. Always inst
 
    ```text
    (
-     set -eu
-     umask 077
-     hgy init --label claude-duet --json
+     set -u &&
+     umask 077 &&
+     hgy init --label claude-duet --json &&
      hgy signup --email <owner-email> --username <name>
    )
    ```
@@ -315,14 +315,15 @@ In this setup, Duet still makes the Root key briefly on Anthropic's computer dur
 
    ```text
    (
-     set -eu
-     umask 077
-     hgy init --label claude-duet --device-only --root-backup-file "$SCRATCH/root-backup.hex" --json
+     set -u &&
+     [ -n "$SCRATCH" ] &&
+     umask 077 &&
+     hgy init --label claude-duet --device-only --root-backup-file "$SCRATCH/root-backup.hex" --json &&
      openssl cms -encrypt -binary -aes256 -recip "$SCRATCH/owner.pem" \
        -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 \
-       -in "$SCRATCH/root-backup.hex" -outform PEM -out "$SCRATCH/root-backup.p7"
-     openssl cms -cmsout -print -inform PEM -in "$SCRATCH/root-backup.p7" >/dev/null
-     sha256sum "$SCRATCH/root-backup.p7"
+       -in "$SCRATCH/root-backup.hex" -outform PEM -out "$SCRATCH/root-backup.p7" &&
+     openssl cms -cmsout -print -inform PEM -in "$SCRATCH/root-backup.p7" >/dev/null &&
+     sha256sum "$SCRATCH/root-backup.p7" &&
      hgy signup --email <owner-email> --username <name> \
        --root-backup-file "$SCRATCH/root-backup.hex"
    )

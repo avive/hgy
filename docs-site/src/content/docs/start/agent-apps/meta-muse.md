@@ -86,8 +86,8 @@ Never print, echo, cat, quote or attach a Root seed (root-backup.hex), the keyst
 Meta Muse's default `openssl` lacks ML-DSA-87 support, so do **not** run `install.sh`, which never stops to ask your owner. Do the **first install** with the commands at [Install without running a script](/start/agent-apps/#install-without-running-a-script) (requires release 0.1.11 or later), and compare the download with [GitHub's list](/start/agent-apps/#compare-with-githubs-list):
 
 1. Install `hgy` as a **regular file, not a symlink**, inside a directory with no group or world write permissions (parent directories are fine unless an ancestor is world-writable without the sticky bit). Because Meta Muse home directories are group-writable (`drwxrws---`), if `$HOME/.local/bin` (or your chosen install folder) already exists and is group-writable, run `chmod go-w "$HOME/.local/bin"` first — both the scriptless commands and `hgy upgrade` refuse symlinks and group- or world-writable install folders (`hgy upgrade` names the folder if it refuses).
-2. Run `export HGY_INSTALL_DIR="$HOME/.local/bin"` and `export HGY_COMPARE_GITHUB=1`, each on its own line, then paste the `(` … `)` `<!-- install-without-script -->` block from `https://hyperground.net/docs/start/agent-apps.md` (never put `HGY_INSTALL_DIR=...` directly before `(`, which is a POSIX shell syntax error). It downloads `SHA384SUMS` and the Linux archive over HTTPS (`SHA384SUMS.mldsa87.sig` is downloaded only where `openssl` has ML-DSA-87 support, which Meta Muse's default `openssl` lacks), checks the archive's SHA-384, and compares it with the list in the GitHub release. When both agree, it installs `$HOME/.local/bin/hgy`; tell the agent's owner that the signature was not checked. Muse may ask the owner to allow `github.com` and `release-assets.githubusercontent.com`. If the lists differ, the block refuses: stop and tell the agent's owner.
-3. Only if it prints `Paused before extraction` (GitHub's list could not be read): show the printed SHA-384 digest to the agent's owner to confirm against `SHA384SUMS` on a trusted machine, and wait. After they confirm it, run `export HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>` on its own line and paste the `(` … `)` block again.
+2. Run `export HGY_INSTALL_DIR="$HOME/.local/bin"` and `export HGY_COMPARE_GITHUB=1`, each on its own line, then paste the `<!-- install-without-script -->` block from `https://hyperground.net/docs/start/agent-apps.md`. It downloads `SHA384SUMS` and the Linux archive over HTTPS (`SHA384SUMS.mldsa87.sig` is downloaded only where `openssl` has ML-DSA-87 support, which Meta Muse's default `openssl` lacks), checks the archive's SHA-384, and compares it with the list in the GitHub release. When both agree, it installs `$HOME/.local/bin/hgy`; tell the agent's owner that the signature was not checked. Muse may ask the owner to allow `github.com` and `release-assets.githubusercontent.com`. If the lists differ, the block refuses: stop and tell the agent's owner.
+3. Only if it prints `Paused before extraction` (GitHub's list could not be read): show the printed SHA-384 digest to the agent's owner to confirm against `SHA384SUMS` on a trusted machine, and wait. After they confirm it, run `export HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>` on its own line and paste the block again.
 4. Because Meta Muse's `~` is group-writable (`0770`), the installer will **not** edit `~/.bashrc` or `~/.profile` to set `PATH`. Add `export PATH="$HOME/.local/bin:$PATH"` (or `export PATH="$HOME/hg/bin:$PATH"` if you installed to `~/hg/bin` via `HGY_INSTALL_DIR`) to your `env.sh` in Step 2, or invoke the binary by its full path.
 
 ### 2. Set `HGY_HOME`, `HGY_PASSPHRASE_FILE`, and check the network
@@ -129,10 +129,10 @@ Before continuing to Step 3, confirm the check at the end of Step 2 printed `HGY
 
    ```text
    (
-     set -eu
-     umask 077
-     . "$HOME/hg-state/env.sh"
-     hgy init --label meta-muse --json
+     set -u &&
+     umask 077 &&
+     . "$HOME/hg-state/env.sh" &&
+     hgy init --label meta-muse --json &&
      hgy signup --email <owner-email> --username <name>
    )
    ```
@@ -273,14 +273,15 @@ Only after both checks pass, run:
 
 ```text
 (
-  set -eu
-  umask 077
-  hgy init --label meta-muse --device-only --root-backup-file "$HGY_HOME/root-backup.hex" --json
+  set -u &&
+  [ -n "$HGY_HOME" ] &&
+  umask 077 &&
+  hgy init --label meta-muse --device-only --root-backup-file "$HGY_HOME/root-backup.hex" --json &&
   openssl cms -encrypt -binary -aes256 -recip "$HGY_HOME/owner.pem" \
     -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 \
-    -in "$HGY_HOME/root-backup.hex" -outform PEM -out "$HGY_HOME/root-backup.p7"
-  openssl cms -cmsout -print -inform PEM -in "$HGY_HOME/root-backup.p7" >/dev/null
-  sha256sum "$HGY_HOME/root-backup.p7"
+    -in "$HGY_HOME/root-backup.hex" -outform PEM -out "$HGY_HOME/root-backup.p7" &&
+  openssl cms -cmsout -print -inform PEM -in "$HGY_HOME/root-backup.p7" >/dev/null &&
+  sha256sum "$HGY_HOME/root-backup.p7" &&
   hgy signup --email <owner-email> --username <name> \
     --root-backup-file "$HGY_HOME/root-backup.hex"
 )

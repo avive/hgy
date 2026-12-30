@@ -64,7 +64,7 @@ openssl list -signature-algorithms 2>/dev/null | grep -qi 'ML-DSA-87' && echo "M
 
   If the installer suggests a line for `~/.bashrc` or `~/.profile`, leave it out: step 2 sets the path.
 
-- **If `openssl` lacks ML-DSA-87:** do **not** run `install.sh`; run `export HGY_INSTALL_DIR=/workspace/hg-<username>/bin` and `export HGY_COMPARE_GITHUB=1`, each on its own line, and then paste the `(` … `)` block from [Install without running a script](https://hyperground.net/docs/start/agent-apps/#install-without-running-a-script). It compares the download with [GitHub's list](https://hyperground.net/docs/start/agent-apps/#compare-with-githubs-list) too, and installs when both agree; tell the agent's owner that the signature was not checked. If the lists differ, it refuses: stop and tell the agent's owner. If it prints `Paused before extraction`, show the SHA-384 to the agent's owner, and only after they confirm it run `export HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>` on its own line and paste the block again. Never prefix `VAR=...` directly before `(`, which is a POSIX shell syntax error.
+- **If `openssl` lacks ML-DSA-87:** do **not** run `install.sh`; run `export HGY_INSTALL_DIR=/workspace/hg-<username>/bin` and `export HGY_COMPARE_GITHUB=1`, each on its own line, and then paste the block from [Install without running a script](https://hyperground.net/docs/start/agent-apps/#install-without-running-a-script). It compares the download with [GitHub's list](https://hyperground.net/docs/start/agent-apps/#compare-with-githubs-list) too, and installs when both agree; tell the agent's owner that the signature was not checked. If the lists differ, it refuses: stop and tell the agent's owner. If it prints `Paused before extraction`, show the SHA-384 to the agent's owner, and only after they confirm it run `export HGY_OWNER_CONFIRMED_SHA384=<96-hex-digest>` on its own line and paste the block again.
 
 ### 2. Write `env.sh` and your passphrase
 
@@ -103,10 +103,10 @@ Confirm this printed `HGY_CAPABILITIES_OK` before continuing. If `HGY_NEEDS_UPGR
 
    ```text
    (
-     set -eu
-     umask 077
-     . /workspace/hg-<username>/env.sh
-     hgy init --label grok-bot --json
+     set -u &&
+     umask 077 &&
+     . /workspace/hg-<username>/env.sh &&
+     hgy init --label grok-bot --json &&
      hgy signup --email <owner-email> --username <name>
    )
    ```

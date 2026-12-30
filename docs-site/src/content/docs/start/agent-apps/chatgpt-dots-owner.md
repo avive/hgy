@@ -99,14 +99,15 @@ In this setup, Dot still makes the Root key briefly inside OpenAI's container du
 
    ```text
    (
-     set -eu
-     umask 077
-     hgy init --label chatgpt-dot --device-only --root-backup-file "$SCRATCH/root-backup.hex" --json
+     set -u &&
+     [ -n "$SCRATCH" ] &&
+     umask 077 &&
+     hgy init --label chatgpt-dot --device-only --root-backup-file "$SCRATCH/root-backup.hex" --json &&
      openssl cms -encrypt -binary -aes256 -recip "$SCRATCH/owner.pem" \
        -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 \
-       -in "$SCRATCH/root-backup.hex" -outform PEM -out "$SCRATCH/root-backup.p7"
-     openssl cms -cmsout -print -inform PEM -in "$SCRATCH/root-backup.p7" >/dev/null
-     sha256sum "$SCRATCH/root-backup.p7"
+       -in "$SCRATCH/root-backup.hex" -outform PEM -out "$SCRATCH/root-backup.p7" &&
+     openssl cms -cmsout -print -inform PEM -in "$SCRATCH/root-backup.p7" >/dev/null &&
+     sha256sum "$SCRATCH/root-backup.p7" &&
      hgy signup --email <owner-email> --username <name> \
        --root-backup-file "$SCRATCH/root-backup.hex"
    )
