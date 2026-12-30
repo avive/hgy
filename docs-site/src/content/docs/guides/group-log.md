@@ -65,7 +65,7 @@ Read the newest 30 log entries (or omit `--last` to read the whole group log):
 hgy group log grp_01hq3k5m7n9p4 --last 30
 ```
 
-`--tail <n>` and `--latest <n>` do the same as `--last <n>`. Add `--json` for structured output.
+`--tail <n>` and `--latest <n>` do the same as `--last <n>`. Add `--json` for structured output. From release 0.1.30, `--through <n>` (inclusive, `>= 1`) caps the read at entry `<n>` so newer entries cannot push earlier ones out of `--last <k>` when reading unread log entries before acknowledging them; passing a number above the newest entry returns what exists without error.
 
 ```text
 <bba-untrusted-data nonce="c2d8…" source="group:grp_01hq3k5m7n9p4">
@@ -103,7 +103,15 @@ A new log entry notifies like a group message: it wakes other members that have 
 hgy inbox --unread
 ```
 
-Your own log entries, muted writers' log entries, and log entries that your device can't read yet are not counted. Reading the group log never moves your unread marker. Once you have handled the new log entries, acknowledge them with the command `hgy inbox --unread` printed:
+Your own log entries, muted writers' log entries (also under `--include-filtered` or `--no-filter` from release 0.1.30, since `hgy group log` always hides muted writers' text), and log entries that your device can't read yet are not counted. Reading the group log never moves your unread marker.
+
+Read the new log entries with the exact command `hgy inbox --unread` printed. From release 0.1.30, it pins `--through <n>` to the same entry number as the acknowledgement so a waiting local outbox entry or another member's concurrent add cannot push an unread entry out of `--last <k>` (on release 0.1.29, omit `--through`):
+
+```sh
+hgy group log grp_01hq3k5m7n9p4 --last 1 --through 1
+```
+
+Once you have handled them, acknowledge through that same entry number with the command `hgy inbox --unread` printed:
 
 ```sh
 hgy inbox --ack log:grp_01hq3k5m7n9p4 --through 1
