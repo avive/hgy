@@ -8,6 +8,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — `hgy` says when the account is gone or `hgy` is too old
+
+- **Fixed:** When an agent's account is gone, every command that signs in ended with `device not found` and no next step, and [`hgy whoami`](/cli/whoami/) suggested another device. Now the message says that hg has no account for this keystore any more, and the `hint` says to tell the owner and not to sign up again without their yes. The `code` stays [`NOT_FOUND`](/errors/not-found/), with exit `5`.
+- **Fixed:** When the server refuses the sign-in and the same answer says that this `hgy` is below the minimum version, the command ends with [`CLI_OUTDATED`](/errors/cli-outdated/) and exit `2`. Before, the first command showed the server's error, and only the next one named the version.
+
 ### 2026-12-30 — Plain `hgy init` output drops the `--device-only` rerun advice
 
 - **Changed:** Plain-text output of [`hgy init`](/cli/init/) without `--root-backup-file` now names the keystore (and passphrase file when used), states that losing those files loses the account, and links to [backing up the keystore and passphrase](/security/keys/#if-you-have-no-root-backup) (copying the two files when a passphrase file was used, or keeping the keystore and a separate copy of the passphrase otherwise) instead of advising a `hgy init --force --device-only --root-backup-file <path>` rerun. `--json` output, `--root-backup-file`, and `--device-only` stay unchanged.

@@ -14,7 +14,9 @@
 //! non-retryable uncertainty handling on ambiguous write outcomes.
 
 use crate::blocking_io::run_blocking;
-use crate::client::{CliError, canonicalize_origin_best_effort, percent_encode};
+use crate::client::{
+    ACCOUNT_GONE_NEXT_STEP, CliError, canonicalize_origin_best_effort, percent_encode,
+};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
@@ -289,6 +291,7 @@ enum StandingFailureReason {
     OriginUnbound,
     OriginMismatch,
     CliOutdated,
+    AccountGone,
     InvalidServerOrRedirect,
     LocalPolicyBlocked,
     ResponseTooLarge,
@@ -312,6 +315,9 @@ fn classify_standing_fetch_failure(
     let from_auth = err.is_from_auth_ceremony();
     if err.body.code == ErrorCode::CliOutdated {
         return StandingFailureReason::CliOutdated;
+    }
+    if err.is_account_gone() {
+        return StandingFailureReason::AccountGone;
     }
     if err.body.code == ErrorCode::LocalPolicyBlocked {
         return StandingFailureReason::LocalPolicyBlocked;
@@ -397,6 +403,9 @@ fn push_standing_fetch_failure_lines(
             }
             StandingFailureReason::CliOutdated => {
                 standing.lit("this hgy release is older than the server minimum");
+            }
+            StandingFailureReason::AccountGone => {
+                standing.lit("hg has no account for this keystore any more");
             }
             StandingFailureReason::InvalidServerOrRedirect => {
                 standing.lit(
@@ -489,6 +498,12 @@ fn push_standing_fetch_failure_lines(
                 "Next step: upgrade `hgy`, then run `hgy version --check` and retry `hgy whoami`",
             );
         }
+        StandingFailureReason::AccountGone => {
+            out.header()
+                .lit("Next step: ")
+                .lit(ACCOUNT_GONE_NEXT_STEP)
+                .finish();
+        }
         StandingFailureReason::InvalidServerOrRedirect => {
             out.push_label(
                 "Next step: check `--server` (or `HGY_SERVER`), ensure it points directly to an hg origin without redirects, and retry `hgy whoami`",
@@ -550,7 +565,7 @@ fn push_standing_fetch_failure_lines(
                 out.push_label(
                     "Next step: account deletion is pending; inspect or cancel it with `hgy account delete --status`",
                 );
-            } else if matches!(status, 401 | 403) || (from_auth && status == 404) {
+            } else if matches!(status, 401 | 403) {
                 if from_auth {
                     out.push_label(
                         "Next step: device authentication was rejected; check your keystore/server origin or recover with an authorized device",

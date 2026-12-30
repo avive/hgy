@@ -278,6 +278,27 @@ pub(crate) fn extract_version_headers(headers: &HeaderMap) -> ExtractedVersionHe
     }
 }
 
+/// The minimum and the latest `hgy` that one answer names, when the minimum is above this `hgy`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MinimumAboveThisHgy {
+    pub(crate) min: String,
+    pub(crate) latest: String,
+}
+
+/// `None` too when the answer lacks one of the three headers: then nothing is known.
+pub(crate) fn minimum_above_this_hgy(headers: &HeaderMap) -> Option<MinimumAboveThisHgy> {
+    let extracted = extract_version_headers(headers);
+    let server_version = extracted.server_version?;
+    let (min, latest) = (extracted.hgy_min_compatible?, extracted.hgy_latest?);
+    let status = classify_cli_version(
+        CLI_VERSION,
+        Some(&server_version),
+        Some(&latest),
+        Some(&min),
+    );
+    (status == VersionSkewStatus::Unsupported).then_some(MinimumAboveThisHgy { min, latest })
+}
+
 fn cache_path_no_create(require_existing_hgy_home: bool) -> Option<PathBuf> {
     match crate::hooks_config::resolve_hgy_home_dir_no_create() {
         Ok(Some(hgy_home)) => {

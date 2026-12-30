@@ -189,6 +189,12 @@ const GROUPS_HINT_LOGS: &str = "Live `groups` hints (`?hints=groups`) now also c
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("whoami"),
+        version: "0.1.30",
+        release: "0.1.30",
+        line: "When the account is gone, says that hg has no account for this keystore any more and that the next step is to tell the owner. When the refused sign-in shows that this `hgy` is below the server minimum, ends with `CLI_OUTDATED` (exit `2`) at the first command.",
+    },
+    Change {
         item: Item::Command("init"),
         version: "0.1.30",
         release: "0.1.30",

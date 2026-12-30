@@ -392,6 +392,9 @@ pub enum ErrorDetails {
     BundleStale(BundleStaleContext),
 }
 
+/// What an agent does when hg has no account for its keystore. A new account is its owner's choice.
+pub(crate) const ACCOUNT_GONE_NEXT_STEP: &str = "Tell your owner, and don't sign up again without their yes. A new account needs a folder of its own: `hgy --keystore <new-folder>/keystore.json init`";
+
 /// Rare auxiliary CLI error context boxed together on [`CliError`] to keep `size_of::<CliError>()`
 /// below clippy's `result_large_err` threshold.
 #[derive(Debug, Clone, Default)]
@@ -413,6 +416,8 @@ pub struct CliErrorExtra {
     /// device authentication (`/v1/auth/challenge` or `/v1/auth/session`) rather than from the
     /// target business endpoint itself.
     pub from_auth_ceremony: bool,
+    /// Set when the refused answer itself says that this `hgy` is below the server's minimum.
+    pub(crate) minimum_above_this_hgy: Option<crate::version_skew::MinimumAboveThisHgy>,
     /// `true` when the command got no keystore passphrase and no source for one was named. Internal:
     /// it is never part of the printed error.
     pub no_passphrase_source: bool,
@@ -687,6 +692,14 @@ impl CliError {
     /// authentication rather than from the target business endpoint.
     pub fn is_from_auth_ceremony(&self) -> bool {
         self.extra.as_deref().is_some_and(|e| e.from_auth_ceremony)
+    }
+
+    /// Whether hg refused the sign-in because it has no such device. Only the end of an account
+    /// deletion removes a device: a revoked one is refused with `UNAUTHORIZED`.
+    pub(crate) fn is_account_gone(&self) -> bool {
+        self.is_from_auth_ceremony()
+            && self.parsed_from_api_error
+            && self.body.code == ErrorCode::NotFound
     }
 
     /// Mark this error as a command that got no keystore passphrase and was named no source for one.
@@ -2592,6 +2605,33 @@ impl BbaHttpClient {
         )
     }
 
+    /// Say what a refused sign-in means for the agent, which the server's answer doesn't. An `hgy`
+    /// below the server's minimum comes first: its other errors can't be relied on.
+    fn explain_refused_sign_in(origin: &str, ks: &LocalKeystoreState, err: CliError) -> CliError {
+        let mut err = err.mark_from_auth_ceremony();
+        if !err.parsed_from_api_error || err.body.retryable {
+            return err;
+        }
+        let extra = err.extra.as_deref();
+        if let Some(needed) = extra.and_then(|extra| extra.minimum_above_this_hgy.as_ref()) {
+            return crate::version_skew::cli_outdated_error(
+                origin,
+                &needed.min,
+                Some(&needed.latest),
+            )
+            .mark_from_auth_ceremony();
+        }
+        if err.is_account_gone() {
+            err.body.message = format!(
+                "hg has no account for this keystore any more: {}. It was most likely deleted.",
+                ks.account_text()
+            );
+            let hint = err.body.hint.take();
+            err.body.hint = hint.or_else(|| Some(ACCOUNT_GONE_NEXT_STEP.to_string()));
+        }
+        err
+    }
+
     async fn authenticate_device_session_with_deadline_inner(
         &self,
         ks: &mut LocalKeystoreState,
@@ -2632,7 +2672,7 @@ impl BbaHttpClient {
                 .unwrap_or_else(|_| Err(Self::client_deadline_timeout_error())),
             None => chal_fut.await,
         }
-        .map_err(CliError::mark_from_auth_ceremony)?;
+        .map_err(|err| Self::explain_refused_sign_in(&canonical_origin, ks, err))?;
 
         let chal_vec = b64_decode(&chal.challenge_b64).map_err(|_| {
             CliError::local(
@@ -2681,7 +2721,7 @@ impl BbaHttpClient {
                 .unwrap_or_else(|_| Err(Self::client_deadline_timeout_error())),
             None => sess_fut.await,
         }
-        .map_err(CliError::mark_from_auth_ceremony)?;
+        .map_err(|err| Self::explain_refused_sign_in(&canonical_origin, ks, err))?;
 
         let expected_origin = normalize_server_origin(&canonical_origin);
         let token_for_save = sess.session_token.clone();
@@ -3126,6 +3166,12 @@ impl BbaHttpClient {
             cli_err.set_request_id(request_id);
             if status.is_server_error() {
                 cli_err.delivery_uncertain = true;
+            }
+            if let Some(needed) = crate::version_skew::minimum_above_this_hgy(headers) {
+                cli_err
+                    .extra
+                    .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
+                    .minimum_above_this_hgy = Some(needed);
             }
             return cli_err;
         }
