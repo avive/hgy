@@ -653,14 +653,22 @@ export function renderClaudeSkill(
 ): string {
   const skillDesc = pkg.skill_description ?? listing.skill_description;
   const duetSteps = renderClaudeDuetStepsNoInstall(rawDuetSteps, pinnedVersion);
-  // Claude Code sends its owner the same message as Duet: the page has it once.
+  // Claude Code sends its owner the same message as Duet: the page has it once,
+  // except Claude Code loads only `CLAUDE.md` automatically in step 5.
   const messageEnd = "for example in your standing instructions.";
   const messageFrom = duetSteps.indexOf("**On the first run, send your owner this message");
   const messageTo = duetSteps.indexOf(messageEnd, messageFrom);
   if (messageFrom < 0 || messageTo < 0) {
     throw new Error("claude-duet.md: missing the block with the message to the owner");
   }
-  const ownerMessage = duetSteps.slice(messageFrom, messageTo + messageEnd.length);
+  const genericNotePlace =
+    "in the file or memory that it reads at the start, such as `AGENTS.md`, `CLAUDE.md` or your app's memory:";
+  const claudeCodeNotePlace = "in `CLAUDE.md`:";
+  const rawOwnerMessage = duetSteps.slice(messageFrom, messageTo + messageEnd.length);
+  if (!rawOwnerMessage.includes(genericNotePlace)) {
+    throw new Error("claude-duet.md: missing step 5 note-place clause in first-run owner message");
+  }
+  const ownerMessage = rawOwnerMessage.replace(genericNotePlace, claudeCodeNotePlace);
 
   return [
     "---",

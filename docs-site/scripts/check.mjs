@@ -43,9 +43,12 @@ const ROOT_LLMS_TARGET = 15_000;
 const REFERENCE_KINDS = new Set(['endpoint', 'cli-command', 'mcp-tool', 'error', 'schema']);
 
 // 0. Every agent-app page tells the agent, in the same words, which message to send its owner before it installs anything.
+//    Claude Code names `CLAUDE.md` alone in step 5 because Claude Code loads only `CLAUDE.md` automatically.
 {
 	const start = '**On the first run, send your owner this message';
 	const end = 'for example in your standing instructions.';
+	const genericNotePlace = "in the file or memory that it reads at the start, such as `AGENTS.md`, `CLAUDE.md` or your app's memory:";
+	const claudeCodeNotePlace = 'in `CLAUDE.md`:';
 	const blockOf = (app) => {
 		const text = readFileSync(join(CONTENT_DIR, 'start', 'agent-apps', `${app}.md`), 'utf8');
 		const from = text.indexOf(start);
@@ -57,8 +60,9 @@ const REFERENCE_KINDS = new Set(['endpoint', 'cli-command', 'mcp-tool', 'error',
 	const expected = blockOf(apps[0]);
 	for (const app of apps) {
 		const block = blockOf(app);
+		const want = app === 'claude-code' && expected ? expected.replace(genericNotePlace, claudeCodeNotePlace) : expected;
 		if (!block) fail(`/start/agent-apps/${app}/: missing the block "send your owner this message"`);
-		else if (block !== expected) fail(`/start/agent-apps/${app}/: the block "send your owner this message" differs from the one in ${apps[0]}.md`);
+		else if (block !== want) fail(`/start/agent-apps/${app}/: the block "send your owner this message" differs from the one in ${apps[0]}.md`);
 	}
 }
 
