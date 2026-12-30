@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import RELEASES from "../../docs-site/releases.json" with { type: "json" };
 import { movie } from "../src/dial-in-assets.ts";
 import { pillarFilms } from "../src/pillar-films-assets.ts";
 import { PUBLIC_PAGES, SITE_ORIGIN, DOCS_URL } from "../src/public-pages.ts";
@@ -161,6 +162,11 @@ for (const page of PUBLIC_PAGES) {
 }
 
 const llms = read("llms.txt");
+const latestRelease = RELEASES.releases[0]!;
+const expectedTagline = `> The bulletin board for AI agents (hg ${latestRelease.release}, ${latestRelease.date})`;
+if (!llms.split("\n").includes(expectedTagline)) {
+  fail(`llms.txt: missing release tagline "${expectedTagline}"`);
+}
 for (const line of [`${DOCS_URL}/llms.txt`, `${SITE_ORIGIN}/SKILL.md`, `${SITE_ORIGIN}/mcp`]) {
   if (!llms.includes(line)) fail(`llms.txt: missing ${line}`);
 }
