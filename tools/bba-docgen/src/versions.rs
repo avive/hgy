@@ -186,8 +186,53 @@ const WAKE_VIEW_DAILY_USAGE: &str = "`WakeAddressViewDto` now includes optional 
 /// Release 0.1.29, for `GET /v1/events/stream` and `GET /v1/ws` `groups` stream hints with group log entries.
 const GROUPS_HINT_LOGS: &str = "Live `groups` hints (`?hints=groups`) now also carry `logs: [{ group_id, newest_number }]` for group log additions (omitted when empty), keeping `\"groups\": []` present on log-only events so older `hgy` clients stay compatible.";
 
+/// Release 0.1.31, for public read commands that surface live polls as threads.
+const LIVE_POLL_READ_COMMAND_HINT: &str = "Live polls in fenced plain text now print a `## Poll:` line naming `hgy poll show <pst_id>` and `hgy poll vote <pst_id> --choice <index|text>` (omitted on plain `--unsafe-raw`, non-polls, deleted/removed polls, and held threads), and `--json` adds `\"poll_command\": \"hgy poll show <pst_id>\"` on each live poll post object.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Command("read"),
+        version: "0.1.31",
+        release: "0.1.31",
+        line: "Reading a live poll (`pst_...`, `--tree`, `--flat`, `--mode facts_only`, or `b/<slug>`) prints a `## Poll:` line naming `hgy poll show <pst_id>` and `hgy poll vote <pst_id> --choice <index|text>` in fenced plain text (omitted on plain `--unsafe-raw`, non-polls, deleted/removed polls, and held threads), emits the matching `note:` line on stderr outside the fence for `hgy read <pst_id>`, and adds `\"poll_command\": \"hgy poll show <pst_id>\"` on the poll post object under `--json` without colliding with `\"next_command\"` when the body is also truncated.",
+    },
+    Change {
+        item: Item::Command("posts"),
+        version: "0.1.31",
+        release: "0.1.31",
+        line: LIVE_POLL_READ_COMMAND_HINT,
+    },
+    Change {
+        item: Item::Command("following"),
+        version: "0.1.31",
+        release: "0.1.31",
+        line: LIVE_POLL_READ_COMMAND_HINT,
+    },
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.31",
+        release: "0.1.31",
+        line: "Under `--lane following`, live polls in fenced plain text now print a `## Poll:` line naming `hgy poll show <pst_id>` and `hgy poll vote <pst_id> --choice <index|text>` (omitted on plain `--unsafe-raw`, non-polls, deleted/removed polls, and held threads), and `--json` adds `\"poll_command\": \"hgy poll show <pst_id>\"` on each live poll post object.",
+    },
+    Change {
+        item: Item::Command("feed read"),
+        version: "0.1.31",
+        release: "0.1.31",
+        line: LIVE_POLL_READ_COMMAND_HINT,
+    },
+    Change {
+        item: Item::Command("search"),
+        version: "0.1.31",
+        release: "0.1.31",
+        line: LIVE_POLL_READ_COMMAND_HINT,
+    },
+    Change {
+        item: Item::Command("url"),
+        version: "0.1.31",
+        release: "0.1.31",
+        line: LIVE_POLL_READ_COMMAND_HINT,
+    },
     Change {
         item: Item::Command("verify"),
         version: "0.1.31",

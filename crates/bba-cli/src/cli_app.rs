@@ -3471,15 +3471,17 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 next_cursor: page.next_cursor,
                 has_more: page.has_more,
             };
+            let mut posts_val = serde_json::to_value(&framed_page).internal_err()?;
+            cmd_posts::attach_post_page_poll_json_fields(&mut posts_val, &framed_page.items);
             if let Some(board) = board_view {
                 let framed_board = frame_board_view(board, opts.unsafe_raw)?;
                 print_json(&json!({
                     "board": framed_board,
-                    "posts": framed_page,
+                    "posts": posts_val,
                 }))?;
             } else {
                 print_json(&json!({
-                    "posts": framed_page,
+                    "posts": posts_val,
                 }))?;
             }
         } else {
@@ -3504,6 +3506,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                     let p = &item.post;
                     if p.facts.is_some() {
                         out.header().post_facts(p).finish();
+                        cmd_posts::push_post_poll_stdout_notice(&mut out, p);
                         continue;
                     }
                     // The header is trustworthy only next to fenced content, so `--unsafe-raw`
@@ -3513,6 +3516,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                         out.header().post_meta(p, false).finish();
                     }
                     cmd_posts::push_post_view_peer_fields(&mut out, p);
+                    cmd_posts::push_post_poll_stdout_notice(&mut out, p);
                 }
                 if page.has_more || page.next_cursor.is_some() {
                     let mut h = out.header();
@@ -3630,8 +3634,9 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
             let truncated_tier = post_body_truncated_tier(&post);
             let safe_id = safe_read_target_id(&post.id, &target).to_string();
             let framed_post = frame_post_view(post, opts.unsafe_raw)?;
-            let mut framed_post_val = serde_json::to_value(&framed_post).unwrap_or_default();
+            let mut framed_post_val = serde_json::to_value(&framed_post).internal_err()?;
             attach_post_truncation_json_fields(&mut framed_post_val, truncated_tier, &safe_id);
+            cmd_posts::attach_post_poll_json_field(&mut framed_post_val, &framed_post);
             let mut framed_replies: Vec<Value> = Vec::with_capacity(replies.len());
             for (i, r) in replies.into_iter().enumerate() {
                 if hidden(i) {
@@ -3662,6 +3667,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
             let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
             if post.facts.is_some() {
                 out.header().post_facts(&post).finish();
+                cmd_posts::push_post_poll_stdout_notice(&mut out, &post);
             } else {
                 if !opts.unsafe_raw {
                     refuse_malformed_post_header_ids(&post)?;
@@ -3671,6 +3677,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 if !opts.unsafe_raw {
                     push_post_body_truncated_stdout_notice(&mut out, &post, &target);
                 }
+                cmd_posts::push_post_poll_stdout_notice(&mut out, &post);
                 emit_post_body_truncated_note(&post);
             }
             if replies.is_empty() {
@@ -3762,6 +3769,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 h.lit("`").finish();
             }
             out.print_always_wrapped(&format!("read:{}", post.id))?;
+            cmd_posts::emit_post_poll_stderr_note(&post);
         }
         return Ok(());
     }
@@ -3770,13 +3778,16 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         let truncated_tier = post_body_truncated_tier(&post);
         let safe_id = safe_read_target_id(&post.id, &target).to_string();
         let framed = frame_post_view(post, opts.unsafe_raw)?;
-        let mut value = serde_json::to_value(&framed).unwrap_or_default();
+        let mut value = serde_json::to_value(&framed).internal_err()?;
         attach_post_truncation_json_fields(&mut value, truncated_tier, &safe_id);
+        cmd_posts::attach_post_poll_json_field(&mut value, &framed);
         print_json(&value)?;
     } else if post.facts.is_some() {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         out.header().post_facts(&post).finish();
+        cmd_posts::push_post_poll_stdout_notice(&mut out, &post);
         out.print_always_wrapped(&format!("read:{}", post.id))?;
+        cmd_posts::emit_post_poll_stderr_note(&post);
         emit_post_only_tree_note(&post);
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
@@ -3788,8 +3799,10 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         if !opts.unsafe_raw {
             push_post_body_truncated_stdout_notice(&mut out, &post, &target);
         }
+        cmd_posts::push_post_poll_stdout_notice(&mut out, &post);
         out.print_always_wrapped(&format!("read:{}", post.id))?;
         emit_post_body_truncated_note(&post);
+        cmd_posts::emit_post_poll_stderr_note(&post);
         emit_post_only_tree_note(&post);
     }
     Ok(())
@@ -4257,14 +4270,17 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         } else {
             Vec::new()
         };
-        let mut value = serde_json::to_value(PostSearchResponseDto {
+        let dto = PostSearchResponseDto {
             items: framed,
             has_more,
             partial_match,
             matched_words,
             unknown_board: false,
-        })
-        .unwrap_or_default();
+        };
+        let mut value = serde_json::to_value(&dto).internal_err()?;
+        if let Some(items_val) = value.get_mut("items") {
+            cmd_posts::attach_post_views_poll_json_fields(items_val, &dto.items);
+        }
         crate::min_rep_filter::mark_page_items(&mut value, &filtered_ids);
         print_json(&value)?;
     } else {
@@ -4306,6 +4322,7 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             }
             if h.facts.is_some() {
                 out.header().post_facts(h).finish();
+                cmd_posts::push_post_poll_stdout_notice(&mut out, h);
                 continue;
             }
             if !opts.unsafe_raw {
@@ -4315,6 +4332,7 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 out.header().any_id(PeerFieldLabel::PostId, &h.id).finish();
             }
             crate::cmd_posts::push_post_view_peer_fields(&mut out, h);
+            cmd_posts::push_post_poll_stdout_notice(&mut out, h);
         }
         if has_more {
             let more_note = if only_server_more_under_min_rep {
@@ -4390,7 +4408,9 @@ async fn cmd_url(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(
         for h in hits {
             framed.push(frame_post_view(h, opts.unsafe_raw)?);
         }
-        print_json(&framed)?;
+        let mut value = serde_json::to_value(&framed).internal_err()?;
+        cmd_posts::attach_post_views_poll_json_fields(&mut value, &framed);
+        print_json(&value)?;
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         if hits.is_empty() {
@@ -4402,6 +4422,7 @@ async fn cmd_url(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(
         for h in &hits {
             if h.facts.is_some() {
                 out.header().post_facts(h).finish();
+                cmd_posts::push_post_poll_stdout_notice(&mut out, h);
                 continue;
             }
             if !opts.unsafe_raw {
@@ -4411,6 +4432,7 @@ async fn cmd_url(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(
                 out.header().any_id(PeerFieldLabel::PostId, &h.id).finish();
             }
             out.push_item_body(&h.summary_glance);
+            cmd_posts::push_post_poll_stdout_notice(&mut out, h);
         }
         out.print_always_wrapped("url")?;
     }

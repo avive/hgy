@@ -1015,9 +1015,11 @@ fn push_feed_public_item_plain(
         h.finish();
     }
     if facts_only {
+        crate::cmd_posts::push_post_poll_stdout_notice(out, &page_item.post);
         return;
     }
     crate::cmd_posts::push_post_view_peer_fields(out, &page_item.post);
+    crate::cmd_posts::push_post_poll_stdout_notice(out, &page_item.post);
 }
 
 /// Push one private (group or DM) feed item: a short trusted header line (`## [group grp_…]` or
@@ -2063,12 +2065,17 @@ fn render_and_flush_feed_output(
             let entry = match item.payload {
                 SelectedItemPayload::Public(page_item) => {
                     let framed = frame_post_page_item(*page_item, opts.unsafe_raw)?;
+                    let mut item_val = serde_json::to_value(&framed).internal_err()?;
+                    crate::cmd_posts::attach_post_page_item_poll_json_field(
+                        &mut item_val,
+                        &framed.post,
+                    );
                     json!({
                         "event_id": item.event_id,
                         "source_sid": item.source_sid,
                         "source_kind": item.source_kind.as_str(),
                         "source_ref": item.source_ref,
-                        "item": framed,
+                        "item": item_val,
                     })
                 }
                 SelectedItemPayload::Private(val) => json!({

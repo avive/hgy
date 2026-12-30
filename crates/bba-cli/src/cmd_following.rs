@@ -12,7 +12,7 @@
 //! `PUT /v1/state/mutes` under optimistic CAS.
 
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_mutes::mutate_mutes_state;
 use crate::cmd_posts::{
     DEFAULT_POSTS_LIMIT, PostsCursorArg, PostsQueryParams, build_posts_query_path,
@@ -367,7 +367,8 @@ pub(crate) async fn run_following_read(
         if opts.json_output {
             let marked = filtered_ids.contains(&item.post.id);
             let framed = frame_post_page_item(item, opts.unsafe_raw)?;
-            let mut obj = serde_json::to_value(&framed).unwrap_or_else(|_| json!({}));
+            let mut obj = serde_json::to_value(&framed).internal_err()?;
+            crate::cmd_posts::attach_post_page_item_poll_json_field(&mut obj, &framed.post);
             if let Some(map) = obj.as_object_mut() {
                 map.insert("muted".to_string(), Value::Bool(is_muted));
                 map.insert("silent".to_string(), Value::Bool(is_silent));

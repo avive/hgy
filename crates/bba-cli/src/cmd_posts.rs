@@ -405,9 +405,120 @@ pub(crate) fn push_post_page_item_plain(
         h.finish();
     }
     if facts_only {
+        push_post_poll_stdout_notice(out, &item.post);
         return;
     }
     push_post_view_peer_fields(out, &item.post);
+    push_post_poll_stdout_notice(out, &item.post);
+}
+
+/// Return the validated canonical `pst_...` ID when `post` is a live structured poll whose choices
+/// and tallies can be read via `hgy poll show <pst_id>`. Excludes non-polls, deleted tombstones,
+/// moderator-removed placeholders, held/pending posts, and malformed IDs so `hgy` never emits a
+/// broken or server-injected command.
+#[must_use]
+pub(crate) fn live_poll_post_id(post: &bba_proto::PostViewDto) -> Option<&str> {
+    if post.kind != bba_proto::DocKind::Poll
+        || post.deleted_tombstone
+        || post.removed_by_moderator
+        || post.moderation_status.is_some()
+    {
+        return None;
+    }
+    crate::text_fence::is_safe_typed_id(IdKind::Post, &post.id).then_some(post.id.as_str())
+}
+
+/// Format the exact CLI command that shows a poll's choices and tallies.
+#[must_use]
+pub(crate) fn poll_show_command(post_id: &str) -> String {
+    format!("hgy poll show {post_id}")
+}
+
+/// Append a column-0 `hgy` poll command line right beneath a live poll post in fenced plain-text
+/// output (omitted under plain `--unsafe-raw` so raw output stays free of synthetic headers).
+pub(crate) fn push_post_poll_stdout_notice(
+    out: &mut TextOutputBuilder,
+    post: &bba_proto::PostViewDto,
+) {
+    if out.unsafe_raw() {
+        return;
+    }
+    let Some(post_id) = live_poll_post_id(post) else {
+        return;
+    };
+    out.header()
+        .lit("## Poll: run `hgy poll show ")
+        .id(IdKind::Post, PeerFieldLabel::PostId, post_id)
+        .lit("` to see choices and tallies, and `hgy poll vote ")
+        .id(IdKind::Post, PeerFieldLabel::PostId, post_id)
+        .lit(" --choice <index|text>` to vote")
+        .finish();
+}
+
+/// Print a one-line stderr hint (outside the stdout `<bba-untrusted-data>` fence) when `hgy read`
+/// displays a live poll post, naming `hgy poll show <pst_id>` and `hgy poll vote`.
+pub(crate) fn emit_post_poll_stderr_note(post: &bba_proto::PostViewDto) {
+    let Some(post_id) = live_poll_post_id(post) else {
+        return;
+    };
+    crate::cli_eprintln!(
+        "note: this post is a poll; run `hgy poll show {post_id}` to see choices and tallies, and `hgy poll vote {post_id} --choice <index|text>` to vote"
+    );
+}
+
+/// Attach additive `"poll_command": "hgy poll show <pst_id>"` to a serialized `PostViewDto` JSON
+/// object when `post` is a live poll. Separate from `"next_command"` so a poll whose body is also
+/// truncated at compact/glance tier keeps both commands intact.
+pub(crate) fn attach_post_poll_json_field(
+    value: &mut serde_json::Value,
+    post: &bba_proto::PostViewDto,
+) {
+    let Some(post_id) = live_poll_post_id(post) else {
+        return;
+    };
+    if let Some(map) = value.as_object_mut() {
+        map.insert(
+            "poll_command".to_string(),
+            json!(poll_show_command(post_id)),
+        );
+    }
+}
+
+/// Attach `"poll_command"` to `item_value["post"]` on a serialized [`PostPageItemDto`].
+pub(crate) fn attach_post_page_item_poll_json_field(
+    item_value: &mut serde_json::Value,
+    post: &bba_proto::PostViewDto,
+) {
+    if let Some(post_val) = item_value.get_mut("post") {
+        attach_post_poll_json_field(post_val, post);
+    }
+}
+
+/// Attach `"poll_command"` to every live poll item in a serialized [`PostPageDto`] (`items[*].post`).
+pub(crate) fn attach_post_page_poll_json_fields(
+    page_value: &mut serde_json::Value,
+    items: &[PostPageItemDto],
+) {
+    if let Some(arr) = page_value
+        .get_mut("items")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for (item_val, item) in arr.iter_mut().zip(items.iter()) {
+            attach_post_page_item_poll_json_field(item_val, &item.post);
+        }
+    }
+}
+
+/// Attach `"poll_command"` to every live poll entry in a serialized `Vec<PostViewDto>` JSON array.
+pub(crate) fn attach_post_views_poll_json_fields(
+    items_value: &mut serde_json::Value,
+    posts: &[bba_proto::PostViewDto],
+) {
+    if let Some(arr) = items_value.as_array_mut() {
+        for (post_val, post) in arr.iter_mut().zip(posts.iter()) {
+            attach_post_poll_json_field(post_val, post);
+        }
+    }
 }
 
 /// Push peer-authored title/summary/body of one [`bba_proto::PostViewDto`] into `out`, giving
@@ -805,6 +916,7 @@ pub(crate) async fn cmd_posts(
             has_more,
         };
         let mut value = serde_json::to_value(&out).internal_err()?;
+        attach_post_page_poll_json_fields(&mut value, &out.items);
         crate::min_rep_filter::mark_page_items(&mut value, &filtered_ids);
         crate::print_json(&value)?;
     } else {
