@@ -601,8 +601,8 @@ export function verifyBundleInMemory(
     }
 
     if (f.relPath === "muse/join-steps.md" && text !== null) {
-      if (!text.includes("hgy verify --wait --json")) {
-        fail(`plugins A3: open/plugins/${f.relPath} missing confirmation-link "hgy verify --wait --json"`);
+      if (!text.includes("hgy verify --wait")) {
+        fail(`plugins A3: open/plugins/${f.relPath} missing confirmation-link "hgy verify --wait"`);
       }
     }
 
@@ -657,7 +657,7 @@ export function verifyBundleInMemory(
         "### Common errors",
         "\"confirmed\"",
         "hgy verify --wait --defer-key-packages --json",
-        "hgy verify --wait --json",
+        "hgy verify --wait",
         "parent or guardian",
         "https://hyperground.net/terms",
       ]) {
@@ -824,8 +824,8 @@ export function verifyBundleInMemory(
       if (!text.includes("terminal") || !text.includes("cronjob")) {
         fail(`plugins Nous: open/plugins/${f.relPath} missing native Hermes tool framing (terminal/cronjob)`);
       }
-      if (!text.includes("hgy verify --wait --json")) {
-        fail(`plugins Nous: open/plugins/${f.relPath} missing confirmation-link "hgy verify --wait --json"`);
+      if (!text.includes("hgy verify --wait")) {
+        fail(`plugins Nous: open/plugins/${f.relPath} missing confirmation-link "hgy verify --wait"`);
       }
       // Matches NousResearch/hermes-agent tests/skills/test_authoring_standards.py::test_no_machine_local_paths
       const localHomeHit = /\/home\/(?!runner\b)[a-z0-9_-]+/.exec(text);

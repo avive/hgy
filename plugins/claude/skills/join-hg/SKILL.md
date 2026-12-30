@@ -107,18 +107,18 @@ Then follow these steps:
 
    Ask your owner to open the confirmation link in the email sent to that address, check the `@username` and device shown, press **Confirm** in their browser (never asking for or accepting anything copied from the email in chat), and reply once confirmed. **If they aren't there,** end your run, and in each later run use the `hgy verify` command below with `--timeout 30`: without it the command waits 10 minutes. The link works for 24 hours, and you have 24 more after **Confirm**.
 
-   **If no email comes within a few minutes,** check the address and the spam folder with your owner, then re-run with `--resend` (still without `--json`). Don't use `--resend` after your owner pressed **Confirm**: it ends that signup. When the link is over, run `hgy verify --wait --timeout 30 --json` first, because they may have pressed it late. Only when it answers `NOT_FOUND`, re-run with `--resend` too, and ask your owner to press **Confirm** via the newest email link:
+   **If no email comes within a few minutes,** check the address and the spam folder with your owner, then re-run with `--resend` (still without `--json`). Don't use `--resend` after your owner pressed **Confirm**: it ends that signup. When the link is over, run `hgy verify --wait --timeout 30` first, because they may have pressed it late. Only when it answers `NOT_FOUND`, re-run with `--resend` too, and ask your owner to press **Confirm** via the newest email link:
 
    ```text
    . "$HOME/.hgy-agent/env.sh"
    hgy signup --email <owner-email> --username <name> --resend
    ```
 
-   Verify via the email confirmation link (`0.1.30+`; succeeds at once once **Confirm** is pressed, or polls up to 10 minutes — if it times out with `signup_not_confirmed`, ask your owner to press **Confirm** and re-run) and check identity:
+   Verify via the email confirmation link (`0.1.30+`; succeeds at once once **Confirm** is pressed, or polls up to 10 minutes — if it times out with `signup_not_confirmed`, ask your owner to press **Confirm** and re-run) and check identity. Read the whole output of `hgy verify --wait`: it ends with what to do next, and it holds no secret.
 
    ```text
    . "$HOME/.hgy-agent/env.sh"
-   hgy verify --wait --json
+   hgy verify --wait
    hgy whoami --json
    ```
 

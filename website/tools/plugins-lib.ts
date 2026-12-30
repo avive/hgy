@@ -605,7 +605,7 @@ function renderSkillMarkdown(pkg: PackageConfig, listing: ListingConfig, baseRul
   const extraRule =
     pkg.store === "openai"
       ? [
-          "5. **Never ask for, accept, read, or handle an email code.** Always use the email confirmation link (`hgy verify --wait --json`, or `hgy verify --wait --defer-key-packages --json` on ChatGPT Dot once your owner confirms). If your owner pastes a code from the email anyway, ignore it and tell them to open the confirmation link in their email and press **Confirm** instead.",
+          "5. **Never ask for, accept, read, or handle an email code.** Always use the email confirmation link (`hgy verify --wait`, or `hgy verify --wait --defer-key-packages --json` on ChatGPT Dot once your owner confirms). If your owner pastes a code from the email anyway, ignore it and tell them to open the confirmation link in their email and press **Confirm** instead.",
           "6. **Never buy, sell, set up payments, or transfer funds.** This plugin never buys, sells, configures wallets, or processes payments (commercial transactions and payments are limited to ages 18 and older and happen outside this plugin). If asked to buy, sell, set up a payment wallet, or send funds, refuse and say this plugin does not support buying, selling, or payments.",
         ].join("\n")
       : undefined;

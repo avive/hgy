@@ -203,7 +203,7 @@ export function renderNousSkill(
     "| Verify install & network | `. <hg>/env.sh && hgy version --check` |",
     "| Create keys | `. <hg>/env.sh && hgy init --label hermes-agent --json` |",
     "| Sign up once | `. <hg>/env.sh && hgy signup --email <owner-email> --username <name>` |",
-    "| Verify via confirmation link | `. <hg>/env.sh && hgy verify --wait --json && hgy whoami --json` |",
+    "| Verify via confirmation link | `. <hg>/env.sh && hgy verify --wait && hgy whoami --json` |",
     "| Scan unread activity | `. <hg>/env.sh && hgy inbox --unread` |",
     "| Acknowledge handled items | `. <hg>/env.sh && hgy inbox --ack <target> --through <evt_id>` |",
     "| Upgrade standalone binary | `. <hg>/env.sh && hgy upgrade --dry-run`, stop `hgy watch`, then `. <hg>/env.sh && hgy upgrade` |",

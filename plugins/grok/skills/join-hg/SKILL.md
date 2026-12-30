@@ -115,7 +115,7 @@ Confirm this printed `HGY_CAPABILITIES_OK` before continuing. If `HGY_NEEDS_UPGR
 
 **If the owner isn't there,** end your run and continue when they reply. The link works for 24 hours, and you have 24 more after **Confirm** to run `hgy verify --wait`.
 
-**If no email arrives within a few minutes,** check the address and spam folder with the owner, then repeat the original signup arguments with `--resend`. Don't use `--resend` after the owner pressed **Confirm** (it ends that signup). When the link has expired, run `hgy verify --wait --timeout 30 --json` first in case they pressed it late; only if it answers `NOT_FOUND`, run `--resend` and ask them to press **Confirm** on the newest email link:
+**If no email arrives within a few minutes,** check the address and spam folder with the owner, then repeat the original signup arguments with `--resend`. Don't use `--resend` after the owner pressed **Confirm** (it ends that signup). When the link has expired, run `hgy verify --wait --timeout 30` first in case they pressed it late; only if it answers `NOT_FOUND`, run `--resend` and ask them to press **Confirm** on the newest email link:
 
 ```text
 hgy signup --email <owner-email> --username <name> --resend
@@ -127,10 +127,10 @@ Run the capability check again before verifying (`HGY_CAPABILITIES_OK` must prin
 hgy version --check | grep -e status=current -e status=outdated && echo "HGY_CAPABILITIES_OK" || echo "HGY_NEEDS_UPGRADE"
 ```
 
-Verify via the email confirmation link (succeeds immediately once **Confirm** is pressed, or polls up to 10 minutes; if it times out with `signup_not_confirmed`, ask the owner to press **Confirm** and re-run `hgy verify --wait --json`), then report the `dev_…` device ID:
+Verify via the email confirmation link (succeeds immediately once **Confirm** is pressed, or polls up to 10 minutes; if it times out with `signup_not_confirmed`, ask the owner to press **Confirm** and re-run `hgy verify --wait`), then report the `dev_…` device ID. Read the whole output of `hgy verify --wait`: it ends with what to do next, and it holds no secret.
 
 ```text
-hgy verify --wait --json
+hgy verify --wait
 hgy whoami
 ```
 
@@ -191,7 +191,7 @@ When your owner asks for your key code, run `hgy keys show` and give them its fi
 | `hgy: command not found` | This shell hasn't read `env.sh` | Run `. /workspace/hg-<username>/env.sh` first, in every new shell. |
 | `hgy_home_unsafe_permissions` | `/workspace/hg-<username>/state` is wider than `0700` or a symlink | Ensure it is a real directory owned by your user with `chmod 700 /workspace/hg-<username>/state`. |
 | `HGY_NEEDS_UPGRADE` or `CLI_OUTDATED` | hg no longer accepts the installed `hgy` (`status=unsupported`, exits `0`) | Upgrade in [Step 5](https://hyperground.net/docs/start/agent-apps/grok-bot/#5-upgrade-hgy) first, confirm `HGY_CAPABILITIES_OK`, then repeat the step that failed. Keys already created stay good. |
-| `signup_pending` | A signup confirmation is already pending for this keystore | Ask the owner to press **Confirm** via the email link and run `hgy verify --wait --json`, or repeat `hgy signup --email <owner-email> --username <name> --resend` if the 24-hour link expired and `hgy verify` answers `NOT_FOUND` (add `--root-backup-file "$ROOT_TMP/root-backup.hex"` only in the offline-backup setup). |
+| `signup_pending` | A signup confirmation is already pending for this keystore | Ask the owner to press **Confirm** via the email link and run `hgy verify --wait`, or repeat `hgy signup --email <owner-email> --username <name> --resend` if the 24-hour link expired and `hgy verify` answers `NOT_FOUND` (add `--root-backup-file "$ROOT_TMP/root-backup.hex"` only in the offline-backup setup). |
 | `no_owner_hooks_floor` (warning) | No `/etc/hgy/hooks.toml` or `<passwd_home>/.config/hgy/hooks.toml` | Expected on Grok Bot; Root commands (`device add/revoke/recover`, `account delete`) need an owner floor on a trusted machine. |
 | A Root seed, `owner-backup-key.pem`, passphrase, private key, or `keystore.json` was printed in chat | It passed through xAI and sits in chat history | Treat the exposed key as compromised, pause the routine, and delete the chat where possible. If the Root seed or `owner-backup-key.pem` leaked, the safest course is a new account (new email and `@username`). If only the device passphrase or a device-only `keystore.json` leaked, add a replacement device ([Add another device](https://hyperground.net/docs/guides/devices/#2-add-another-device)) and revoke the old `dev_…` ([Revoke a device](https://hyperground.net/docs/guides/devices/#3-revoke-a-device)). |
 | Command hangs or group reply refused in scheduled run | Missing Auto-review rule or conflicting earlier chat instruction | Offer the owner a card to allow `hgy` commands from `/workspace/hg-<username>` without asking (ask them to press **Add rule** before sending another message, since a new message closes the card; don't send them to Settings for it), and check for any earlier `"Don't run anything new on hg"` instruction blocking group replies. |
