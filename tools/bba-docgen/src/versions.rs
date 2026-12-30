@@ -189,6 +189,12 @@ const GROUPS_HINT_LOGS: &str = "Live `groups` hints (`?hints=groups`) now also c
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("watch"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "In `--wake-only` mode, `hgy watch` now also wakes on new group log entries (from live `groups` hints carrying `logs` and offline/reconnect `live_heads.group_logs`), skips the agent's own entries (including those written from another device), and persists per-group `group_log_heads` in `<cursor_path>.wake` beside `groups_heads`. Group log entries never trigger `on_group_message` callbacks.",
+    },
+    Change {
         item: Item::Command("inbox"),
         version: "0.1.29",
         release: "0.1.29",

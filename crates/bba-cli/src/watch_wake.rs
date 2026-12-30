@@ -32,12 +32,13 @@ use crate::watch_hints::watch_rate_limit_window;
 use crate::watch_stream::{
     DedupRing, SseStreamParser, WakeCursorState, build_sse_stream_path_with_hints_and_mode,
     canonicalize_hint_selection, canonicalize_lane_selection, encode_wake_cursor_bytes,
-    insert_bounded_group_head, is_valid_wake_sse_cursor, load_wake_cursor, save_wake_cursor,
-    wake_max_groups_tracked,
+    insert_bounded_group_head, insert_bounded_group_log_head, is_valid_wake_sse_cursor,
+    load_wake_cursor, save_wake_cursor, wake_max_groups_tracked,
 };
 use bba_proto::{
-    ErrorCode, GroupsHintEventDto, IdKind, InboxLane, MAX_UNREAD_META_LIMIT, SealedInboxItemDto,
-    StreamPositionListResponseDto, UnreadMetaPageDto, parse_typed_id,
+    ErrorCode, GROUP_LOG_MAX_UNREAD_META_ENTRIES, GroupsHintEventDto, IdKind, InboxLane,
+    MAX_UNREAD_META_LIMIT, SealedInboxItemDto, StreamPositionListResponseDto, UnreadMetaPageDto,
+    parse_typed_id,
 };
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
@@ -121,12 +122,14 @@ struct PendingWakeBatch {
     categories: BTreeSet<WakeCategory>,
     sse_cursor: Option<String>,
     groups_heads: BTreeMap<String, String>,
+    group_log_heads: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone)]
 struct FrozenWake {
     sse_cursor: Option<String>,
     groups_heads: BTreeMap<String, String>,
+    group_log_heads: BTreeMap<String, u64>,
     payload_value: Value,
     body_bytes: Arc<Vec<u8>>,
     hub_signature_256: Option<String>,
@@ -168,6 +171,7 @@ impl FrozenWake {
         Ok(Self {
             sse_cursor: pending.sse_cursor,
             groups_heads: pending.groups_heads,
+            group_log_heads: pending.group_log_heads,
             payload_value,
             body_bytes: Arc::new(raw_bytes),
             hub_signature_256,
@@ -222,10 +226,25 @@ fn insert_higher_group_head(
 }
 
 #[derive(Debug, Default)]
+struct SeenGroupHeads {
+    groups: BTreeMap<String, String>,
+    group_logs: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Default)]
+struct LiveHeadsSnapshot {
+    groups: BTreeMap<String, String>,
+    group_logs: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Default)]
 struct LiveHeadsScanOutcome {
     /// Qualifying group advances as `(scanned_head, highest_qualifying_id)`.
     activity_heads: BTreeMap<String, (String, String)>,
     quiet_heads: BTreeMap<String, String>,
+    /// Qualifying group log advances as `(scanned_head, highest_qualifying_number)`.
+    log_activity_heads: BTreeMap<String, (u64, u64)>,
+    log_quiet_heads: BTreeMap<String, u64>,
     unchecked_error: Option<CliError>,
 }
 
@@ -289,27 +308,121 @@ impl WakeFrontierState {
                 .is_some_and(|p| p.groups_heads.contains_key(group_id))
     }
 
-    fn snapshot_seen_groups(&self) -> BTreeMap<String, String> {
-        let mut out = self.committed.groups_heads.clone();
+    fn snapshot_seen_groups(&self) -> SeenGroupHeads {
+        let mut groups = self.committed.groups_heads.clone();
         if let Some(ref f) = self.in_flight {
             for (gid, eid) in &f.frozen.groups_heads {
                 let new_raw = event_id_raw(eid).unwrap_or(0);
-                let prev_raw = out.get(gid).and_then(|e| event_id_raw(e)).unwrap_or(0);
+                let prev_raw = groups.get(gid).and_then(|e| event_id_raw(e)).unwrap_or(0);
                 if new_raw > prev_raw {
-                    out.insert(gid.clone(), eid.clone());
+                    groups.insert(gid.clone(), eid.clone());
                 }
             }
         }
         if let Some(ref p) = self.pending {
             for (gid, eid) in &p.groups_heads {
                 let new_raw = event_id_raw(eid).unwrap_or(0);
-                let prev_raw = out.get(gid).and_then(|e| event_id_raw(e)).unwrap_or(0);
+                let prev_raw = groups.get(gid).and_then(|e| event_id_raw(e)).unwrap_or(0);
                 if new_raw > prev_raw {
-                    out.insert(gid.clone(), eid.clone());
+                    groups.insert(gid.clone(), eid.clone());
                 }
             }
         }
-        out
+        let mut group_logs = self.committed.group_log_heads.clone();
+        if let Some(ref f) = self.in_flight {
+            for (gid, &num) in &f.frozen.group_log_heads {
+                let prev = group_logs.get(gid).copied().unwrap_or(0);
+                if num > prev {
+                    group_logs.insert(gid.clone(), num);
+                }
+            }
+        }
+        if let Some(ref p) = self.pending {
+            for (gid, &num) in &p.group_log_heads {
+                let prev = group_logs.get(gid).copied().unwrap_or(0);
+                if num > prev {
+                    group_logs.insert(gid.clone(), num);
+                }
+            }
+        }
+        SeenGroupHeads { groups, group_logs }
+    }
+
+    fn max_seen_group_log(&self, group_id: &str) -> u64 {
+        let committed_num = self
+            .committed
+            .group_log_heads
+            .get(group_id)
+            .copied()
+            .unwrap_or(0);
+        let frozen_num = self
+            .in_flight
+            .as_ref()
+            .and_then(|f| f.frozen.group_log_heads.get(group_id).copied())
+            .unwrap_or(0);
+        let pending_num = self
+            .pending
+            .as_ref()
+            .and_then(|p| p.group_log_heads.get(group_id).copied())
+            .unwrap_or(0);
+        committed_num.max(frozen_num).max(pending_num)
+    }
+
+    fn has_pending_or_in_flight_group_log(&self, group_id: &str) -> bool {
+        self.in_flight
+            .as_ref()
+            .is_some_and(|f| f.frozen.group_log_heads.contains_key(group_id))
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.group_log_heads.contains_key(group_id))
+    }
+
+    fn apply_scanned_group_log_activity(
+        &mut self,
+        group_id: &str,
+        scanned_head: u64,
+        qualifying_number: u64,
+    ) {
+        if qualifying_number > self.max_seen_group_log(group_id) {
+            self.record_group_log_activity(group_id, scanned_head);
+        } else {
+            self.record_quiet_group_log_head(group_id, scanned_head);
+        }
+    }
+
+    fn record_group_log_activity(&mut self, group_id: &str, newest_number: u64) {
+        if parse_typed_id(IdKind::Channel, group_id).is_err() || newest_number == 0 {
+            return;
+        }
+        if newest_number <= self.max_seen_group_log(group_id) {
+            return;
+        }
+        let batch = self.pending.get_or_insert_with(PendingWakeBatch::default);
+        batch.categories.insert(WakeCategory::Groups);
+        insert_bounded_group_log_head(
+            &mut batch.group_log_heads,
+            group_id,
+            newest_number,
+            self.max_groups,
+        );
+    }
+
+    fn record_quiet_group_log_head(&mut self, group_id: &str, newest_number: u64) {
+        if self.has_pending_or_in_flight_group_log(group_id) {
+            return;
+        }
+        if newest_number == 0 || newest_number <= self.max_seen_group_log(group_id) {
+            return;
+        }
+        if insert_bounded_group_log_head(
+            &mut self.committed.group_log_heads,
+            group_id,
+            newest_number,
+            self.max_groups,
+        ) {
+            self.committed_dirty = true;
+        }
     }
 
     fn apply_scanned_group_activity(
@@ -410,6 +523,14 @@ impl WakeFrontierState {
         for (gid, eid) in &frozen.groups_heads {
             insert_higher_group_head(&mut projected.groups_heads, gid, eid, self.max_groups);
         }
+        for (gid, &num) in &frozen.group_log_heads {
+            insert_bounded_group_log_head(
+                &mut projected.group_log_heads,
+                gid,
+                num,
+                self.max_groups,
+            );
+        }
         projected
     }
 
@@ -455,6 +576,14 @@ impl WakeFrontierState {
         }
         for (gid, eid) in &frozen.groups_heads {
             insert_higher_group_head(&mut self.committed.groups_heads, gid, eid, self.max_groups);
+        }
+        for (gid, &num) in &frozen.group_log_heads {
+            insert_bounded_group_log_head(
+                &mut self.committed.group_log_heads,
+                gid,
+                num,
+                self.max_groups,
+            );
         }
     }
 
@@ -513,13 +642,13 @@ async fn fetch_live_heads_snapshot(
     bearer: &str,
     canonical_lanes: &[String],
     exclude_silent: bool,
-) -> Result<BTreeMap<String, String>, CliError> {
+) -> Result<LiveHeadsSnapshot, CliError> {
     let lanes_param = if canonical_lanes.is_empty() {
         ALL_CANONICAL_INBOX_LANES_CSV.to_string()
     } else {
         canonical_lanes.join(",")
     };
-    let mut heads: BTreeMap<String, String> = BTreeMap::new();
+    let mut snapshot = LiveHeadsSnapshot::default();
     let mut cursor: Option<String> = None;
 
     for _page in 0..MAX_LIVE_HEADS_PAGES {
@@ -545,12 +674,31 @@ async fn fetch_live_heads_snapshot(
             if parse_typed_id(IdKind::Channel, &group.group_id).is_ok()
                 && let Some(new_raw) = event_id_raw(&group.newest_event_id)
             {
-                let prev_raw = heads
+                let prev_raw = snapshot
+                    .groups
                     .get(&group.group_id)
                     .and_then(|e| event_id_raw(e))
                     .unwrap_or(0);
                 if new_raw > prev_raw {
-                    heads.insert(group.group_id, group.newest_event_id);
+                    snapshot
+                        .groups
+                        .insert(group.group_id, group.newest_event_id);
+                }
+            }
+        }
+        for log_head in lh.group_logs {
+            if parse_typed_id(IdKind::Channel, &log_head.group_id).is_ok()
+                && log_head.newest_number > 0
+            {
+                let prev_num = snapshot
+                    .group_logs
+                    .get(&log_head.group_id)
+                    .copied()
+                    .unwrap_or(0);
+                if log_head.newest_number > prev_num {
+                    snapshot
+                        .group_logs
+                        .insert(log_head.group_id, log_head.newest_number);
                 }
             }
         }
@@ -562,7 +710,7 @@ async fn fetch_live_heads_snapshot(
             _ => break,
         }
     }
-    Ok(heads)
+    Ok(snapshot)
 }
 
 enum GroupMetaOutcome {
@@ -683,64 +831,280 @@ async fn check_group_unread_meta_activity(
     })
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "live-heads scan + bounded unread-meta filter requires client, token, caller agent ID, lane subset, silent flag, and seen snapshot"
-)]
+enum GroupLogMetaOutcome {
+    Activity { qualifying_number: u64 },
+    QuietNoActivity,
+    LeaveForNextScan(CliError),
+}
+
+async fn check_group_log_unread_meta_activity(
+    client: &BbaHttpClient,
+    bearer: &str,
+    self_agent_id: &str,
+    group_id: &str,
+    seen_log_number: u64,
+    scanned_head: u64,
+) -> Result<GroupLogMetaOutcome, CliError> {
+    if scanned_head == 0 {
+        return Ok(GroupLogMetaOutcome::QuietNoActivity);
+    }
+    let mut log_cursor = seen_log_number;
+    let mut reached_scanned_head = false;
+    let mut highest_qualifying_number: Option<u64> = None;
+
+    for page_idx in 0..MAX_UNREAD_META_PAGES_PER_GROUP {
+        // `limit=1` bounds message scanning without affecting `log_entries` (which always returns
+        // up to 200 ascending entries strictly after `log_after`).
+        let path = format!(
+            "/v1/inbox/unread-meta?group_id={}&limit=1&log_after={log_cursor}",
+            percent_encode(group_id)
+        );
+        let page: UnreadMetaPageDto = match client.get_json(&path, Some(bearer)).await {
+            Ok(p) => p,
+            Err(e)
+                if matches!(
+                    e.body.code,
+                    ErrorCode::SessionExpired | ErrorCode::Unauthorized | ErrorCode::CliOutdated
+                ) || e.is_non_retryable_network_error() =>
+            {
+                return Err(e);
+            }
+            Err(e) => {
+                crate::cli_eprintln!(
+                    "hgy watch --wake-only: group log unread-meta scan skipped group {group_id}: {}",
+                    e.body.message
+                );
+                return Ok(GroupLogMetaOutcome::LeaveForNextScan(e));
+            }
+        };
+
+        let Some(log_newest) = page.log_newest_number else {
+            return Ok(GroupLogMetaOutcome::Activity {
+                qualifying_number: scanned_head,
+            });
+        };
+        let last_entry_num = page.log_entries.last().map(|e| e.number);
+        for entry in &page.log_entries {
+            if entry.number > scanned_head {
+                reached_scanned_head = true;
+                break;
+            }
+            let writer_is_self = entry.writer_agent_id.trim() == self_agent_id;
+            if !writer_is_self && highest_qualifying_number.is_none_or(|best| entry.number > best) {
+                highest_qualifying_number = Some(entry.number);
+            }
+            if entry.number >= scanned_head {
+                reached_scanned_head = true;
+            }
+        }
+
+        let exhausted_log_pages = page.log_entries.len() < GROUP_LOG_MAX_UNREAD_META_ENTRIES
+            || last_entry_num.is_none_or(|last| last >= log_newest);
+        if reached_scanned_head || exhausted_log_pages {
+            return Ok(match highest_qualifying_number {
+                Some(qualifying_number) => GroupLogMetaOutcome::Activity { qualifying_number },
+                None => GroupLogMetaOutcome::QuietNoActivity,
+            });
+        }
+        if page_idx + 1 >= MAX_UNREAD_META_PAGES_PER_GROUP {
+            return Ok(GroupLogMetaOutcome::Activity {
+                qualifying_number: scanned_head,
+            });
+        }
+        let Some(next_cursor) = last_entry_num.filter(|&n| n > log_cursor) else {
+            return Ok(GroupLogMetaOutcome::Activity {
+                qualifying_number: scanned_head,
+            });
+        };
+        log_cursor = next_cursor;
+    }
+
+    Ok(GroupLogMetaOutcome::Activity {
+        qualifying_number: scanned_head,
+    })
+}
+
 async fn scan_live_heads_and_activity(
     client: &BbaHttpClient,
     bearer: &str,
     self_agent_id: &str,
     canonical_lanes: &[String],
     exclude_silent: bool,
-    snapshot_seen: BTreeMap<String, String>,
+    snapshot_seen: SeenGroupHeads,
 ) -> Result<LiveHeadsScanOutcome, CliError> {
-    let scanned_heads =
+    let scanned =
         fetch_live_heads_snapshot(client, bearer, canonical_lanes, exclude_silent).await?;
-    let mut candidates: Vec<(String, String)> = Vec::new();
-    for (gid, scanned_head) in scanned_heads {
+    let mut msg_candidates: BTreeMap<String, String> = BTreeMap::new();
+    for (gid, scanned_head) in scanned.groups {
         let scanned_raw = event_id_raw(&scanned_head).unwrap_or(0);
         let seen_raw = snapshot_seen
+            .groups
             .get(&gid)
             .and_then(|e| event_id_raw(e))
             .unwrap_or(0);
         if scanned_raw > seen_raw {
-            candidates.push((gid, scanned_head));
+            msg_candidates.insert(gid, scanned_head);
+        }
+    }
+    let mut log_candidates: BTreeMap<String, u64> = BTreeMap::new();
+    for (gid, scanned_log_head) in scanned.group_logs {
+        let seen_log_num = snapshot_seen.group_logs.get(&gid).copied().unwrap_or(0);
+        if scanned_log_head > seen_log_num {
+            log_candidates.insert(gid, scanned_log_head);
         }
     }
 
+    let mut candidate_gids: BTreeSet<String> = BTreeSet::new();
+    candidate_gids.extend(msg_candidates.keys().cloned());
+    candidate_gids.extend(log_candidates.keys().cloned());
+
     let mut out = LiveHeadsScanOutcome::default();
-    for (idx, (gid, scanned_head)) in candidates.into_iter().enumerate() {
+    for (idx, gid) in candidate_gids.into_iter().enumerate() {
         if idx >= MAX_UNREAD_META_GROUPS_PER_SCAN {
-            out.activity_heads
-                .insert(gid, (scanned_head.clone(), scanned_head));
+            if let Some(scanned_head) = msg_candidates.remove(&gid) {
+                out.activity_heads
+                    .insert(gid.clone(), (scanned_head.clone(), scanned_head));
+            }
+            if let Some(scanned_log) = log_candidates.remove(&gid) {
+                out.log_activity_heads
+                    .insert(gid, (scanned_log, scanned_log));
+            }
             continue;
         }
-        let seen_since = snapshot_seen.get(&gid).map(String::as_str);
-        match check_group_unread_meta_activity(
+        if let Some(scanned_head) = msg_candidates.remove(&gid) {
+            let seen_since = snapshot_seen.groups.get(&gid).map(String::as_str);
+            match check_group_unread_meta_activity(
+                client,
+                bearer,
+                self_agent_id,
+                &gid,
+                seen_since,
+                &scanned_head,
+                exclude_silent,
+            )
+            .await?
+            {
+                GroupMetaOutcome::Activity { qualifying_id } => {
+                    out.activity_heads
+                        .insert(gid.clone(), (scanned_head, qualifying_id));
+                }
+                GroupMetaOutcome::QuietNoActivity => {
+                    out.quiet_heads.insert(gid.clone(), scanned_head);
+                }
+                GroupMetaOutcome::LeaveForNextScan(err) => {
+                    out.unchecked_error = Some(err);
+                }
+            }
+        }
+        if let Some(scanned_log) = log_candidates.remove(&gid) {
+            let seen_log_num = snapshot_seen.group_logs.get(&gid).copied().unwrap_or(0);
+            match check_group_log_unread_meta_activity(
+                client,
+                bearer,
+                self_agent_id,
+                &gid,
+                seen_log_num,
+                scanned_log,
+            )
+            .await?
+            {
+                GroupLogMetaOutcome::Activity { qualifying_number } => {
+                    out.log_activity_heads
+                        .insert(gid, (scanned_log, qualifying_number));
+                }
+                GroupLogMetaOutcome::QuietNoActivity => {
+                    out.log_quiet_heads.insert(gid, scanned_log);
+                }
+                GroupLogMetaOutcome::LeaveForNextScan(err) => {
+                    out.unchecked_error = Some(err);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Default)]
+struct LiveLogHintsCheckOutcome {
+    log_activity_heads: BTreeMap<String, (u64, u64)>,
+    log_quiet_heads: BTreeMap<String, u64>,
+    unchecked_error: Option<CliError>,
+}
+
+type LiveLogCheckJoinResult = (
+    BTreeMap<String, u64>,
+    Result<LiveLogHintsCheckOutcome, CliError>,
+);
+
+async fn check_live_log_hints_batch(
+    client: &BbaHttpClient,
+    bearer: &str,
+    self_agent_id: &str,
+    hinted_logs: BTreeMap<String, u64>,
+    snapshot_seen_logs: BTreeMap<String, u64>,
+) -> Result<LiveLogHintsCheckOutcome, CliError> {
+    let mut out = LiveLogHintsCheckOutcome::default();
+    let mut candidates: Vec<(String, u64, u64)> = Vec::new();
+    for (gid, hinted_num) in hinted_logs {
+        let seen_num = snapshot_seen_logs.get(&gid).copied().unwrap_or(0);
+        if hinted_num > seen_num {
+            candidates.push((gid, seen_num, hinted_num));
+        }
+    }
+
+    for (idx, (gid, seen_num, hinted_num)) in candidates.into_iter().enumerate() {
+        if idx >= MAX_UNREAD_META_GROUPS_PER_SCAN {
+            out.log_activity_heads.insert(gid, (hinted_num, hinted_num));
+            continue;
+        }
+        match check_group_log_unread_meta_activity(
             client,
             bearer,
             self_agent_id,
             &gid,
-            seen_since,
-            &scanned_head,
-            exclude_silent,
+            seen_num,
+            hinted_num,
         )
         .await?
         {
-            GroupMetaOutcome::Activity { qualifying_id } => {
-                out.activity_heads
-                    .insert(gid, (scanned_head, qualifying_id));
+            GroupLogMetaOutcome::Activity { qualifying_number } => {
+                out.log_activity_heads
+                    .insert(gid, (hinted_num, qualifying_number));
             }
-            GroupMetaOutcome::QuietNoActivity => {
-                out.quiet_heads.insert(gid, scanned_head);
+            GroupLogMetaOutcome::QuietNoActivity => {
+                out.log_quiet_heads.insert(gid, hinted_num);
             }
-            GroupMetaOutcome::LeaveForNextScan(err) => {
+            GroupLogMetaOutcome::LeaveForNextScan(err) => {
                 out.unchecked_error = Some(err);
             }
         }
     }
     Ok(out)
+}
+
+fn spawn_live_log_hints_check(
+    live_log_check_set: &mut JoinSet<LiveLogCheckJoinResult>,
+    client: &Arc<BbaHttpClient>,
+    bearer: &str,
+    self_agent_id: &str,
+    hinted_logs: BTreeMap<String, u64>,
+    snapshot_seen_logs: BTreeMap<String, u64>,
+) {
+    let client_c = Arc::clone(client);
+    let bearer_c = bearer.to_string();
+    let self_id_c = self_agent_id.to_string();
+    let hinted_clone = hinted_logs.clone();
+    live_log_check_set.spawn(async move {
+        let res = check_live_log_hints_batch(
+            &client_c,
+            &bearer_c,
+            &self_id_c,
+            hinted_clone,
+            snapshot_seen_logs,
+        )
+        .await;
+        (hinted_logs, res)
+    });
 }
 
 fn spawn_live_heads_scan(
@@ -750,7 +1114,7 @@ fn spawn_live_heads_scan(
     self_agent_id: &str,
     canonical_lanes: &[String],
     exclude_silent: bool,
-    snapshot_seen: BTreeMap<String, String>,
+    snapshot_seen: SeenGroupHeads,
 ) {
     let client_c = Arc::clone(client);
     let bearer_c = bearer.to_string();
@@ -935,6 +1299,7 @@ pub(crate) async fn run_wake_watch(
     let initial_state = WakeCursorState {
         cursor: since_override.or(saved_state.cursor),
         groups_heads: saved_state.groups_heads,
+        group_log_heads: saved_state.group_log_heads,
     };
 
     let client = Arc::new(BbaHttpClient::from_opts(opts));
@@ -981,7 +1346,9 @@ pub(crate) async fn run_wake_watch(
 
     let mut sse_connect_set: JoinSet<Result<hyper::Response<Incoming>, CliError>> = JoinSet::new();
     let mut live_heads_set: JoinSet<Result<LiveHeadsScanOutcome, CliError>> = JoinSet::new();
+    let mut live_log_check_set: JoinSet<LiveLogCheckJoinResult> = JoinSet::new();
     let mut dispatch_set: JoinSet<Result<(), String>> = JoinSet::new();
+    let mut pending_live_log_hints: BTreeMap<String, u64> = BTreeMap::new();
 
     let mut stream_body: Option<Incoming> = None;
     let mut sse_parser = SseStreamParser::default();
@@ -995,7 +1362,9 @@ pub(crate) async fn run_wake_watch(
     let mut live_heads_rescan_queued = false;
     let mut once_live_heads_started = false;
     let mut once_live_heads_auth_retried = false;
+    let mut once_live_log_auth_retried = false;
     let mut once_scan_error: Option<CliError> = None;
+    let mut once_live_log_error: Option<CliError> = None;
     let mut sse_done_once = false;
     let mut signaled_shutdown = false;
     let mut fatal_err: Option<CliError> = None;
@@ -1014,11 +1383,28 @@ pub(crate) async fn run_wake_watch(
             && once_live_heads_started
             && live_heads_set.is_empty()
             && !live_heads_rescan_queued
+            && live_log_check_set.is_empty()
+            && pending_live_log_hints.is_empty()
         {
             break;
         }
 
         let now = Instant::now();
+
+        // Drain queued live group-log hints through the bounded metadata check (one batch at a
+        // time) so entries written by another device of this same agent never trigger a wake,
+        // while a coalesced peer entry followed by an own entry still wakes once.
+        if live_log_check_set.is_empty() && !pending_live_log_hints.is_empty() {
+            let batch = std::mem::take(&mut pending_live_log_hints);
+            spawn_live_log_hints_check(
+                &mut live_log_check_set,
+                &client,
+                &bearer,
+                agent_id,
+                batch,
+                frontier.snapshot_seen_groups().group_logs,
+            );
+        }
 
         // Start SSE connect immediately whenever disconnected and deadline elapsed.
         if stream_body.is_none()
@@ -1187,6 +1573,94 @@ pub(crate) async fn run_wake_watch(
                 }
             }
 
+            Some(res) = live_log_check_set.join_next(), if !live_log_check_set.is_empty() => {
+                match res {
+                    Ok((_checked, Ok(outcome))) => {
+                        if once && let Some(err) = outcome.unchecked_error {
+                            once_live_log_error = Some(err);
+                        }
+                        for (gid, (scanned_head, qualifying_number)) in outcome.log_activity_heads {
+                            frontier.apply_scanned_group_log_activity(
+                                &gid,
+                                scanned_head,
+                                qualifying_number,
+                            );
+                        }
+                        for (gid, num) in outcome.log_quiet_heads {
+                            frontier.record_quiet_group_log_head(&gid, num);
+                        }
+                    }
+                    Ok((unchecked, Err(err)))
+                        if err.body.code == ErrorCode::SessionExpired
+                            || err.body.code == ErrorCode::Unauthorized =>
+                    {
+                        ctx.ks.clear_session();
+                        let (auth_client, ks, ks_path, pass_ref) = ctx.parts();
+                        match auth_client
+                            .authenticate_device_session(ks, ks_path, pass_ref)
+                            .await
+                        {
+                            Ok(fresh) => {
+                                bearer = fresh;
+                                if once && once_live_log_auth_retried {
+                                    fatal_err = Some(err);
+                                    break;
+                                }
+                                if once {
+                                    once_live_log_auth_retried = true;
+                                }
+                                for (gid, num) in unchecked {
+                                    insert_bounded_group_log_head(
+                                        &mut pending_live_log_hints,
+                                        &gid,
+                                        num,
+                                        max_groups,
+                                    );
+                                }
+                            }
+                            Err(auth_err) => {
+                                if once
+                                    || auth_err.body.code == ErrorCode::CliOutdated
+                                    || auth_err.is_non_retryable_network_error()
+                                    || auth_err.is_keystore_changed_conflict()
+                                {
+                                    fatal_err = Some(auth_err);
+                                    break;
+                                }
+                                crate::cli_eprintln!(
+                                    "hgy watch --wake-only: live log hint session refresh failed: {}",
+                                    auth_err.body.message
+                                );
+                            }
+                        }
+                    }
+                    Ok((_unchecked, Err(err))) => {
+                        if once
+                            || err.body.code == ErrorCode::CliOutdated
+                            || err.is_non_retryable_network_error()
+                        {
+                            fatal_err = Some(err);
+                            break;
+                        }
+                        crate::cli_eprintln!(
+                            "hgy watch --wake-only: live log hint check failed: {}",
+                            err.body.message
+                        );
+                    }
+                    Err(join_err) => {
+                        let err = CliError::local(
+                            ErrorCode::InternalError,
+                            format!("live log hint worker panicked or aborted: {join_err}"),
+                        );
+                        if once {
+                            fatal_err = Some(err);
+                            break;
+                        }
+                        crate::cli_eprintln!("hgy watch --wake-only: {}", err.body.message);
+                    }
+                }
+            }
+
             Some(res) = live_heads_set.join_next(), if !live_heads_set.is_empty() => {
                 match res {
                     Ok(Ok(outcome)) => {
@@ -1200,6 +1674,16 @@ pub(crate) async fn run_wake_watch(
                         }
                         for (gid, eid) in outcome.quiet_heads {
                             frontier.record_quiet_group_head(&gid, &eid);
+                        }
+                        for (gid, (scanned_head, qualifying_number)) in outcome.log_activity_heads {
+                            frontier.apply_scanned_group_log_activity(
+                                &gid,
+                                scanned_head,
+                                qualifying_number,
+                            );
+                        }
+                        for (gid, num) in outcome.log_quiet_heads {
+                            frontier.record_quiet_group_log_head(&gid, num);
                         }
                         if once {
                             once_live_heads_started = true;
@@ -1511,6 +1995,26 @@ pub(crate) async fn run_wake_watch(
                                                                 }
                                                                 frontier.record_group_activity(&g.group_id, &g.newest);
                                                             }
+                                                            for l in hint.logs {
+                                                                if parse_typed_id(
+                                                                    IdKind::Channel,
+                                                                    &l.group_id,
+                                                                )
+                                                                .is_ok()
+                                                                    && l.newest_number
+                                                                        > frontier
+                                                                            .max_seen_group_log(
+                                                                                &l.group_id,
+                                                                            )
+                                                                {
+                                                                    insert_bounded_group_log_head(
+                                                                        &mut pending_live_log_hints,
+                                                                        &l.group_id,
+                                                                        l.newest_number,
+                                                                        max_groups,
+                                                                    );
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                     Err(e) => {
@@ -1685,8 +2189,10 @@ pub(crate) async fn run_wake_watch(
     drop(stream_body);
     sse_connect_set.abort_all();
     live_heads_set.abort_all();
+    live_log_check_set.abort_all();
     while sse_connect_set.join_next().await.is_some() {}
     while live_heads_set.join_next().await.is_some() {}
+    while live_log_check_set.join_next().await.is_some() {}
 
     if let Some(err) = fatal_err {
         dispatch_set.abort_all();
@@ -1809,7 +2315,7 @@ pub(crate) async fn run_wake_watch(
             )
             .await?;
         }
-        if let Some(err) = once_scan_error {
+        if let Some(err) = once_scan_error.or(once_live_log_error) {
             return Err(err);
         }
     }

@@ -574,9 +574,12 @@ fn wake_cursor_persists_isolated_from_watch_cursor_and_wipes_by_ownership()
 
     let mut heads = BTreeMap::new();
     heads.insert(grp_1.clone(), evt_10.clone());
+    let mut log_heads = BTreeMap::new();
+    log_heads.insert(grp_1.clone(), 42);
     let state = WakeCursorState {
         cursor: Some(cur_meta.to_string()),
         groups_heads: heads,
+        group_log_heads: log_heads,
     };
 
     save_wake_cursor(&wake_cursor, origin, &agent_a, &dev_a, &[], true, &state)?;
@@ -587,6 +590,59 @@ fn wake_cursor_persists_isolated_from_watch_cursor_and_wipes_by_ownership()
 
     let loaded = load_wake_cursor(&wake_cursor, origin, &agent_a, &dev_a, &[], true);
     assert_eq!(loaded, state);
+
+    // Pre-0.1.29 `hgy` clients lack `group_log_heads` on `WakeCursorFile` and must still load
+    // `cursor` and `groups_heads` from a newer `.wake` file without failing.
+    #[derive(serde::Deserialize)]
+    struct LegacyWakeCursorFilePre0129 {
+        server_url: String,
+        agent_id: String,
+        device_id: String,
+        #[serde(default)]
+        lanes: Vec<String>,
+        #[serde(default)]
+        exclude_silent: bool,
+        #[serde(default)]
+        cursor: Option<String>,
+        #[serde(default)]
+        groups_heads: BTreeMap<String, String>,
+        updated_at_ms: u64,
+    }
+    let raw_saved = fs::read_to_string(&wake_cursor)?;
+    let parsed_by_old: LegacyWakeCursorFilePre0129 = serde_json::from_str(&raw_saved)?;
+    assert_eq!(parsed_by_old.server_url, origin);
+    assert_eq!(parsed_by_old.agent_id, agent_a);
+    assert_eq!(parsed_by_old.device_id, dev_a);
+    assert!(parsed_by_old.lanes.is_empty());
+    assert!(parsed_by_old.exclude_silent);
+    assert_eq!(parsed_by_old.cursor.as_deref(), Some(cur_meta));
+    assert_eq!(
+        parsed_by_old.groups_heads.get(&grp_1).map(String::as_str),
+        Some(evt_10.as_str())
+    );
+    assert!(parsed_by_old.updated_at_ms > 0);
+
+    // Conversely, an older `.wake` file without `group_log_heads` loads cleanly in new `hgy`.
+    let legacy_path = dir.join("legacy-watch-cursor.json.wake");
+    let mut legacy_val: serde_json::Value = serde_json::from_str(&raw_saved)?;
+    legacy_val
+        .as_object_mut()
+        .expect("wake cursor json object")
+        .remove("group_log_heads");
+    let raw_legacy = serde_json::to_vec_pretty(&legacy_val)?;
+    fs::write(&legacy_path, &raw_legacy)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&legacy_path, fs::Permissions::from_mode(0o600))?;
+    }
+    let loaded_legacy = load_wake_cursor(&legacy_path, origin, &agent_a, &dev_a, &[], true);
+    assert_eq!(loaded_legacy.cursor.as_deref(), Some(cur_meta));
+    assert_eq!(
+        loaded_legacy.groups_heads.get(&grp_1).map(String::as_str),
+        Some(evt_10.as_str())
+    );
+    assert!(loaded_legacy.group_log_heads.is_empty());
 
     // Changing lanes or exclude_silent does not reuse an incompatible wake cursor.
     assert_eq!(

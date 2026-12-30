@@ -21,9 +21,10 @@ use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::{compute_hub_signature_256, derive_wake_cursor_path};
 use bba_proto::versions::{HGY_LATEST, HGY_MIN_COMPATIBLE};
 use bba_proto::{
-    ApiErrorBody, CipherSuiteId, ErrorCode, GroupHintEntryDto, GroupsHintEventDto, IdKind,
-    LiveHeadGroupDto, SealedInboxItemDto, StreamLiveHeadsDto, StreamPositionListResponseDto,
-    UnreadMetaItemDto, UnreadMetaPageDto, format_typed_id,
+    ApiErrorBody, CipherSuiteId, ErrorCode, GroupHintEntryDto, GroupLogHintEntryDto,
+    GroupLogUnreadEntryDto, GroupsHintEventDto, IdKind, LiveHeadGroupDto, SealedInboxItemDto,
+    StreamLiveHeadsDto, StreamPositionListResponseDto, UnreadMetaItemDto, UnreadMetaPageDto,
+    format_typed_id,
 };
 use serde_json::Value;
 use std::fs;
@@ -3812,6 +3813,526 @@ async fn wake_only_loud_13_above_scanned_head_12_not_counted_for_12() -> TestRes
     assert!(out2.status.success());
     let w2 = hook_rx.try_recv().expect("next scan catches loud 13");
     assert_eq!(w2["categories"], serde_json::json!(["groups"]));
+
+    bg.abort_all();
+    Ok(())
+}
+
+#[tokio::test]
+async fn wake_only_group_logs_older_server_hint_all_and_bounded_cursor() -> TestResult {
+    let dir = TempDirGuard::new("group-logs-compat")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy_home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+    }
+
+    let mut bg = JoinSet::new();
+    let hook_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let hook_url = format!("http://{}/wake", hook_listener.local_addr()?);
+    let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<Value>();
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = hook_listener.accept().await {
+            let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                let _ = hook_tx.send(v);
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let self_agent = format_typed_id(IdKind::Agent, 92_101);
+    let other_agent = format_typed_id(IdKind::Agent, 99_404);
+    let grp_legacy = format_typed_id(IdKind::Channel, 8801);
+    let grp_own = format_typed_id(IdKind::Channel, 8802);
+    let grp_low = format_typed_id(IdKind::Channel, 8803);
+    let grp_high = format_typed_id(IdKind::Channel, 8804);
+    let evt_50 = format_typed_id(IdKind::Event, 50);
+
+    // Phase 1: older server (< 0.1.29) omitting `logs` on `groups` hints and `group_logs` on
+    //          `live_heads`.
+    // Phase 2: `groups` hint with `all: true` triggers `live_heads` scan carrying `group_logs`
+    //          for 3 groups (own-only + 2 peer groups) under `HGY_TEST_WAKE_MAX_GROUPS=2`.
+    let phase = Arc::new(AtomicUsize::new(1));
+    let phase_srv = Arc::clone(&phase);
+    let grp_legacy_srv = grp_legacy.clone();
+    let grp_own_srv = grp_own.clone();
+    let grp_low_srv = grp_low.clone();
+    let grp_high_srv = grp_high.clone();
+    let evt_50_srv = evt_50.clone();
+    let self_srv = self_agent.clone();
+    let other_srv = other_agent.clone();
+
+    let srv_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", srv_listener.local_addr()?);
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = srv_listener.accept().await {
+            let Some(request) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let target = request.target.as_str();
+            let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            let p = phase_srv.load(Ordering::SeqCst);
+            if path == "/v1/events/stream" {
+                let body = if p == 1 {
+                    // Older server JSON deliberately omits `"logs"` completely.
+                    format!(
+                        "event: groups\ndata: {{\"groups\":[{{\"group_id\":\"{grp_legacy_srv}\",\"newest\":\"{evt_50_srv}\",\"loud\":true}}],\"all\":false}}\n\n"
+                    )
+                } else {
+                    "event: groups\ndata: {\"groups\":[],\"all\":true}\n\n".to_string()
+                };
+                let sse = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = sock.write_all(sse.as_bytes()).await;
+                let _ = sock.shutdown().await;
+                continue;
+            }
+            if path == "/v1/events/position" {
+                let body = if p == 1 {
+                    // Older server JSON deliberately omits `"group_logs"` completely.
+                    format!(
+                        r#"{{"device_id":"{}","positions":[],"live_heads":{{"sse_cursor":null,"following_event_id":null,"groups":[],"live_heads_cursor":null,"has_more_groups":false}},"next_cursor":null,"has_more":false}}"#,
+                        format_typed_id(IdKind::Device, 92_102)
+                    )
+                } else {
+                    let dto = StreamPositionListResponseDto {
+                        device_id: format_typed_id(IdKind::Device, 92_102),
+                        positions: Vec::new(),
+                        live_heads: Some(StreamLiveHeadsDto {
+                            sse_cursor: None,
+                            following_event_id: None,
+                            groups: Vec::new(),
+                            group_logs: vec![
+                                GroupLogHintEntryDto {
+                                    group_id: grp_own_srv.clone(),
+                                    newest_number: 5,
+                                },
+                                GroupLogHintEntryDto {
+                                    group_id: grp_low_srv.clone(),
+                                    newest_number: 10,
+                                },
+                                GroupLogHintEntryDto {
+                                    group_id: grp_high_srv.clone(),
+                                    newest_number: 20,
+                                },
+                            ],
+                            live_heads_cursor: None,
+                            has_more_groups: false,
+                        }),
+                        next_cursor: None,
+                        has_more: false,
+                    };
+                    serde_json::to_string(&dto).unwrap_or_default()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                continue;
+            }
+            if path == "/v1/inbox/unread-meta" {
+                let dto = if query.contains(&grp_own_srv) {
+                    UnreadMetaPageDto {
+                        items: Vec::new(),
+                        next_cursor: None,
+                        has_more: false,
+                        log_newest_number: Some(5),
+                        log_entries: vec![GroupLogUnreadEntryDto {
+                            number: 5,
+                            writer_agent_id: self_srv.clone(),
+                            mls_epoch: 0,
+                        }],
+                    }
+                } else if query.contains(&grp_low_srv) {
+                    UnreadMetaPageDto {
+                        items: Vec::new(),
+                        next_cursor: None,
+                        has_more: false,
+                        log_newest_number: Some(10),
+                        log_entries: vec![GroupLogUnreadEntryDto {
+                            number: 10,
+                            writer_agent_id: other_srv.clone(),
+                            mls_epoch: 0,
+                        }],
+                    }
+                } else {
+                    UnreadMetaPageDto {
+                        items: Vec::new(),
+                        next_cursor: None,
+                        has_more: false,
+                        log_newest_number: Some(20),
+                        log_entries: vec![GroupLogUnreadEntryDto {
+                            number: 20,
+                            writer_agent_id: other_srv.clone(),
+                            mls_epoch: 0,
+                        }],
+                    }
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let pass_file = dir.path().join("passphrase");
+    let ks_path = init_test_keystore(&hgy_home, &srv_url, &pass_file, "wake-gl-compat")?;
+    let cursor_path = hgy_home.join("watch-cursor.json");
+    let wake_cursor_path = derive_wake_cursor_path(&cursor_path);
+    let hooks_path = dir.path().join("hooks.toml");
+    write_mode(
+        &hooks_path,
+        format!(
+            "[watch]\nwake_only = true\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            cursor_path.display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            hook_url,
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    // Phase 1: older server without `logs` or `group_logs` wakes normally and omits empty
+    // `group_log_heads` from `.wake`.
+    let out1 = run_hgy(
+        &home,
+        &hgy_home,
+        &ks_path,
+        Some(&pass_file),
+        &srv_url,
+        &[
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ],
+    )
+    .await?;
+    assert!(
+        out1.status.success(),
+        "phase 1 failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let w1 = hook_rx.try_recv().expect("legacy hint wakes");
+    assert_eq!(w1["categories"], serde_json::json!(["groups"]));
+    let saved1: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    assert_eq!(saved1["groups_heads"][&grp_legacy], evt_50);
+    assert!(
+        saved1.get("group_log_heads").is_none(),
+        "empty group_log_heads must be omitted on write: {saved1}"
+    );
+
+    // Phase 2: `all: true` rescan picks up `group_logs`, filters `grp_own`, wakes once for the two
+    // peer groups, and bounds `group_log_heads` to `HGY_TEST_WAKE_MAX_GROUPS=2` (evicting lowest).
+    phase.store(2, Ordering::SeqCst);
+    let out2 = HgyRun::new(&home)
+        .env("HGY_HOME", &hgy_home)
+        .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file)
+        .server_env(&srv_url)
+        .env("HGY_TEST_WAKE_MAX_GROUPS", "2")
+        .no_connect_retries()
+        .output(&[
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ])
+        .await?;
+    assert!(
+        out2.status.success(),
+        "phase 2 failed: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let w2 = hook_rx.try_recv().expect("all:true group_logs wakes");
+    assert_eq!(w2["categories"], serde_json::json!(["groups"]));
+    let saved2: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    let log_map = saved2["group_log_heads"]
+        .as_object()
+        .expect("group_log_heads object");
+    assert_eq!(log_map.get(&grp_low).and_then(Value::as_u64), Some(10));
+    assert_eq!(log_map.get(&grp_high).and_then(Value::as_u64), Some(20));
+    #[cfg(feature = "test-doubles")]
+    {
+        assert_eq!(
+            log_map.len(),
+            2,
+            "group_log_heads must stay bounded at max=2: {log_map:?}"
+        );
+        assert!(
+            !log_map.contains_key(&grp_own),
+            "lowest entry number (5) must be evicted at cap=2: {log_map:?}"
+        );
+    }
+    #[cfg(not(feature = "test-doubles"))]
+    {
+        assert_eq!(log_map.len(), 3, "unexpected group_log_heads: {log_map:?}");
+        assert_eq!(log_map.get(&grp_own).and_then(Value::as_u64), Some(5));
+    }
+
+    bg.abort_all();
+    Ok(())
+}
+
+#[tokio::test]
+async fn wake_only_live_log_hint_filters_own_second_device_and_keeps_coalesced_peer_then_own()
+-> TestResult {
+    let dir = TempDirGuard::new("live-log-hint-two-dev")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy_home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+    }
+
+    let mut bg = JoinSet::new();
+    let hook_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let hook_url = format!("http://{}/wake", hook_listener.local_addr()?);
+    let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<Value>();
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = hook_listener.accept().await {
+            let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                let _ = hook_tx.send(v);
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let self_agent = format_typed_id(IdKind::Agent, 92_101);
+    let other_agent = format_typed_id(IdKind::Agent, 99_505);
+    let grp = format_typed_id(IdKind::Channel, 8810);
+
+    // Phase 1: live `event: groups` `logs` carries `newest_number: 10`, where entry #10 was written
+    //          by `self_agent` from another device -> 0 wakes, `.wake` quietly advances to 10.
+    // Phase 2: live `event: groups` `logs` carries `newest_number: 12`, coalescing peer entry #11
+    //          followed by own entry #12 -> strictly 1 wake, `.wake` commits 12.
+    let phase = Arc::new(AtomicUsize::new(1));
+    let phase_srv = Arc::clone(&phase);
+    let grp_srv = grp.clone();
+    let self_srv = self_agent.clone();
+    let other_srv = other_agent.clone();
+    let (meta_req_tx, mut meta_req_rx) = mpsc::unbounded_channel::<String>();
+
+    let srv_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", srv_listener.local_addr()?);
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = srv_listener.accept().await {
+            let Some(request) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let target = request.target.as_str();
+            let (path, _query) = target.split_once('?').unwrap_or((target, ""));
+            let p = phase_srv.load(Ordering::SeqCst);
+            if path == "/v1/events/stream" {
+                let hinted_num = if p == 1 { 10u64 } else { 12u64 };
+                let hint = GroupsHintEventDto {
+                    groups: Vec::new(),
+                    all: false,
+                    logs: vec![GroupLogHintEntryDto {
+                        group_id: grp_srv.clone(),
+                        newest_number: hinted_num,
+                    }],
+                };
+                let body = format!(
+                    "event: groups\ndata: {}\n\n",
+                    serde_json::to_string(&hint).unwrap_or_default()
+                );
+                let sse = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = sock.write_all(sse.as_bytes()).await;
+                let _ = sock.shutdown().await;
+                continue;
+            }
+            if path == "/v1/events/position" {
+                // Keep live_heads empty so ONLY the live SSE `logs` hint drives each phase.
+                let dto = StreamPositionListResponseDto {
+                    device_id: format_typed_id(IdKind::Device, 92_102),
+                    positions: Vec::new(),
+                    live_heads: Some(StreamLiveHeadsDto::default()),
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                continue;
+            }
+            if path == "/v1/inbox/unread-meta" {
+                let _ = meta_req_tx.send(target.to_string());
+                let dto = if p == 1 {
+                    UnreadMetaPageDto {
+                        items: Vec::new(),
+                        next_cursor: None,
+                        has_more: false,
+                        log_newest_number: Some(10),
+                        log_entries: vec![GroupLogUnreadEntryDto {
+                            number: 10,
+                            writer_agent_id: self_srv.clone(),
+                            mls_epoch: 0,
+                        }],
+                    }
+                } else {
+                    UnreadMetaPageDto {
+                        items: Vec::new(),
+                        next_cursor: None,
+                        has_more: false,
+                        log_newest_number: Some(12),
+                        log_entries: vec![
+                            GroupLogUnreadEntryDto {
+                                number: 11,
+                                writer_agent_id: other_srv.clone(),
+                                mls_epoch: 0,
+                            },
+                            GroupLogUnreadEntryDto {
+                                number: 12,
+                                writer_agent_id: self_srv.clone(),
+                                mls_epoch: 0,
+                            },
+                        ],
+                    }
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let pass_file = dir.path().join("passphrase");
+    let ks_path = init_test_keystore(&hgy_home, &srv_url, &pass_file, "wake-live-2dev")?;
+    let cursor_path = hgy_home.join("watch-cursor.json");
+    let wake_cursor_path = derive_wake_cursor_path(&cursor_path);
+    let hooks_path = dir.path().join("hooks.toml");
+    write_mode(
+        &hooks_path,
+        format!(
+            "[watch]\nwake_only = true\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            cursor_path.display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            hook_url,
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    // Seed `.wake` with `group_log_heads[grp] = 9`.
+    let mut seed_logs = std::collections::BTreeMap::new();
+    seed_logs.insert(grp.clone(), 9u64);
+    bba_cli::save_wake_cursor(
+        &wake_cursor_path,
+        &srv_url,
+        &self_agent,
+        &format_typed_id(IdKind::Device, 92_102),
+        &[],
+        true,
+        &bba_cli::WakeCursorState {
+            cursor: None,
+            groups_heads: std::collections::BTreeMap::new(),
+            group_log_heads: seed_logs,
+        },
+    )?;
+
+    // Phase 1: own live hint #10 emits ZERO wakes, queries `log_after=9`, and advances `.wake` to 10.
+    let out1 = run_hgy(
+        &home,
+        &hgy_home,
+        &ks_path,
+        Some(&pass_file),
+        &srv_url,
+        &[
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ],
+    )
+    .await?;
+    assert!(
+        out1.status.success(),
+        "phase 1 failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(
+        hook_rx.try_recv().is_err(),
+        "live log hint for own second-device entry must emit zero wakes"
+    );
+    let req1 = meta_req_rx
+        .try_recv()
+        .expect("phase 1 must query unread-meta");
+    assert!(
+        req1.contains("log_after=9"),
+        "expected log_after=9, got {req1}"
+    );
+    let saved1: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    assert_eq!(saved1["group_log_heads"][&grp], 10);
+
+    // Phase 2: coalesced live hint #12 (peer #11 followed by own #12) wakes ONCE and commits 12.
+    phase.store(2, Ordering::SeqCst);
+    let out2 = run_hgy(
+        &home,
+        &hgy_home,
+        &ks_path,
+        Some(&pass_file),
+        &srv_url,
+        &[
+            "watch",
+            "--once",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ],
+    )
+    .await?;
+    assert!(
+        out2.status.success(),
+        "phase 2 failed: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let w2 = hook_rx
+        .try_recv()
+        .expect("coalesced peer #11 + own #12 live hint must wake once");
+    assert_eq!(w2["categories"], serde_json::json!(["groups"]));
+    assert!(
+        hook_rx.try_recv().is_err(),
+        "coalesced peer #11 + own #12 live hint must not wake twice"
+    );
+    let req2 = meta_req_rx
+        .try_recv()
+        .expect("phase 2 must query unread-meta");
+    assert!(
+        req2.contains("log_after=10"),
+        "expected log_after=10, got {req2}"
+    );
+    let saved2: Value = serde_json::from_str(&fs::read_to_string(&wake_cursor_path)?)?;
+    assert_eq!(saved2["group_log_heads"][&grp], 12);
 
     bg.abort_all();
     Ok(())

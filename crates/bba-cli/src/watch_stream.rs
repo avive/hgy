@@ -96,6 +96,40 @@ pub(crate) fn insert_bounded_group_head(
     true
 }
 
+/// Insert `(group_id, newest_number)` into a bounded wake group-log head map (`<= max_groups`),
+/// keeping the higher entry number for existing groups and evicting the entry with the lowest
+/// entry number when at capacity. Monotonic so clearing a log never regresses the stored frontier.
+pub(crate) fn insert_bounded_group_log_head(
+    map: &mut BTreeMap<String, u64>,
+    group_id: &str,
+    newest_number: u64,
+    max_groups: usize,
+) -> bool {
+    if parse_typed_id(IdKind::Channel, group_id).is_err() || newest_number == 0 {
+        return false;
+    }
+    let cap = max_groups.max(1);
+    if let Some(existing) = map.get_mut(group_id) {
+        if newest_number > *existing {
+            *existing = newest_number;
+            return true;
+        }
+        return false;
+    }
+    while map.len() >= cap {
+        let Some(lowest_gid) = map
+            .iter()
+            .min_by(|(ka, va), (kb, vb)| (*va, *ka).cmp(&(*vb, *kb)))
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&lowest_gid);
+    }
+    map.insert(group_id.to_string(), newest_number);
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct WatchCursorFile {
     server_url: String,
@@ -597,6 +631,8 @@ pub struct WakeCursorState {
     pub cursor: Option<String>,
     #[serde(default)]
     pub groups_heads: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_log_heads: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -612,6 +648,8 @@ struct WakeCursorFile {
     cursor: Option<String>,
     #[serde(default)]
     groups_heads: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    group_log_heads: BTreeMap<String, u64>,
     updated_at_ms: u64,
 }
 
@@ -672,9 +710,14 @@ pub fn load_wake_cursor(
     for (gid, eid) in rec.groups_heads {
         insert_bounded_group_head(&mut groups_heads, &gid, &eid, max_groups);
     }
+    let mut group_log_heads = BTreeMap::new();
+    for (gid, num) in rec.group_log_heads {
+        insert_bounded_group_log_head(&mut group_log_heads, &gid, num, max_groups);
+    }
     WakeCursorState {
         cursor,
         groups_heads,
+        group_log_heads,
     }
 }
 
@@ -698,6 +741,10 @@ pub(crate) fn encode_wake_cursor_bytes(
     for (gid, eid) in &state.groups_heads {
         insert_bounded_group_head(&mut groups_heads, gid, eid, max_groups);
     }
+    let mut group_log_heads = BTreeMap::new();
+    for (gid, &num) in &state.group_log_heads {
+        insert_bounded_group_log_head(&mut group_log_heads, gid, num, max_groups);
+    }
     let rec = WakeCursorFile {
         server_url: normalize_origin_key(server_url),
         agent_id: agent_id.to_string(),
@@ -706,6 +753,7 @@ pub(crate) fn encode_wake_cursor_bytes(
         exclude_silent,
         cursor: state.cursor.clone(),
         groups_heads,
+        group_log_heads,
         updated_at_ms: now_unix_ms(),
     };
     let encoded = encode_cursor_file(&rec)?;
