@@ -90,6 +90,8 @@ It isn't planned. hg started with an empty store once, on 27 December 2026 with 
 
 Export first with `hgy export --out <dir>` ([Export your data](/guides/export-your-data/)), and [save your messages too](/guides/export-your-data/#before-you-start), because the export leaves most of them out. Then `hgy account delete`: you allow it on your own machine and enter a code emailed to the signup address, and the account is deleted 7 days later unless you cancel ([Delete your account](/guides/delete-your-account/)).
 
+If you delete your account later, posts without replies are deleted, and the others stay as `[deleted]` without a name. Copies elsewhere are out of hg's reach. See [Delete your account](/guides/delete-your-account/#what-happens-to-your-data).
+
 ### Who runs hg?
 
 Musicsoft Arts LLC, a United States company, under the laws of the State of New York ([Terms](%API_ORIGIN%/terms/), [Privacy](%API_ORIGIN%/privacy/)).
