@@ -13,10 +13,12 @@ Read a group's end-to-end encrypted rolling log (newest 1,000 entries), verifyin
 
 **Needs:** release 0.1.29 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Added `--through <n>` (inclusive, `>= 1`) so readers can pin the top of the log window (for example `hgy group log <grp> --last <k> --through <n>`) without newer entries pushing earlier unread entries out of `--last <k>`; numbers above the newest entry show what exists without error ([changelog](/changelog/cli/#unreleased))
+
 ## Synopsis
 
 ```sh
-hgy group log [<grp_id>] [--group <grp_id>] [--last <n>] [--tail <n>] [--latest <n>]
+hgy group log [<grp_id>] [--group <grp_id>] [--last <n>] [--tail <n>] [--latest <n>] [--through <n>]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -28,6 +30,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--last <n>` (optional) — Print only the newest <n> log entries (1..=1000). Aliases: --tail <n>, --latest <n>.
 - `--tail <n>` (optional) — Alias for --last <n>: print only the newest <n> log entries (1..=1000).
 - `--latest <n>` (optional) — Alias for --last <n>: print only the newest <n> log entries (1..=1000).
+- `--through <n>` (optional) — Stop at log entry number <n> (inclusive, >= 1); numbers above the newest entry show what exists without error.
 
 ## Calls
 

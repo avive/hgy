@@ -13,6 +13,8 @@ Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-con
 
 **Needs:** release 0.1.29 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** In `--unread` mode, suggested group log reads now include `--through <n>` matching the suggested `--ack log:<grp> --through <n>` so waiting outbox drains or concurrent adds cannot push unread entries out of `--last <k>`, and `--include-filtered` / `--no-filter` leave muted writers out of the group log count and ack because `hgy group log` always hides them ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.29:** `--unread` also counts readable unread group log entries (`log: N new`, `hgy group log <grp> --last <k>`, and `--ack log:<grp> --through <n>`), skipping own entries, muted writers, and older-epoch entries not held locally until resealed; plain `hgy inbox` opportunistically reseals any group's outstanding local log cache at its current epoch without moving epochs ([changelog](/changelog/cli/#release-0129))
 
 **Changed in release 0.1.29:** After printing its output, `hgy inbox` (including `--unread` and `--ack`) drains any waiting group log outbox entries (`<grp_id>.log-outbox.enc`) at each group's current MLS epoch without advancing epochs, silently skipping groups this device has no local keys for and stopping after the first network failure or timeout ([changelog](/changelog/cli/#release-0129))

@@ -13,6 +13,8 @@ Leave a group and delete this device's copy of it; a group owner who is the only
 
 **Needs:** release 0.1.19 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** When closing a group as its sole remaining member, both the `confirm_close_required` refusal and the `hgy group leave --yes` confirmation line now name the group log alongside messages and Living Documents ([changelog](/changelog/cli/#unreleased))
+
 ## Synopsis
 
 ```sh

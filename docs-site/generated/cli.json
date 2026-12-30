@@ -9070,6 +9070,16 @@
           "env": null,
           "example": "30",
           "description": "Alias for --last <n>: print only the newest <n> log entries (1..=1000)."
+        },
+        {
+          "name": "--through",
+          "value": "<n>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "412",
+          "description": "Stop at log entry number <n> (inclusive, >= 1); numbers above the newest entry show what exists without error."
         }
       ],
       "api": [
