@@ -902,14 +902,18 @@ fn inspect_existing_unpack_journal(
 /// slots) under locks BEFORE writing `.bba-bundle-unpack.in-progress` or mutating disk so profile
 /// B can never overwrite or delete profile A's existing state, while still permitting a clean
 /// same-identity recovery when `.bba-bundle-unpack.in-progress` was left by an interrupted unpack.
+///
+/// Returns the decoded local `LocalMlsStateV2` when a readable `mls-state.enc` was already
+/// present on disk so callers can reuse its `external_store_key` without running Argon2id twice.
 pub(crate) fn preflight_existing_home_ownership_for_unpack(
     layout: &UnifiedHomeLayout,
     passphrase: &[u8],
     enrolled: &EnrolledIdentity,
     incoming_slots: &std::collections::BTreeSet<&BundleSlotV1>,
-) -> Result<(), CliError> {
+) -> Result<Option<super::types::LocalMlsStateV2>, CliError> {
     let resuming_same_identity_journal =
         inspect_existing_unpack_journal(&layout.journal_path, enrolled)?;
+    let mut existing_state: Option<super::types::LocalMlsStateV2> = None;
 
     if let Some(existing_core) = read_regular_file_bounded(
         &layout.mls_state_path,
@@ -941,6 +945,7 @@ pub(crate) fn preflight_existing_home_ownership_for_unpack(
                         "bundle_identity_mismatch",
                     ));
                 }
+                existing_state = Some(state);
             }
             Err(_) if resuming_same_identity_journal => {}
             Err(e) => {
@@ -995,5 +1000,5 @@ pub(crate) fn preflight_existing_home_ownership_for_unpack(
             )?;
         }
     }
-    Ok(())
+    Ok(existing_state)
 }

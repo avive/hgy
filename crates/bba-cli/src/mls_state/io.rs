@@ -1294,6 +1294,12 @@ pub fn rotate_mls_state_for_device_recovery(
         &old_store.group_statements(),
         &new_store.group_statements(),
     );
+    // Carry over verified per-group log outboxes so waiting log entries keep their `entry_nonce`s
+    // and send once the replacement device rejoins its groups.
+    let _ = super::group_log_outbox::carry_over_all(
+        &old_store.group_log_outbox(),
+        &new_store.group_log_outbox(),
+    );
 
     // Link the previous state to its backup FIRST without removing `path`, then atomically
     // replace `path` with the staged new state in a single rename so `mls-state.enc` is never

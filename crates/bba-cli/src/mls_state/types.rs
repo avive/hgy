@@ -46,6 +46,19 @@ pub const MAX_GROUP_ANNOUNCE_FILE_BYTES: u64 = 1024 * 1024;
 pub const MAX_GROUP_NAME_FILE_BYTES: u64 = 16 * 1024;
 /// Hard file size ceiling for `<mls-state>.groups/<dev_id>/<grp_id>.statements.enc` (256 KiB).
 pub const MAX_GROUP_STATEMENTS_FILE_BYTES: u64 = 256 * 1024;
+/// Hard file size ceiling for `<mls-state>.groups/<dev_id>/<grp_id>.log-outbox.enc` (2 MiB,
+/// accommodating up to 200 merged waiting entries at up to 4 KiB each).
+pub const MAX_GROUP_LOG_OUTBOX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+/// Maximum number of waiting entries accepted by `hgy group log add` for one group's log outbox.
+pub const MAX_GROUP_LOG_OUTBOX_ENTRIES: usize = 100;
+/// Maximum number of waiting entries permitted in a single `<grp_id>.log-outbox.enc` file after
+/// merging a bundled outbox with locally queued entries during `hgy bundle unpack` (up to 100 from
+/// the bundle plus up to 100 queued locally; `group log add` remains refused until fewer than
+/// `MAX_GROUP_LOG_OUTBOX_ENTRIES` wait).
+pub const MAX_GROUP_LOG_OUTBOX_MERGED_ENTRIES: usize = 200;
+/// Hard UTF-8 byte ceiling for a single queued group-log entry (matches
+/// `bba_proto::GROUP_LOG_MAX_TEXT_BYTES = 4,000` bytes at the largest 1,000-character limit).
+pub const MAX_GROUP_LOG_OUTBOX_ENTRY_BYTES: usize = bba_proto::GROUP_LOG_MAX_TEXT_BYTES;
 /// Hard file size ceiling for `<mls-state>.groups/<dev_id>/feed-pins.enc` (256 KiB).
 pub const MAX_FEED_PINS_FILE_BYTES: u64 = 256 * 1024;
 /// Hard file size ceiling for `<mls-state>.groups/<dev_id>/dm-openings.enc` (256 KiB).
@@ -113,6 +126,7 @@ pub const MAGIC_DM_OPENINGS_V1: &[u8; 8] = b"BBADMO01";
 pub const MAGIC_FOREGROUND_READS_V1: &[u8; 8] = b"BBAFGR01";
 pub const MAGIC_GROUP_NAME_V1: &[u8; 8] = b"BBAGNM01";
 pub const MAGIC_GROUP_STATEMENTS_V1: &[u8; 8] = b"BBAGST01";
+pub const MAGIC_GROUP_LOG_OUTBOX_V1: &[u8; 8] = b"BBAGLO01";
 pub const MAGIC_BUNDLE_CLAIM_V1: &[u8; 8] = b"BBABCL01";
 
 /// Domain-separated RFC 5869 HKDF-SHA-384 salts for `<mls-state>.groups/<dev_id>/*`.
@@ -128,6 +142,7 @@ pub const HKDF_SALT_DM_OPENINGS_V1: &[u8] = b"bba-mls-dm-openings-hkdf-v1";
 pub const HKDF_SALT_FOREGROUND_READS_V1: &[u8] = b"bba-mls-foreground-reads-hkdf-v1";
 pub const HKDF_SALT_GROUP_NAME_V1: &[u8] = b"bba-mls-group-name-hkdf-v1";
 pub const HKDF_SALT_GROUP_STATEMENTS_V1: &[u8] = b"bba-mls-group-statements-hkdf-v1";
+pub const HKDF_SALT_GROUP_LOG_OUTBOX_V1: &[u8] = b"bba-mls-group-log-outbox-hkdf-v1";
 pub const HKDF_SALT_BUNDLE_CLAIM_V1: &[u8] = b"bba-mls-bundle-claim-hkdf-v1";
 
 /// Maximum wall-clock wait acquiring the sibling `.bba-mls-state.lock` advisory OS lock.
@@ -1191,6 +1206,42 @@ pub struct GroupAnnouncementVerdict {
     /// `true` when the sender held the right, the outer form fit and the reader's cap allowed it.
     pub marked: bool,
     pub created_at_ms: u64,
+}
+
+/// One queued group-log entry awaiting upload (`<grp_id>.log-outbox.enc`, `BBAGLO01`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupLogOutboxEntry {
+    /// Fresh 16-byte client-generated idempotency nonce reused across retries so server
+    /// deduplication stores the entry at most once.
+    pub entry_nonce: [u8; 16],
+    /// Fresh 32-byte per-entry salt generated alongside `entry_nonce` and preserved across retries
+    /// so a retry after a lost answer carries the same digest as the entry that landed.
+    pub salt: [u8; 32],
+    /// Sanitized, pre-send-approved UTF-8 entry text waiting to be sealed and uploaded.
+    pub text: String,
+}
+
+impl Drop for GroupLogOutboxEntry {
+    fn drop(&mut self) {
+        self.entry_nonce.zeroize();
+        self.salt.zeroize();
+        self.text.zeroize();
+    }
+}
+
+/// Encrypted per-group FIFO outbox of waiting log entries (`<grp_id>.log-outbox.enc`, `BBAGLO01`),
+/// kept apart from `mls-state.enc` so older `hgy` releases read their state unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupLogOutboxFileV1 {
+    pub schema_version: u16,
+    pub agent_id: String,
+    pub device_id: String,
+    pub trusted_origin: String,
+    pub group_id_typed: String,
+    /// Queued entries in strict FIFO write order (oldest first; `enqueue` accepts entries only
+    /// while fewer than [`MAX_GROUP_LOG_OUTBOX_ENTRIES`] wait, and a merged file after
+    /// `hgy bundle unpack` may hold up to [`MAX_GROUP_LOG_OUTBOX_MERGED_ENTRIES`]).
+    pub entries: Vec<GroupLogOutboxEntry>,
 }
 
 impl Drop for ChannelMessageSecretsFileV1 {

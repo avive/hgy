@@ -28,6 +28,7 @@ use super::bundle_guard::{
     CompanionVerifySource, format_unpack_journal, preflight_existing_home_ownership_for_unpack,
     verify_companion_bytes_owned, verify_pack_out_path_safe, verify_unified_home_layout,
 };
+use super::group_log_outbox::{HINT_GROUP_LOG_OUTBOX_CORRUPT, HINT_GROUP_LOG_OUTBOX_FULL};
 use super::group_store::{
     BUNDLE_CLAIM_FILE_NAME, MlsGroupStore, RecognizedGroupStoreFile,
     classify_recognized_group_store_file, device_groups_dir,
@@ -39,8 +40,9 @@ use super::io::{
 use super::remembered_keys::REMEMBERED_KEYS_FILE_NAME;
 use super::types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BundleClaimStateV1, BundleEntryV1, BundlePayloadV1, BundleSlotV1,
-    MAX_BUNDLE_ENTRIES, MAX_BUNDLE_FILE_BYTES, MAX_MLS_STATE_FILE_BYTES,
-    PendingKeyPackagesUploadV1, SOFT_BUNDLE_WARN_BYTES,
+    GroupLogOutboxEntry, LocalMlsStateV2, MAX_BUNDLE_ENTRIES, MAX_BUNDLE_FILE_BYTES,
+    MAX_GROUP_LOG_OUTBOX_MERGED_ENTRIES, MAX_MLS_STATE_FILE_BYTES, PendingKeyPackagesUploadV1,
+    SOFT_BUNDLE_WARN_BYTES,
 };
 use crate::CliResultExt as _;
 use crate::CmdArgRef::{Long, Short, Value};
@@ -827,7 +829,16 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
     }
     let incoming_slots: BTreeSet<&BundleSlotV1> =
         payload.entries.iter().map(|entry| &entry.slot).collect();
-    preflight_existing_home_ownership_for_unpack(&layout, pass, &enrolled, &incoming_slots)?;
+    let existing_state =
+        preflight_existing_home_ownership_for_unpack(&layout, pass, &enrolled, &incoming_slots)?;
+    let merged_log_outboxes = merge_group_log_outboxes_for_unpack(
+        opts,
+        &mls_state_path,
+        &bundled_state,
+        &verify_store,
+        &bundled_group_files,
+        existing_state.as_ref(),
+    )?;
 
     // 3. Write durable restore-in-progress journal BEFORE publishing any file.
     let journal_bytes = format_unpack_journal(&enrolled, claim.state_generation, claim.pack_seq);
@@ -870,12 +881,25 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
         let mut staged_group_files: BTreeMap<String, PathBuf> = BTreeMap::new();
         let mut staged_core: Option<PathBuf> = None;
         let mut staged_companions: BTreeMap<BundleSlotV1, PathBuf> = BTreeMap::new();
+        let mut staged_merged_outboxes: BTreeSet<String> = BTreeSet::new();
 
         for (idx, entry) in payload.entries.iter().enumerate() {
             let staged_path = stage_dir.join(format!("slot-{idx:04}.bin"));
             let data: &[u8] = match &entry.slot {
                 BundleSlotV1::GroupStoreFile(name) if name == BUNDLE_CLAIM_FILE_NAME => {
                     &sealed_claim_bytes
+                }
+                BundleSlotV1::GroupStoreFile(name)
+                    if matches!(
+                        classify_recognized_group_store_file(name),
+                        Some(RecognizedGroupStoreFile::GroupLogOutbox(_))
+                    ) =>
+                {
+                    let Some(merged) = merged_log_outboxes.get(name) else {
+                        continue;
+                    };
+                    staged_merged_outboxes.insert(name.clone());
+                    merged.as_slice()
                 }
                 _ => &entry.bytes,
             };
@@ -891,6 +915,23 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
                     staged_companions.insert(other.clone(), staged_path);
                 }
             }
+        }
+        // Also stage local-only waiting group log outboxes (groups present locally or in the
+        // bundle whose bundle had no `.log-outbox.enc` slot) so Step 5 publishes them atomically
+        // and never treats them as stale files.
+        for (extra_idx, (name, merged_bytes)) in merged_log_outboxes
+            .iter()
+            .filter(|(name, _)| !staged_merged_outboxes.contains(*name))
+            .enumerate()
+        {
+            let staged_path = stage_dir.join(format!("merged-outbox-{extra_idx:04}.bin"));
+            write_new(&staged_path, merged_bytes).map_err(|e| {
+                CliError::local(
+                    ErrorCode::InternalError,
+                    format!("stage merged group log outbox {name}: {e}"),
+                )
+            })?;
+            staged_group_files.insert(name.clone(), staged_path);
         }
         sync_parent_dir(&stage_dir)?;
 
@@ -1127,4 +1168,134 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
         }
     }
     Ok(())
+}
+
+/// Merge locally queued group-log outbox entries into the incoming bundle's outboxes under the
+/// existing unpack locks, strictly BEFORE writing `.bba-bundle-unpack.in-progress`.
+///
+/// Order: the bundle's entries first, followed by local entries whose `entry_nonce` is absent
+/// from the bundle, preserving each queue's FIFO order. Every verified non-empty local outbox
+/// sealed under this device's key is preserved regardless of whether its group appears in either
+/// `index.enc` (so repeated unpacks of a bundle older than a newly joined group, resumed unpacks
+/// after `index.enc` publish, and recovered unindexed queues never lose entries; only `leave`,
+/// `forget_group`, and `--wipe-local` remove a non-empty outbox). Merged queues up to
+/// `MAX_GROUP_LOG_OUTBOX_MERGED_ENTRIES` (200) are sealed under `verify_store` (the bundle's key)
+/// so Step 4–5 stage and publish them atomically. If a merged queue would exceed 200 entries,
+/// unpack refuses before writing the journal and changes nothing on disk. An unreadable local
+/// outbox emits a warning naming the group and never blocks unpack (and is still cleaned up as
+/// stale if absent from the bundle).
+fn merge_group_log_outboxes_for_unpack(
+    opts: &GlobalOpts,
+    mls_state_path: &Path,
+    bundled_state: &LocalMlsStateV2,
+    verify_store: &MlsGroupStore,
+    bundled_group_files: &BTreeMap<String, &[u8]>,
+    existing_state: Option<&LocalMlsStateV2>,
+) -> Result<BTreeMap<String, Vec<u8>>, CliError> {
+    let existing_store = existing_state
+        .map(|state| MlsGroupStore::from_state(mls_state_path, state))
+        .transpose()?;
+    let keys_differ = existing_state
+        .is_some_and(|state| state.external_store_key != bundled_state.external_store_key);
+
+    let verify_outbox = verify_store.group_log_outbox();
+    let existing_outbox = existing_store.as_ref().map(MlsGroupStore::group_log_outbox);
+
+    let mut candidate_groups: BTreeSet<String> = BTreeSet::new();
+    for name in bundled_group_files.keys() {
+        if let Some(RecognizedGroupStoreFile::GroupLogOutbox(canon_grp)) =
+            classify_recognized_group_store_file(name)
+        {
+            candidate_groups.insert(canon_grp);
+        }
+    }
+    for canon_grp in verify_outbox.list_group_ids()? {
+        candidate_groups.insert(canon_grp);
+    }
+
+    let mut merged_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for canon_grp in candidate_groups {
+        let file_name = format!("{canon_grp}.log-outbox.enc");
+        let bundled_entries: Vec<GroupLogOutboxEntry> =
+            if let Some(raw) = bundled_group_files.get(&file_name) {
+                let virtual_path = verify_store.device_dir().join(&file_name);
+                verify_outbox
+                    .open_raw(raw, &virtual_path, &canon_grp)
+                    .map_err(|err| {
+                        cli_err_with_hint(
+                            ErrorCode::InvalidInput,
+                            format!(
+                                "bundled group log outbox `{file_name}` is invalid: {}",
+                                err.message
+                            ),
+                            "bundle_corrupt",
+                        )
+                    })?
+                    .entries
+            } else {
+                Vec::new()
+            };
+
+        let local_path = verify_store.device_dir().join(&file_name);
+        let local_entries: Vec<GroupLogOutboxEntry> = if std::fs::symlink_metadata(&local_path)
+            .is_err()
+        {
+            Vec::new()
+        } else {
+            let read_res = match existing_outbox.as_ref() {
+                Some(local_store) => match local_store.read(&canon_grp) {
+                    Ok(opt) => Ok(opt),
+                    Err(first_err) if keys_differ => {
+                        // After an interrupted unpack that already published group files under
+                        // the bundle's key before publishing `mls-state.enc`, the on-disk
+                        // outbox is already sealed under `verify_store`.
+                        match verify_outbox.read(&canon_grp) {
+                            Ok(opt) => Ok(opt),
+                            Err(_) => Err(first_err),
+                        }
+                    }
+                    Err(first_err) => Err(first_err),
+                },
+                None => verify_outbox.read(&canon_grp),
+            };
+            match read_res {
+                Ok(Some(file)) => file.entries,
+                Ok(None) => Vec::new(),
+                Err(err) => {
+                    emit_bundle_warning(
+                        opts,
+                        &format!(
+                            "could not read local group log outbox for {canon_grp} during bundle unpack ({}); keeping only the bundle's entries",
+                            err.message
+                        ),
+                        Some(HINT_GROUP_LOG_OUTBOX_CORRUPT),
+                    );
+                    Vec::new()
+                }
+            }
+        };
+
+        let mut merged = bundled_entries;
+        let mut seen: BTreeSet<[u8; 16]> = merged.iter().map(|e| e.entry_nonce).collect();
+        for entry in local_entries {
+            if seen.insert(entry.entry_nonce) {
+                merged.push(entry);
+            }
+        }
+        if merged.len() > MAX_GROUP_LOG_OUTBOX_MERGED_ENTRIES {
+            return Err(cli_err_with_hint(
+                ErrorCode::Conflict,
+                format!(
+                    "refusing unpack: merging local and bundled group log outboxes for {canon_grp} would hold {} entries (maximum {MAX_GROUP_LOG_OUTBOX_MERGED_ENTRIES}); send waiting entries first with `hgy inbox` or `hgy group read {canon_grp} --unread` before unpacking",
+                    merged.len()
+                ),
+                HINT_GROUP_LOG_OUTBOX_FULL,
+            ));
+        }
+        if !merged.is_empty() {
+            let sealed = verify_outbox.seal_entries_bytes(&canon_grp, &merged)?;
+            merged_files.insert(file_name, sealed);
+        }
+    }
+    Ok(merged_files)
 }

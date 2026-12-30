@@ -15,6 +15,7 @@ use super::commitment_pins::{
     CommitmentPinsFileV1, HKDF_SALT_COMMITMENT_PINS_V1, MAGIC_COMMITMENT_PINS_V1,
     MAX_COMMITMENT_PINS_FILE_BYTES,
 };
+use super::group_log_outbox::{AAD_PREFIX_GROUP_LOG_OUTBOX, GroupLogOutboxStore};
 use super::group_statements_store::{AAD_PREFIX_GROUP_STATEMENTS, GroupStatementsStore};
 use super::io::{
     MlsStateLock, apply_safe_secret_open_flags, save_mls_state_core_locked, save_mls_state_locked,
@@ -32,16 +33,17 @@ use super::types::{
     ForegroundReadProgress, ForegroundReadsFileV1, GroupAnnouncementVerdictsFileV1,
     GroupNameRecordFileV1, HKDF_SALT_BUNDLE_CLAIM_V1, HKDF_SALT_CORE_TX_V1,
     HKDF_SALT_DM_OPENINGS_V1, HKDF_SALT_FEED_PINS_V1, HKDF_SALT_FOREGROUND_READS_V1,
-    HKDF_SALT_GROUP_ANNOUNCE_V1, HKDF_SALT_GROUP_INDEX_V1, HKDF_SALT_GROUP_NAME_V1,
-    HKDF_SALT_GROUP_PENDING_COMMIT_V1, HKDF_SALT_GROUP_RESET_V1, HKDF_SALT_GROUP_SECRETS_V1,
-    HKDF_SALT_GROUP_STATE_V1, HKDF_SALT_GROUP_STATEMENTS_V1, LocalMlsStateV2,
-    MAGIC_BUNDLE_CLAIM_V1, MAGIC_CORE_TX_V1, MAGIC_DM_OPENINGS_V1, MAGIC_FEED_PINS_V1,
-    MAGIC_FOREGROUND_READS_V1, MAGIC_GROUP_ANNOUNCE_V1, MAGIC_GROUP_INDEX_V1, MAGIC_GROUP_NAME_V1,
-    MAGIC_GROUP_PENDING_COMMIT_V1, MAGIC_GROUP_RESET_V1, MAGIC_GROUP_SECRETS_V1,
-    MAGIC_GROUP_STATE_V1, MAGIC_GROUP_STATEMENTS_V1, MAX_BUNDLE_CLAIM_FILE_BYTES,
-    MAX_CORE_TX_FILE_BYTES, MAX_DM_OPENINGS_FILE_BYTES, MAX_DM_OPENINGS_READ,
-    MAX_FEED_PINS_FILE_BYTES, MAX_FOREGROUND_READ_GROUPS, MAX_FOREGROUND_READS_FILE_BYTES,
-    MAX_GROUP_ANNOUNCE_FILE_BYTES, MAX_GROUP_INDEX_FILE_BYTES, MAX_GROUP_NAME_FILE_BYTES,
+    HKDF_SALT_GROUP_ANNOUNCE_V1, HKDF_SALT_GROUP_INDEX_V1, HKDF_SALT_GROUP_LOG_OUTBOX_V1,
+    HKDF_SALT_GROUP_NAME_V1, HKDF_SALT_GROUP_PENDING_COMMIT_V1, HKDF_SALT_GROUP_RESET_V1,
+    HKDF_SALT_GROUP_SECRETS_V1, HKDF_SALT_GROUP_STATE_V1, HKDF_SALT_GROUP_STATEMENTS_V1,
+    LocalMlsStateV2, MAGIC_BUNDLE_CLAIM_V1, MAGIC_CORE_TX_V1, MAGIC_DM_OPENINGS_V1,
+    MAGIC_FEED_PINS_V1, MAGIC_FOREGROUND_READS_V1, MAGIC_GROUP_ANNOUNCE_V1, MAGIC_GROUP_INDEX_V1,
+    MAGIC_GROUP_LOG_OUTBOX_V1, MAGIC_GROUP_NAME_V1, MAGIC_GROUP_PENDING_COMMIT_V1,
+    MAGIC_GROUP_RESET_V1, MAGIC_GROUP_SECRETS_V1, MAGIC_GROUP_STATE_V1, MAGIC_GROUP_STATEMENTS_V1,
+    MAX_BUNDLE_CLAIM_FILE_BYTES, MAX_CORE_TX_FILE_BYTES, MAX_DM_OPENINGS_FILE_BYTES,
+    MAX_DM_OPENINGS_READ, MAX_FEED_PINS_FILE_BYTES, MAX_FOREGROUND_READ_GROUPS,
+    MAX_FOREGROUND_READS_FILE_BYTES, MAX_GROUP_ANNOUNCE_FILE_BYTES, MAX_GROUP_INDEX_FILE_BYTES,
+    MAX_GROUP_LOG_OUTBOX_FILE_BYTES, MAX_GROUP_NAME_FILE_BYTES,
     MAX_GROUP_PENDING_COMMIT_FILE_BYTES, MAX_GROUP_RESET_FILE_BYTES, MAX_GROUP_SECRETS_FILE_BYTES,
     MAX_GROUP_STATE_FILE_BYTES, MAX_GROUP_STATEMENTS_FILE_BYTES, MLS_STATE_SCHEMA_VERSION,
     MlsStateError, PendingCommitReplayPayload, PendingLocalMlsCommit, PersistedMlsGroupState,
@@ -188,6 +190,7 @@ fn is_group_store_orphan_tmp_name(name: &str) -> bool {
             || name.starts_with(".bba-fgr-")
             || name.starts_with(".bba-gnm-")
             || name.starts_with(".bba-gst-")
+            || name.starts_with(".bba-glo-")
             || name.starts_with(".bba-cmp-")
             || name.starts_with(".bba-bcl-"))
 }
@@ -850,6 +853,27 @@ impl MlsGroupStore {
     pub fn group_statements_path(&self, group_id: &str) -> Result<PathBuf, MlsStateError> {
         let canon = canonical_group_id(group_id)?;
         Ok(self.device_dir.join(format!("{canon}.statements.enc")))
+    }
+
+    /// This device's store of per-group waiting log outboxes (`<grp_id>.log-outbox.enc`).
+    #[must_use]
+    pub fn group_log_outbox(&self) -> GroupLogOutboxStore {
+        GroupLogOutboxStore::from_store_identity(&StoreIdentity {
+            mls_state_path: &self.mls_state_path,
+            groups_root: &self.groups_root,
+            device_dir: &self.device_dir,
+            agent_id: &self.agent_id,
+            device_id: &self.device_id,
+            trusted_origin: &self.trusted_origin,
+            store_key: &self.external_store_key,
+            key_fp: self.key_fp,
+        })
+    }
+
+    /// Return `<mls-state-filename>.groups/<canonical_device_id>/<canonical_group_id>.log-outbox.enc`.
+    pub fn group_log_outbox_path(&self, group_id: &str) -> Result<PathBuf, MlsStateError> {
+        let canon = canonical_group_id(group_id)?;
+        Ok(self.device_dir.join(format!("{canon}.log-outbox.enc")))
     }
 
     /// Return `<mls-state-filename>.groups/<canonical_device_id>/index.enc`.
@@ -3074,6 +3098,7 @@ impl MlsGroupStore {
                     (self.group_announce_path(grp)?, "mls group announcements"),
                     (self.group_name_path(grp)?, "mls group name"),
                     (self.group_statements_path(grp)?, "mls group statements"),
+                    (self.group_log_outbox_path(grp)?, "mls group log outbox"),
                     (self.group_reset_path(grp)?, "mls group reset"),
                     (self.group_pending_commit_path(grp)?, "mls pending commit"),
                     (self.group_secrets_path(grp)?, "mls group secrets"),
@@ -3102,10 +3127,12 @@ impl MlsGroupStore {
         self.ensure_not_poisoned()?;
         let canon = canonical_group_id(group_id)?;
         let Some(entry) = index.groups.get_mut(&canon) else {
-            // In-place device recovery carries `<grp>.statements.enc` over before the replacement
-            // device rejoins and indexes the group; delete it on confirmed leave even without an
-            // index entry so it does not linger into later state bundles.
+            // In-place device recovery carries `<grp>.statements.enc` and `<grp>.log-outbox.enc`
+            // over before the replacement device rejoins and indexes the group; delete both on
+            // confirmed leave even without an index entry so they do not linger into later state
+            // bundles.
             self.group_statements().delete(&canon)?;
+            self.group_log_outbox().delete(&canon)?;
             state.clear_ephemeral_group_caches(&canon);
             state.clear_all_group_doc_caches(&canon);
             return Ok(());
@@ -4136,6 +4163,7 @@ pub enum RecognizedGroupStoreFile {
     GroupAnnounce(String),
     GroupName(String),
     GroupStatements(String),
+    GroupLogOutbox(String),
     FeedPins,
     CommitmentPins,
     RememberedKeys,
@@ -4209,6 +4237,12 @@ pub fn classify_recognized_group_store_file(file_name: &str) -> Option<Recognize
     if let Some(stem) = file_name.strip_suffix(".statements.enc") {
         if !stem.contains('.') && canonical_group_id(stem).ok().as_deref() == Some(stem) {
             return Some(RecognizedGroupStoreFile::GroupStatements(stem.to_string()));
+        }
+        return None;
+    }
+    if let Some(stem) = file_name.strip_suffix(".log-outbox.enc") {
+        if !stem.contains('.') && canonical_group_id(stem).ok().as_deref() == Some(stem) {
+            return Some(RecognizedGroupStoreFile::GroupLogOutbox(stem.to_string()));
         }
         return None;
     }
@@ -4506,6 +4540,41 @@ impl MlsGroupStore {
                             && f.group_id_typed == *canon_grp
                 )
             }
+            RecognizedGroupStoreFile::GroupLogOutbox(canon_grp) => {
+                if raw.len() as u64 > MAX_GROUP_LOG_OUTBOX_FILE_BYTES {
+                    return false;
+                }
+                let Ok(subkey) = self.derive_subkey(
+                    HKDF_SALT_GROUP_LOG_OUTBOX_V1,
+                    &self.group_hkdf_info(canon_grp),
+                ) else {
+                    return false;
+                };
+                let aad = build_scoped_aad(AAD_PREFIX_GROUP_LOG_OUTBOX, canon_grp, &self.key_fp);
+                // Only the record's identity is read: a record of this store whose later fields
+                // this release can't decode is still this store's own, and is wiped with it.
+                let Ok(ContainerOpenOutcome::Ok(plain)) = open_binary_container_plaintext(
+                    raw,
+                    MAGIC_GROUP_LOG_OUTBOX_V1,
+                    &self.key_fp,
+                    &subkey,
+                    &aad,
+                    path,
+                    "mls group log outbox",
+                ) else {
+                    return false;
+                };
+                matches!(
+                    postcard::take_from_bytes::<GroupStoreRecordIdentity>(&plain),
+                    Ok((f, _))
+                        if f.schema_version == EXTERNAL_GROUP_STORE_SCHEMA_VERSION
+                            && f.agent_id == self.agent_id
+                            && f.device_id == self.device_id
+                            && crate::hooks_state::normalize_origin_key(&f.trusted_origin)
+                                == expected_origin_norm
+                            && f.group_id_typed == *canon_grp
+                )
+            }
             RecognizedGroupStoreFile::GroupAnnounce(canon_grp) => {
                 if raw.len() as u64 > MAX_GROUP_ANNOUNCE_FILE_BYTES {
                     return false;
@@ -4762,6 +4831,9 @@ impl MlsGroupStore {
             RecognizedGroupStoreFile::GroupName(_) => (MAX_GROUP_NAME_FILE_BYTES, "mls group name"),
             RecognizedGroupStoreFile::GroupStatements(_) => {
                 (MAX_GROUP_STATEMENTS_FILE_BYTES, "mls group statements")
+            }
+            RecognizedGroupStoreFile::GroupLogOutbox(_) => {
+                (MAX_GROUP_LOG_OUTBOX_FILE_BYTES, "mls group log outbox")
             }
             RecognizedGroupStoreFile::GroupAnnounce(_) => {
                 (MAX_GROUP_ANNOUNCE_FILE_BYTES, "mls group announcements")
