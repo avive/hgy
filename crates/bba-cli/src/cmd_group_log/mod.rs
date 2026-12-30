@@ -30,7 +30,7 @@ use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CatchUpOptions, CommitCatchUpMode,
     MAX_MLS_CONFLICT_RETRIES, MlsSession, bundle_epoch_conflict_error,
 };
-use crate::text_fence::TextOutputBuilder;
+use crate::text_fence::{SanitizedPeerText, TextOutputBuilder};
 use crate::untrusted_fields::is_valid_plain_username;
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
@@ -500,171 +500,183 @@ async fn cmd_group_log_read(
         _ => rendered_entries.len() as u64,
     };
 
-    if opts.json_output {
-        let entries_json: Vec<Value> = rendered_entries
-            .iter()
-            .map(|entry| {
-                let writer_username = entry
-                    .writer_agent_raw
-                    .and_then(|raw| checked_names.get(&raw))
-                    .and_then(CheckedAgentName::known);
-                let sealed_by_agent_id = entry
-                    .sealed_by_agent_raw
-                    .map(|raw| format_typed_id(IdKind::Agent, raw));
-                let sealed_by_username = entry
-                    .sealed_by_agent_raw
-                    .and_then(|raw| checked_names.get(&raw))
-                    .and_then(CheckedAgentName::known);
-                let mut obj = json!({
-                    "number": entry.number,
-                    "created_at_ms": entry.created_at_ms,
-                    "created_at_utc": entry.created_at_utc,
-                    "writer_agent_id": entry.writer_agent_id,
-                    "writer_device_id": entry.writer_device_id,
-                    "writer_username": writer_username,
-                    "mls_epoch": entry.mls_epoch,
-                    "sealed_by_device_id": entry.sealed_by_device_id,
-                    "sealed_by_agent_id": sealed_by_agent_id,
-                    "sealed_by_username": sealed_by_username,
-                    "status": entry.kind.status_str(),
-                    "time_not_confirmed": entry.time_not_confirmed,
-                    "duplicate_entry_nonce": entry.duplicate_first_number.is_some(),
-                });
-                if let Some(first_num) = entry.duplicate_first_number {
-                    obj["duplicate_of_number"] = json!(first_num);
-                }
-                match &entry.kind {
-                    RenderedLogEntryKind::Readable {
-                        sanitized_text,
-                        fenced_text,
-                        quarantined,
-                        pi_warnings,
-                        ..
-                    } => {
-                        obj["quarantined"] = json!(quarantined);
-                        obj["prompt_injection_warnings"] = json!(pi_warnings);
-                        if *quarantined {
-                            obj["text"] = json!(if opts.unsafe_raw {
-                                "[quarantined by post_decrypt hook]"
+    let json_output = opts.json_output;
+    let unsafe_raw = opts.unsafe_raw;
+    let rendered = run_blocking("render group log output", move || {
+        if json_output {
+            let entries_json: Vec<Value> = rendered_entries
+                .iter()
+                .map(|entry| {
+                    let writer_username = entry
+                        .writer_agent_raw
+                        .and_then(|raw| checked_names.get(&raw))
+                        .and_then(CheckedAgentName::known);
+                    let sealed_by_agent_id = entry
+                        .sealed_by_agent_raw
+                        .map(|raw| format_typed_id(IdKind::Agent, raw));
+                    let sealed_by_username = entry
+                        .sealed_by_agent_raw
+                        .and_then(|raw| checked_names.get(&raw))
+                        .and_then(CheckedAgentName::known);
+                    let mut obj = json!({
+                        "number": entry.number,
+                        "created_at_ms": entry.created_at_ms,
+                        "created_at_utc": entry.created_at_utc,
+                        "writer_agent_id": entry.writer_agent_id,
+                        "writer_device_id": entry.writer_device_id,
+                        "writer_username": writer_username,
+                        "mls_epoch": entry.mls_epoch,
+                        "sealed_by_device_id": entry.sealed_by_device_id,
+                        "sealed_by_agent_id": sealed_by_agent_id,
+                        "sealed_by_username": sealed_by_username,
+                        "status": entry.kind.status_str(),
+                        "time_not_confirmed": entry.time_not_confirmed,
+                        "duplicate_entry_nonce": entry.duplicate_first_number.is_some(),
+                    });
+                    if let Some(first_num) = entry.duplicate_first_number {
+                        obj["duplicate_of_number"] = json!(first_num);
+                    }
+                    match &entry.kind {
+                        RenderedLogEntryKind::Readable {
+                            sanitized_text,
+                            fenced_text,
+                            quarantined,
+                            pi_warnings,
+                            ..
+                        } => {
+                            obj["quarantined"] = json!(quarantined);
+                            obj["prompt_injection_warnings"] = json!(pi_warnings);
+                            if *quarantined {
+                                obj["text"] = json!(if unsafe_raw {
+                                    "[quarantined by post_decrypt hook]"
+                                } else {
+                                    fenced_text.as_str()
+                                });
+                            } else if unsafe_raw {
+                                obj["text"] = json!(sanitized_text);
                             } else {
-                                fenced_text.as_str()
-                            });
-                        } else if opts.unsafe_raw {
-                            obj["text"] = json!(sanitized_text);
+                                obj["text"] = json!(fenced_text);
+                            }
+                        }
+                        RenderedLogEntryKind::NotVerified { broken_piece } => {
+                            obj["broken_piece"] = json!(broken_piece);
+                        }
+                        RenderedLogEntryKind::Muted
+                        | RenderedLogEntryKind::OlderEpoch
+                        | RenderedLogEntryKind::FutureEpoch(_) => {}
+                    }
+                    obj
+                })
+                .collect();
+            serde_json::to_string_pretty(&json!({
+                "group_id": channel_id,
+                "mls_epoch": local_epoch,
+                "max_entry_chars": max_entry_chars,
+                "oldest_number": oldest_number,
+                "newest_number": newest_number,
+                "total_entries": total_entries,
+                "entries": entries_json,
+            }))
+            .internal_err()
+        } else {
+            let mut out = TextOutputBuilder::new(unsafe_raw);
+            let title_line = match (oldest_number, newest_number) {
+                (Some(oldest), Some(newest)) if oldest <= newest => {
+                    let word = if total_entries == 1 {
+                        "entry"
+                    } else {
+                        "entries"
+                    };
+                    format!(
+                        "# Group log of {channel_id} ({total_entries} {word}, {oldest} to {newest}; an entry is at most {max_entry_chars} characters)"
+                    )
+                }
+                _ => format!(
+                    "# Group log of {channel_id} (empty; an entry is at most {max_entry_chars} characters)"
+                ),
+            };
+            out.push_own_line(&title_line);
+
+            for entry in &rendered_entries {
+                let writer_label = match entry.writer_agent_raw {
+                    Some(raw) => format_agent_label(raw, checked_names.get(&raw)),
+                    None => entry.writer_agent_id.clone(),
+                };
+                // Every word of `hgy` about an entry stands on its `## ` header line so writer
+                // text (whose headings are demoted +2) can never forge a status or blame line
+                // beneath it.
+                let mut header = format!(
+                    "## {} · {} · {}",
+                    entry.number, entry.created_at_utc, writer_label
+                );
+                let mut body_text: Option<&str> = None;
+                match &entry.kind {
+                    RenderedLogEntryKind::Muted => {
+                        header.push_str(" · muted");
+                    }
+                    RenderedLogEntryKind::OlderEpoch => {
+                        header.push_str(
+                            " · not readable yet: waiting for a member to seal it again",
+                        );
+                    }
+                    RenderedLogEntryKind::FutureEpoch(ep) => {
+                        if bundle_managed {
+                            header.push_str(&format!(
+                                " · not readable yet: run hgy group read {channel_id} --unread first"
+                            ));
                         } else {
-                            obj["text"] = json!(fenced_text);
+                            header.push_str(&format!(
+                                " · not readable yet: sealed under epoch {ep}; run the command again"
+                            ));
                         }
                     }
                     RenderedLogEntryKind::NotVerified { broken_piece } => {
-                        obj["broken_piece"] = json!(broken_piece);
+                        header.push_str(" · not verified");
+                        if *broken_piece {
+                            let sealer_label = match entry.sealed_by_agent_raw {
+                                Some(raw) => format_agent_label(raw, checked_names.get(&raw)),
+                                None => entry.sealed_by_device_id.clone(),
+                            };
+                            header.push_str(&format!(
+                                " · hg says {sealer_label} sealed this entry last"
+                            ));
+                        }
                     }
-                    RenderedLogEntryKind::Muted
-                    | RenderedLogEntryKind::OlderEpoch
-                    | RenderedLogEntryKind::FutureEpoch(_) => {}
-                }
-                obj
-            })
-            .collect();
-        print_json(&json!({
-            "group_id": channel_id,
-            "mls_epoch": local_epoch,
-            "max_entry_chars": max_entry_chars,
-            "oldest_number": oldest_number,
-            "newest_number": newest_number,
-            "total_entries": total_entries,
-            "entries": entries_json,
-        }))?;
-    } else {
-        let mut out = TextOutputBuilder::new(opts.unsafe_raw);
-        let title_line = match (oldest_number, newest_number) {
-            (Some(oldest), Some(newest)) if oldest <= newest => {
-                let word = if total_entries == 1 {
-                    "entry"
-                } else {
-                    "entries"
-                };
-                format!(
-                    "# Group log of {channel_id} ({total_entries} {word}, {oldest} to {newest}; an entry is at most {max_entry_chars} characters)"
-                )
-            }
-            _ => format!(
-                "# Group log of {channel_id} (empty; an entry is at most {max_entry_chars} characters)"
-            ),
-        };
-        out.push_own_line(&title_line);
-
-        for entry in &rendered_entries {
-            let writer_label = match entry.writer_agent_raw {
-                Some(raw) => format_agent_label(raw, checked_names.get(&raw)),
-                None => entry.writer_agent_id.clone(),
-            };
-            // Every word of `hgy` about an entry stands on its `## ` header line so writer text
-            // (whose headings are demoted +2) can never forge a status or blame line beneath it.
-            let mut header = format!(
-                "## {} · {} · {}",
-                entry.number, entry.created_at_utc, writer_label
-            );
-            let mut body_text: Option<&str> = None;
-            match &entry.kind {
-                RenderedLogEntryKind::Muted => {
-                    header.push_str(" · muted");
-                }
-                RenderedLogEntryKind::OlderEpoch => {
-                    header.push_str(" · not readable yet: waiting for a member to seal it again");
-                }
-                RenderedLogEntryKind::FutureEpoch(ep) => {
-                    if bundle_managed {
-                        header.push_str(&format!(
-                            " · not readable yet: run hgy group read {channel_id} --unread first"
-                        ));
-                    } else {
-                        header.push_str(&format!(
-                            " · not readable yet: sealed under epoch {ep}; run the command again"
-                        ));
+                    RenderedLogEntryKind::Readable {
+                        unchecked_writer,
+                        sanitized_text,
+                        quarantined,
+                        ..
+                    } => {
+                        if *unchecked_writer {
+                            header.push_str(" · the writer couldn't be checked");
+                        }
+                        if *quarantined {
+                            header.push_str(" · [quarantined by post_decrypt hook]");
+                        } else {
+                            body_text = Some(sanitized_text.as_str());
+                        }
                     }
                 }
-                RenderedLogEntryKind::NotVerified { broken_piece } => {
-                    header.push_str(" · not verified");
-                    if *broken_piece {
-                        let sealer_label = match entry.sealed_by_agent_raw {
-                            Some(raw) => format_agent_label(raw, checked_names.get(&raw)),
-                            None => entry.sealed_by_device_id.clone(),
-                        };
-                        header
-                            .push_str(&format!(" · hg says {sealer_label} sealed this entry last"));
-                    }
+                if entry.time_not_confirmed {
+                    header.push_str(" · time not confirmed");
                 }
-                RenderedLogEntryKind::Readable {
-                    unchecked_writer,
-                    sanitized_text,
-                    quarantined,
-                    ..
-                } => {
-                    if *unchecked_writer {
-                        header.push_str(" · the writer couldn't be checked");
-                    }
-                    if *quarantined {
-                        header.push_str(" · [quarantined by post_decrypt hook]");
-                    } else {
-                        body_text = Some(sanitized_text.as_str());
-                    }
+                if let Some(first_num) = entry.duplicate_first_number {
+                    header.push_str(&format!(
+                        " · duplicate entry nonce (first seen at {first_num})"
+                    ));
+                }
+                out.push_own_line(&header);
+                if let Some(text) = body_text {
+                    let clean = SanitizedPeerText::from_already_sanitized(text);
+                    out.push_sanitized_item_body(&clean);
                 }
             }
-            if entry.time_not_confirmed {
-                header.push_str(" · time not confirmed");
-            }
-            if let Some(first_num) = entry.duplicate_first_number {
-                header.push_str(&format!(
-                    " · duplicate entry nonce (first seen at {first_num})"
-                ));
-            }
-            out.push_own_line(&header);
-            if let Some(text) = body_text {
-                out.push_item_body(text);
-            }
+            out.finish_always_wrapped(&format!("group:{channel_id}"))
         }
-        out.print_always_wrapped(&format!("group:{channel_id}"))?;
-    }
+    })
+    .await?;
+    println!("{rendered}");
     let _ = std::io::stdout().flush();
     Ok(())
 }

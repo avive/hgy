@@ -33,9 +33,10 @@ pub(crate) async fn fetch_group_log_page(
         path.push(sep);
         path.push_str(&format!("before_number={before}"));
     }
-    ctx.send(&ApiRequest::get(&path).cap(MAX_LOG_RESPONSE_BYTES))
-        .await?
-        .decode_json()
+    let raw = ctx
+        .send(&ApiRequest::get(&path).cap(MAX_LOG_RESPONSE_BYTES))
+        .await?;
+    run_blocking("decode group log page", move || raw.decode_json()).await
 }
 
 impl MlsSession {
