@@ -4,24 +4,30 @@
 
 use bba_cli::group_statements::{local_device_proof, local_device_proof_in_worker};
 use bba_cli::keystore::LocalKeystoreState;
+use bba_cli::mls_payload_codec::{
+    InboundRenderOptions, MALFORMED_FRAMED_MESSAGE_NOTICE, RenderedMlsPayloadTolerant,
+    prepare_sealed_opening_or_note_bytes, render_inbound_sealed_opening_or_note,
+};
 use bba_cli::{
     derive_pubkey_and_sign_request_in_worker, device_signing_pubkey_in_worker,
-    sign_request_in_worker, sign_request_parts_in_worker,
+    open_dm_request_in_worker, render_dm_opening_in_worker, sign_request_in_worker,
+    sign_request_parts_in_worker,
 };
 use bba_crypto::{
     AccessPayContext, ChallengeContext, ExternalCommitContext, MultiSignedRequest, SignedRequest,
-    TargetContext, verify_ml_dsa_87,
+    TargetContext, seal_dm_request, verify_ml_dsa_87,
 };
 use bba_proto::{
     AccessAdmissionKind, AccessPlaceKind, AuthSessionRequestDto, CipherSuiteId,
-    ExternalCommitRequestDto, GroupPayMode, IdKind, PayAccessRequestDto, SignupVerifyDto,
-    VoteDirection, VoteRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
-    format_typed_id,
+    ExternalCommitRequestDto, GroupPayMode, IdKind, MlsMetadataValue, PayAccessRequestDto,
+    SEALED_MESSAGE_V3_PREFIX, SignupVerifyDto, VoteDirection, VoteRequestDto,
+    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
 };
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
+use zeroize::Zeroizing;
 
 async fn run_off_thread_and_yield<F, T>(fut: F, label: &str) -> T
 where
@@ -254,4 +260,181 @@ async fn local_device_proof_worker_runs_off_async_thread_and_preserves_none() {
     .await
     .expect("tampered certificate worker returns Ok(None)");
     assert_eq!(got_bad, None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dm_request_open_and_render_workers_run_off_async_thread() {
+    let ks = LocalKeystoreState::generate("worker-dm-recip").expect("generate recipient keystore");
+    let suite = ks.device.hpke_suite;
+    let init_id = 101;
+    let recip_id = 202;
+    let plain_note = b"hello from a verified peer";
+    let (enc, ct) = seal_dm_request(
+        init_id,
+        recip_id,
+        suite,
+        &ks.device.hpke_public_key,
+        plain_note,
+    )
+    .expect("seal plain DM request");
+
+    let (open_res, returned_enc, returned_ct) = run_off_thread_and_yield(
+        open_dm_request_in_worker(
+            init_id,
+            recip_id,
+            suite,
+            Zeroizing::new(ks.device.hpke_private_key.clone()),
+            enc.clone(),
+            ct.clone(),
+        ),
+        "open_dm_request_in_worker(valid)",
+    )
+    .await
+    .expect("open worker join succeeds");
+    assert_eq!(returned_enc, enc);
+    assert_eq!(returned_ct, ct);
+    let opened = open_res.expect("valid DM request opens");
+    assert_eq!(opened, plain_note);
+
+    // Tampered ciphertext and wrong participant AAD both stay inner CryptoError (not a worker
+    // failure) while returning enc and ct intact.
+    let mut bad_ct = ct.clone();
+    bad_ct[0] ^= 0xFF;
+    let (bad_res, bad_ret_enc, bad_ret_ct) = run_off_thread_and_yield(
+        open_dm_request_in_worker(
+            init_id,
+            recip_id,
+            suite,
+            Zeroizing::new(ks.device.hpke_private_key.clone()),
+            enc.clone(),
+            bad_ct.clone(),
+        ),
+        "open_dm_request_in_worker(tampered)",
+    )
+    .await
+    .expect("tampered open still completes worker cleanly");
+    assert!(bad_res.is_err());
+    assert_eq!(bad_ret_enc, enc);
+    assert_eq!(bad_ret_ct, bad_ct);
+
+    let (wrong_aad_res, _, _) = run_off_thread_and_yield(
+        open_dm_request_in_worker(
+            init_id,
+            recip_id + 1,
+            suite,
+            Zeroizing::new(ks.device.hpke_private_key.clone()),
+            enc,
+            ct,
+        ),
+        "open_dm_request_in_worker(wrong AAD)",
+    )
+    .await
+    .expect("wrong-AAD open still completes worker cleanly");
+    assert!(wrong_aad_res.is_err());
+
+    let source_id = format_typed_id(IdKind::Dm, 303);
+    let fence_source = format!("dm:{}", format_typed_id(IdKind::Event, 404));
+    let now_secs = 1_700_000_000;
+
+    // Plain-text DM opening renders off the async thread with identical sanitized body and fence.
+    let rendered_plain = run_off_thread_and_yield(
+        render_dm_opening_in_worker(
+            source_id.clone(),
+            fence_source.clone(),
+            Zeroizing::new(opened),
+            false,
+            Some(None),
+            now_secs,
+        ),
+        "render_dm_opening_in_worker(plain)",
+    )
+    .await
+    .expect("plain DM opening render succeeds");
+    assert_eq!(
+        rendered_plain.sanitized_body.as_deref(),
+        Some("hello from a verified peer")
+    );
+    match &rendered_plain.rendered {
+        RenderedMlsPayloadTolerant::Message(fields) => {
+            assert!(fields.fenced_body.contains("<bba-untrusted-data"));
+            assert!(fields.fenced_body.contains("hello from a verified peer"));
+        }
+        other => panic!("expected Message render for plain DM opening, got {other:?}"),
+    }
+
+    // Framed v3 DM opening with metadata renders off the async thread and matches sync output.
+    let extra = vec![(
+        "topic".to_string(),
+        MlsMetadataValue::String("worker-check".to_string()),
+    )];
+    let (_, framed_bytes) =
+        prepare_sealed_opening_or_note_bytes("structured opening body", &extra, None, None)
+            .expect("encode framed v3 opening");
+    let sync_framed = render_inbound_sealed_opening_or_note(
+        &source_id,
+        &fence_source,
+        &framed_bytes,
+        InboundRenderOptions {
+            is_group_or_stream: false,
+            self_payable_x402_address: Some(None),
+            now_secs,
+            unsafe_raw: false,
+        },
+    )
+    .expect("sync framed render succeeds");
+    let worker_framed = run_off_thread_and_yield(
+        render_dm_opening_in_worker(
+            source_id.clone(),
+            fence_source.clone(),
+            Zeroizing::new(framed_bytes),
+            false,
+            Some(None),
+            now_secs,
+        ),
+        "render_dm_opening_in_worker(framed v3)",
+    )
+    .await
+    .expect("framed v3 DM opening render succeeds");
+    assert_eq!(worker_framed.sanitized_body, sync_framed.sanitized_body);
+    assert_eq!(worker_framed.pi_warnings, sync_framed.pi_warnings);
+    assert_eq!(
+        worker_framed.sanitized_extra_fields_json,
+        sync_framed.sanitized_extra_fields_json
+    );
+    match &worker_framed.rendered {
+        RenderedMlsPayloadTolerant::Message(fields) => {
+            assert!(fields.fenced_body.contains("<bba-untrusted-data"));
+            assert!(fields.fenced_body.contains("structured opening body"));
+            assert!(fields.fenced_extra_fields.is_some());
+        }
+        other => panic!("expected Message render for framed DM opening, got {other:?}"),
+    }
+
+    // Malformed framed v3 payload yields the fixed notice without exposing raw bytes.
+    let mut malformed = SEALED_MESSAGE_V3_PREFIX.to_vec();
+    malformed.extend_from_slice(b"{not-valid-json-raw-secret");
+    let worker_malformed = run_off_thread_and_yield(
+        render_dm_opening_in_worker(
+            source_id,
+            fence_source,
+            Zeroizing::new(malformed),
+            false,
+            None,
+            now_secs,
+        ),
+        "render_dm_opening_in_worker(malformed framed v3)",
+    )
+    .await
+    .expect("malformed DM opening renders fixed notice");
+    assert_eq!(
+        worker_malformed.sanitized_body.as_deref(),
+        Some(MALFORMED_FRAMED_MESSAGE_NOTICE)
+    );
+    match &worker_malformed.rendered {
+        RenderedMlsPayloadTolerant::MalformedFramedNotice { fenced_notice } => {
+            assert!(fenced_notice.contains(MALFORMED_FRAMED_MESSAGE_NOTICE));
+            assert!(!fenced_notice.contains("not-valid-json-raw-secret"));
+        }
+        other => panic!("expected MalformedFramedNotice, got {other:?}"),
+    }
 }

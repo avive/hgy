@@ -562,6 +562,57 @@ fn open_one_item_for_local_filter(
     }
 }
 
+/// Open one cold PQ-HPKE 1:1 DM request inside a blocking worker, returning `enc` and `ct`
+/// unchanged so callers can verify the sender's statement without cloning them.
+pub async fn open_dm_request_in_worker(
+    initiator_agent_id: u64,
+    recipient_agent_id: u64,
+    suite: CipherSuiteId,
+    sk: Zeroizing<Vec<u8>>,
+    enc: Vec<u8>,
+    ct: Vec<u8>,
+) -> Result<(Result<Vec<u8>, CryptoError>, Vec<u8>, Vec<u8>), CliError> {
+    crate::blocking_io::run_blocking("open DM request", move || {
+        let open_res = open_dm_request(
+            initiator_agent_id,
+            recipient_agent_id,
+            suite,
+            &sk,
+            &enc,
+            &ct,
+        );
+        Ok((open_res, enc, ct))
+    })
+    .await
+}
+
+/// Render a verified DM request opening off the Tokio async thread.
+pub async fn render_dm_opening_in_worker(
+    source_id: String,
+    fence_source: String,
+    plain: Zeroizing<Vec<u8>>,
+    is_group_or_stream: bool,
+    self_payable_x402_address: Option<Option<String>>,
+    now_secs: u64,
+) -> Result<RenderedMlsMessageTolerant, CliError> {
+    crate::blocking_io::run_blocking("render DM opening", move || {
+        let self_addr_ref = self_payable_x402_address.as_ref().map(|opt| opt.as_deref());
+        render_inbound_sealed_opening_or_note(
+            &source_id,
+            &fence_source,
+            &plain,
+            InboundRenderOptions {
+                is_group_or_stream,
+                self_payable_x402_address: self_addr_ref,
+                now_secs,
+                unsafe_raw: false,
+            },
+        )
+        .map_err(|e| CliError::local(e.code, e.message))
+    })
+    .await
+}
+
 /// Why an inbox item wasn't opened.
 pub(crate) enum OpenItemError {
     /// A file of this device can't be used. Every item that needs it meets the same error.
@@ -860,8 +911,8 @@ impl InboxDecryptContext {
                 item.encapsulated_key_b64.as_str(),
                 item.ciphertext_b64.as_str(),
             ));
-        let enc = b64_decode(enc_b64).unwrap_or_default();
-        let ct = b64_decode(ct_b64).unwrap_or_default();
+        let mut enc = b64_decode(enc_b64).unwrap_or_default();
+        let mut ct = b64_decode(ct_b64).unwrap_or_default();
         let mut sender_agent_id: Option<String> = None;
         let mut sender_device_id: Option<String> = None;
         let mut sender_username: Option<String> = None;
@@ -1063,14 +1114,19 @@ impl InboxDecryptContext {
                         attempted_device_hpke_open = true;
                         dm_agents = direct_pair;
                         sender_agent_id = Some(format_typed_id(IdKind::Agent, init_id));
-                        open_dm_request(
+                        let sk = Zeroizing::new(ctx.ks.device.hpke_private_key.clone());
+                        let (res, returned_enc, returned_ct) = open_dm_request_in_worker(
                             init_id,
                             recip_id,
                             suite,
-                            &ctx.ks.device.hpke_private_key,
-                            &enc,
-                            &ct,
+                            sk,
+                            std::mem::take(&mut enc),
+                            std::mem::take(&mut ct),
                         )
+                        .await?;
+                        enc = returned_enc;
+                        ct = returned_ct;
+                        res
                     } else {
                         Err(CryptoError::Hpke(
                             "dm_request inbox item is missing participant metadata".to_string(),
@@ -1091,7 +1147,8 @@ impl InboxDecryptContext {
                         &ct,
                     )
                 }
-            };
+            }
+            .map(Zeroizing::new);
             if let (Ok(_), Some(agents)) = (&open_res, dm_agents) {
                 let copy = SavedDeviceSealSignItem {
                     device_id: sealed_device_id,
@@ -1115,11 +1172,9 @@ impl InboxDecryptContext {
                     Some((String::new(), false)),
                 ),
                 Ok(plain) if is_dm_request => {
-                    let plain = Zeroizing::new(plain);
-                    let sealed_decoded = decode_sealed_opening_or_note(&plain);
                     let export_strip = self.export_strip_commitments;
                     let self_addr = if let DecodedSealedOpeningOrNote::Framed(Ok(ref outcome)) =
-                        sealed_decoded
+                        decode_sealed_opening_or_note(&plain)
                     {
                         let (client, ks, _, _) = ctx.parts();
                         self.resolve_self_addr_if_commitment_needed(
@@ -1132,20 +1187,16 @@ impl InboxDecryptContext {
                     } else {
                         None
                     };
-                    let self_addr_ref = self_addr.as_ref().map(|opt| opt.as_deref());
                     let source_id = item.context_id.as_deref().unwrap_or(&item.event_id);
-                    let rendered = render_inbound_sealed_opening_or_note(
-                        source_id,
-                        &fence_source,
-                        &plain,
-                        InboundRenderOptions {
-                            is_group_or_stream: export_strip,
-                            self_payable_x402_address: self_addr_ref,
-                            now_secs: now_ms / 1_000,
-                            unsafe_raw: false,
-                        },
+                    let rendered = render_dm_opening_in_worker(
+                        source_id.to_string(),
+                        fence_source.clone(),
+                        plain,
+                        export_strip,
+                        self_addr,
+                        now_ms / 1_000,
                     )
-                    .map_err(|e| CliError::local(e.code, e.message))?;
+                    .await?;
                     let mut mute_texts = Vec::new();
                     if let Some(ref s) = rendered.sanitized_extra_fields_json {
                         mute_texts.push(s.clone());

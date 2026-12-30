@@ -231,7 +231,8 @@ pub use http_date::ServerClockAnchor;
 pub use inbox_decrypt::{
     InboxDecryptContext, is_mls_past_generation_error, is_mls_secret_reuse_or_own_error,
     mls_replay_pointer_text, mls_replay_pointer_text_for, mls_watch_pointer_text,
-    mls_watch_pointer_text_for, sealed_mls_item_for_replay,
+    mls_watch_pointer_text_for, open_dm_request_in_worker, render_dm_opening_in_worker,
+    sealed_mls_item_for_replay,
 };
 #[cfg(feature = "test-doubles")]
 pub use mls_sync::epoch_decrypt_worker_for_test;
