@@ -371,16 +371,16 @@ fn match_discreet_mutes_for_state(
 pub(crate) struct FilteredCountReasons(u8);
 
 impl FilteredCountReasons {
-    pub(crate) const OVER_200_WAITING: Self = Self(1 << 0);
+    pub(crate) const NOT_ALL_CHECKED: Self = Self(1 << 0);
     pub(crate) const QUALITY_FILTER: Self = Self(1 << 1);
     pub(crate) const SENDER_LOOKUP: Self = Self(1 << 2);
     pub(crate) const MISSING_REQUEST_FOR_QUOTES_KEY: Self = Self(1 << 3);
 
     const ENTRIES: [(u8, &'static str, &'static str); 4] = [
         (
-            Self::OVER_200_WAITING.0,
-            "over_200_waiting",
-            "more than 200 are waiting",
+            Self::NOT_ALL_CHECKED.0,
+            "not_all_checked",
+            "not all waiting items were checked",
         ),
         (
             Self::QUALITY_FILTER.0,

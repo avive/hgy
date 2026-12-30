@@ -189,7 +189,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("inbox"),
         version: "0.1.29",
         release: "0.1.29",
-        line: "In `hgy inbox --unread`, every `at most <N> unread, some may be muted or filtered` line now names why on the same line (`more than 200 are waiting`, `the Quality Filter was not checked`, `some senders were not looked up`, `a request for quotes key is missing on this device`), and `--json` adds `filtered_count_reasons` beside `count_may_include_filtered` (`over_200_waiting`, `quality_filter`, `sender_lookup`, `missing_request_for_quotes_key`). When any mute is active without `--include-filtered` or `--no-filter`, text mode prints one `Muted items are left out; --include-filtered shows them.` line at the end of the report and `--json` sets `scan.muted_excluded: true`.",
+        line: "In `hgy inbox --unread`, every `at most <N> unread, some may be muted or filtered` line now names why on the same line (`not all waiting items were checked`, `the Quality Filter was not checked`, `some senders were not looked up`, `a request for quotes key is missing on this device`), and `--json` adds `filtered_count_reasons` beside `count_may_include_filtered` (`not_all_checked`, `quality_filter`, `sender_lookup`, `missing_request_for_quotes_key`). When any mute is active without `--include-filtered` or `--no-filter`, text mode prints one `Muted items are left out; --include-filtered shows them.` line at the end of the report and `--json` sets `scan.muted_excluded: true`.",
     },
     Change {
         item: Item::Command("group pay"),

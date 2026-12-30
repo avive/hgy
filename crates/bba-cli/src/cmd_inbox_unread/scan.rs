@@ -1841,7 +1841,7 @@ pub(crate) async fn run_unread_scan(
                         pick_higher_event_id(highest_lane_event_seen.as_deref(), Some(last));
                 }
                 let tail_meta_slice: &[UnreadMetaItemDto] = if sealed_has_more {
-                    lane_reasons.add(FilteredCountReasons::OVER_200_WAITING);
+                    lane_reasons.add(FilteredCountReasons::NOT_ALL_CHECKED);
                     match sealed_last_raw {
                         Some(max_raw) => {
                             let start = lane_items[first_idx..]
@@ -1933,7 +1933,7 @@ pub(crate) async fn run_unread_scan(
                         eval.record_hidden_silent(&item.event_id);
                         continue;
                     }
-                    lane_reasons.add(FilteredCountReasons::OVER_200_WAITING);
+                    lane_reasons.add(FilteredCountReasons::NOT_ALL_CHECKED);
                     eval.record_visible(
                         &item.event_id,
                         item.silent,
