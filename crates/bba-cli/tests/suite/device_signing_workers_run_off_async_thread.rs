@@ -10,16 +10,17 @@ use bba_cli::mls_payload_codec::{
 };
 use bba_cli::{
     derive_pubkey_and_sign_request_in_worker, device_signing_pubkey_in_worker,
-    open_dm_request_in_worker, render_dm_opening_in_worker, sign_request_in_worker,
-    sign_request_parts_in_worker,
+    dm_opening_needs_wallet_lookup_in_worker, open_dm_request_in_worker,
+    render_dm_opening_in_worker, sign_request_in_worker, sign_request_parts_in_worker,
 };
 use bba_crypto::{
     AccessPayContext, ChallengeContext, ExternalCommitContext, MultiSignedRequest, SignedRequest,
     TargetContext, seal_dm_request, verify_ml_dsa_87,
 };
 use bba_proto::{
-    AccessAdmissionKind, AccessPlaceKind, AuthSessionRequestDto, CipherSuiteId,
-    ExternalCommitRequestDto, GroupPayMode, IdKind, MlsMetadataValue, PayAccessRequestDto,
+    AccessAdmissionKind, AccessPlaceKind, AuthSessionRequestDto, BASE_MAINNET_CAIP2_NETWORK,
+    BASE_MAINNET_USDC_ADDRESS, CipherSuiteId, ExternalCommitRequestDto, GroupPayMode, IdKind,
+    MlsMetadataValue, PAYMENT_COMMITMENT_TYPE, PayAccessRequestDto, PaymentCommitmentSummary,
     SEALED_MESSAGE_V3_PREFIX, SignupVerifyDto, VoteDirection, VoteRequestDto,
     WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
 };
@@ -294,7 +295,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     assert_eq!(returned_enc, enc);
     assert_eq!(returned_ct, ct);
     let opened = open_res.expect("valid DM request opens");
-    assert_eq!(opened, plain_note);
+    assert_eq!(opened.as_slice(), plain_note);
 
     // Tampered ciphertext and wrong participant AAD both stay inner CryptoError (not a worker
     // failure) while returning enc and ct intact.
@@ -336,12 +337,22 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     let fence_source = format!("dm:{}", format_typed_id(IdKind::Event, 404));
     let now_secs = 1_700_000_000;
 
+    // Wallet-check decode runs off the async thread and returns guarded bytes unchanged.
+    let (opened, plain_needs_wallet) = run_off_thread_and_yield(
+        dm_opening_needs_wallet_lookup_in_worker(opened),
+        "dm_opening_needs_wallet_lookup_in_worker(plain)",
+    )
+    .await
+    .expect("plain wallet-check worker succeeds");
+    assert!(!plain_needs_wallet);
+    assert_eq!(opened.as_slice(), plain_note);
+
     // Plain-text DM opening renders off the async thread with identical sanitized body and fence.
     let rendered_plain = run_off_thread_and_yield(
         render_dm_opening_in_worker(
             source_id.clone(),
             fence_source.clone(),
-            Zeroizing::new(opened),
+            opened,
             false,
             Some(None),
             now_secs,
@@ -370,6 +381,39 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     let (_, framed_bytes) =
         prepare_sealed_opening_or_note_bytes("structured opening body", &extra, None, None)
             .expect("encode framed v3 opening");
+    let (framed_guarded, framed_needs_wallet) = run_off_thread_and_yield(
+        dm_opening_needs_wallet_lookup_in_worker(Zeroizing::new(framed_bytes.clone())),
+        "dm_opening_needs_wallet_lookup_in_worker(framed fields)",
+    )
+    .await
+    .expect("framed fields wallet-check worker succeeds");
+    assert!(!framed_needs_wallet);
+    assert_eq!(framed_guarded.as_slice(), framed_bytes.as_slice());
+
+    let summary = PaymentCommitmentSummary {
+        commitment_type: PAYMENT_COMMITMENT_TYPE.to_string(),
+        network: BASE_MAINNET_CAIP2_NETWORK.to_string(),
+        asset: BASE_MAINNET_USDC_ADDRESS.to_string(),
+        from: "0x1111111111111111111111111111111111111111".to_string(),
+        to: "0x2222222222222222222222222222222222222222".to_string(),
+        value: "1000000".to_string(),
+        valid_after: 0,
+        valid_before: now_secs + 3_600,
+        nonce: format!("0x{}", "ab".repeat(32)),
+        for_group_owner: true,
+    };
+    let (_, commit_bytes) =
+        prepare_sealed_opening_or_note_bytes("opening with commitment", &[], None, Some(&summary))
+            .expect("encode framed v3 commitment opening");
+    let (commit_guarded, commit_needs_wallet) = run_off_thread_and_yield(
+        dm_opening_needs_wallet_lookup_in_worker(Zeroizing::new(commit_bytes.clone())),
+        "dm_opening_needs_wallet_lookup_in_worker(framed commitment)",
+    )
+    .await
+    .expect("framed commitment wallet-check worker succeeds");
+    assert!(commit_needs_wallet);
+    assert_eq!(commit_guarded.as_slice(), commit_bytes.as_slice());
+
     let sync_framed = render_inbound_sealed_opening_or_note(
         &source_id,
         &fence_source,
@@ -386,7 +430,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
         render_dm_opening_in_worker(
             source_id.clone(),
             fence_source.clone(),
-            Zeroizing::new(framed_bytes),
+            framed_guarded,
             false,
             Some(None),
             now_secs,

@@ -562,8 +562,24 @@ fn open_one_item_for_local_filter(
     }
 }
 
-/// Open one cold PQ-HPKE 1:1 DM request inside a blocking worker, returning `enc` and `ct`
-/// unchanged so callers can verify the sender's statement without cloning them.
+/// Whether `outcome` carries a syntactically valid payment commitment or summary that needs
+/// `to_is_my_address` evaluation against the agent's own published wallet address.
+fn outcome_has_valid_payment_commitment(outcome: &DecodedMlsPayloadOutcome) -> bool {
+    matches!(
+        outcome,
+        DecodedMlsPayloadOutcome::Supported(d)
+            if matches!(
+                &d.payload,
+                MlsDecodedKind::Message(m)
+                    if m.payment_commitment.as_ref().is_some_and(Result::is_ok)
+                        || m.payment_commitment_summary.as_ref().is_some_and(Result::is_ok)
+            )
+    )
+}
+
+/// Open one cold PQ-HPKE 1:1 DM request inside a blocking worker, wrapping decrypted plaintext in
+/// `Zeroizing` inside the worker and returning `enc` and `ct` unchanged so callers can verify the
+/// sender's statement without cloning them.
 pub async fn open_dm_request_in_worker(
     initiator_agent_id: u64,
     recipient_agent_id: u64,
@@ -571,7 +587,7 @@ pub async fn open_dm_request_in_worker(
     sk: Zeroizing<Vec<u8>>,
     enc: Vec<u8>,
     ct: Vec<u8>,
-) -> Result<(Result<Vec<u8>, CryptoError>, Vec<u8>, Vec<u8>), CliError> {
+) -> Result<(Result<Zeroizing<Vec<u8>>, CryptoError>, Vec<u8>, Vec<u8>), CliError> {
     crate::blocking_io::run_blocking("open DM request", move || {
         let open_res = open_dm_request(
             initiator_agent_id,
@@ -580,8 +596,26 @@ pub async fn open_dm_request_in_worker(
             &sk,
             &enc,
             &ct,
-        );
+        )
+        .map(Zeroizing::new);
         Ok((open_res, enc, ct))
+    })
+    .await
+}
+
+/// Decode a verified DM opening off the Tokio async thread to check whether it carries a
+/// syntactically valid payment commitment needing the agent's own wallet address, returning
+/// `plain` unchanged for rendering.
+pub async fn dm_opening_needs_wallet_lookup_in_worker(
+    plain: Zeroizing<Vec<u8>>,
+) -> Result<(Zeroizing<Vec<u8>>, bool), CliError> {
+    crate::blocking_io::run_blocking("inspect DM opening for wallet check", move || {
+        let needs_wallet = matches!(
+            decode_sealed_opening_or_note(&plain),
+            DecodedSealedOpeningOrNote::Framed(Ok(ref outcome))
+                if outcome_has_valid_payment_commitment(outcome)
+        );
+        Ok((plain, needs_wallet))
     })
     .await
 }
@@ -763,17 +797,7 @@ impl InboxDecryptContext {
         if is_group_or_stream || self.export_strip_commitments {
             return None;
         }
-        let has_valid_commitment = matches!(
-            outcome,
-            DecodedMlsPayloadOutcome::Supported(d)
-                if matches!(
-                    &d.payload,
-                    MlsDecodedKind::Message(m)
-                        if m.payment_commitment.as_ref().is_some_and(Result::is_ok)
-                            || m.payment_commitment_summary.as_ref().is_some_and(Result::is_ok)
-                )
-        );
-        if has_valid_commitment {
+        if outcome_has_valid_payment_commitment(outcome) {
             self.get_self_payable_x402_address(client, ks).await
         } else {
             None
@@ -1046,15 +1070,17 @@ impl InboxDecryptContext {
                         if key_suite != suite {
                             Err(CryptoError::UnsupportedSuite(suite))
                         } else {
-                            PqHpkeBox::for_suite(key_suite).and_then(|hpke| {
-                                hpke.open_oneshot(
-                                    &enc,
-                                    &HpkePrivateKey::new(sk_bytes.as_slice().to_vec()),
-                                    b"bba-rfq-quote-v1",
-                                    aad.as_bytes(),
-                                    &ct,
-                                )
-                            })
+                            PqHpkeBox::for_suite(key_suite)
+                                .and_then(|hpke| {
+                                    hpke.open_oneshot(
+                                        &enc,
+                                        &HpkePrivateKey::new(sk_bytes.as_slice().to_vec()),
+                                        b"bba-rfq-quote-v1",
+                                        aad.as_bytes(),
+                                        &ct,
+                                    )
+                                })
+                                .map(Zeroizing::new)
                         }
                     } else {
                         Err(CryptoError::Hpke(format!(
@@ -1068,15 +1094,17 @@ impl InboxDecryptContext {
                     if ctx.ks.device.hpke_suite != suite {
                         Err(CryptoError::UnsupportedSuite(suite))
                     } else {
-                        PqHpkeBox::for_suite(suite).and_then(|hpke| {
-                            hpke.open_oneshot(
-                                &enc,
-                                &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
-                                b"bba-listing-relay-v1",
-                                aad.as_bytes(),
-                                &ct,
-                            )
-                        })
+                        PqHpkeBox::for_suite(suite)
+                            .and_then(|hpke| {
+                                hpke.open_oneshot(
+                                    &enc,
+                                    &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
+                                    b"bba-listing-relay-v1",
+                                    aad.as_bytes(),
+                                    &ct,
+                                )
+                            })
+                            .map(Zeroizing::new)
                     }
                 }
                 (Some("saved_message"), Some(saved_id)) => {
@@ -1085,15 +1113,17 @@ impl InboxDecryptContext {
                     if ctx.ks.device.hpke_suite != suite {
                         Err(CryptoError::UnsupportedSuite(suite))
                     } else {
-                        PqHpkeBox::for_suite(suite).and_then(|hpke| {
-                            hpke.open_oneshot(
-                                &enc,
-                                &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
-                                b"bba-saved-msg-v1",
-                                &aad,
-                                &ct,
-                            )
-                        })
+                        PqHpkeBox::for_suite(suite)
+                            .and_then(|hpke| {
+                                hpke.open_oneshot(
+                                    &enc,
+                                    &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
+                                    b"bba-saved-msg-v1",
+                                    &aad,
+                                    &ct,
+                                )
+                            })
+                            .map(Zeroizing::new)
                     }
                 }
                 (Some("dm_request"), Some(_dm_id)) => {
@@ -1146,9 +1176,9 @@ impl InboxDecryptContext {
                         aad.as_bytes(),
                         &ct,
                     )
+                    .map(Zeroizing::new)
                 }
-            }
-            .map(Zeroizing::new);
+            };
             if let (Ok(_), Some(agents)) = (&open_res, dm_agents) {
                 let copy = SavedDeviceSealSignItem {
                     device_id: sealed_device_id,
@@ -1173,19 +1203,18 @@ impl InboxDecryptContext {
                 ),
                 Ok(plain) if is_dm_request => {
                     let export_strip = self.export_strip_commitments;
-                    let self_addr = if let DecodedSealedOpeningOrNote::Framed(Ok(ref outcome)) =
-                        decode_sealed_opening_or_note(&plain)
-                    {
-                        let (client, ks, _, _) = ctx.parts();
-                        self.resolve_self_addr_if_commitment_needed(
-                            export_strip,
-                            outcome,
-                            client,
-                            ks,
-                        )
-                        .await
+                    let (plain, self_addr) = if export_strip {
+                        (plain, None)
                     } else {
-                        None
+                        let (plain, needs_wallet) =
+                            dm_opening_needs_wallet_lookup_in_worker(plain).await?;
+                        let self_addr = if needs_wallet {
+                            let (client, ks, _, _) = ctx.parts();
+                            self.get_self_payable_x402_address(client, ks).await
+                        } else {
+                            None
+                        };
+                        (plain, self_addr)
                     };
                     let source_id = item.context_id.as_deref().unwrap_or(&item.event_id);
                     let rendered = render_dm_opening_in_worker(
