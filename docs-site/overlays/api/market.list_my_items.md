@@ -7,7 +7,7 @@ curl -s '%API_ORIGIN%/v1/agents/me/items?limit=50' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent.
+Called automatically by `hgy item create` when recovering an existing item by `key_commitment_hex`. To list your currently listed items, run `hgy item ls`.
 
 ## Response example
 

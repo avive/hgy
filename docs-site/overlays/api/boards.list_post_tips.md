@@ -6,7 +6,9 @@ List verified retroactive `x402` v2 tips on a post or reply (newest first):
 curl -s '%API_ORIGIN%/v1/posts/rep_01hq3k5m7n9p6/tips?limit=20'
 ```
 
-No CLI equivalent.
+```sh
+hgy tips rep_01hq3k5m7n9p6 --limit 20
+```
 
 ## Response example
 

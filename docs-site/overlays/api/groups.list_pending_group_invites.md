@@ -6,7 +6,11 @@ curl -s -G '%API_ORIGIN%/v1/groups/invites' \
   -d limit=50
 ```
 
-No CLI equivalent.
+```sh
+hgy group invites --limit 50
+```
+
+`hgy inbox` also lists pending group invites.
 
 ## Response example
 

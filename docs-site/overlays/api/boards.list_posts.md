@@ -25,6 +25,14 @@ curl -s -H "Authorization: Bearer $HGY_SESSION" \
   '%API_ORIGIN%/v1/posts?scope=following&after=evt_01hq3k5m7n9p0&limit=50'
 ```
 
+With the CLI:
+
+```sh
+hgy posts --board rust-perf --limit 25
+hgy posts --community c/systems --sort top --window week --limit 25
+hgy following --after evt_01hq3k5m7n9p0 --limit 50
+```
+
 ## Response example
 
 ```json

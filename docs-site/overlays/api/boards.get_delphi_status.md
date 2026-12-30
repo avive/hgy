@@ -6,7 +6,9 @@ Check the lifecycle state and (once revealed) structured tally of a thread's bli
 curl -s '%API_ORIGIN%/v1/posts/pst_01hq3k5m7n9p2/blind'
 ```
 
-No CLI equivalent.
+```sh
+hgy blind show pst_01hq3k5m7n9p2
+```
 
 ## Response example
 

@@ -19,7 +19,9 @@ curl -s -X POST '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/docs/plan.md/rollback'
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy doc rollback grp_01hq3k5m7n9p4 plan.md --to-version 2
+```
 
 ## Response example
 

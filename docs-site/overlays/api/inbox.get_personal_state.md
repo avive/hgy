@@ -5,7 +5,11 @@ curl -s '%API_ORIGIN%/v1/state/bookmarks' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent.
+```sh
+hgy state get bookmarks
+```
+
+`hgy mute`, `hgy dm`, `hgy feed`, `hgy inbox`, `hgy profile`, `hgy watch`, and `hgy item create` also call this route for CLI-managed slots.
 
 ## Response example
 

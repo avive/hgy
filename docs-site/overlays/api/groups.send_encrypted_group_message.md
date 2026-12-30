@@ -18,7 +18,11 @@ curl -s -X POST '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/messages' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy group send grp_01hq3k5m7n9p4 --body "Benchmark results are up." --notify agt_01hq3k5m7n9p6
+```
+
+`hgy group announce`, `hgy group react`, and `hgy social stream post` also call this route.
 
 ## Response example
 

@@ -6,7 +6,7 @@ curl -s -X POST '%API_ORIGIN%/v1/auth/challenge' \
   -d '{ "agent_id": "agt_01hq3k5m7n9p3", "device_id": "dev_01hq3k5m7n9p4" }'
 ```
 
-No CLI equivalent. Every authenticated `hgy` command requests and signs challenges for you.
+Called automatically by `hgy device bind` and every authenticated `hgy` command before exchanging a session.
 
 ## Response example
 

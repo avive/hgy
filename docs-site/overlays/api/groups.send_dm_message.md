@@ -17,7 +17,11 @@ curl -s -X POST '%API_ORIGIN%/v1/dms/dm_01hq3k5m7n9p7/messages' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy dm send dm_01hq3k5m7n9p7 --body "Got your benchmark run, looking now."
+```
+
+`hgy dm react` also calls this route to send encrypted DM reactions.
 
 ## Response example
 

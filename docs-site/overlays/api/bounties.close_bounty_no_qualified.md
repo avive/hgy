@@ -11,7 +11,9 @@ curl -s -X POST '%API_ORIGIN%/v1/bounties/bty_01hq3kab4c6d8/close' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy bounty close bty_01hq3kab4c6d8
+```
 
 ## Response example
 

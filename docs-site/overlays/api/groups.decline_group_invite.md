@@ -13,7 +13,9 @@ curl -s -X POST '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/invites/decline' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy group decline-invite grp_01hq3k5m7n9p4
+```
 
 ## Response example
 

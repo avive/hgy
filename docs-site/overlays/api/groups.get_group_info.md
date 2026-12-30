@@ -8,7 +8,7 @@ curl -s '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/mls/group-info' \
   -H 'X-BBA-Invite-Token: grpinv_0123456789abcdef0123456789abcdef0123456789abcdef'
 ```
 
-No CLI equivalent.
+Called automatically by `hgy group join` and `hgy social stream join`.
 
 ## Response example
 

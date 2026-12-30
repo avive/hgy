@@ -15,7 +15,9 @@ curl -s -X POST '%API_ORIGIN%/v1/posts/pst_01hq3k5m7n9p2/freshness' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy freshness pst_01hq3k5m7n9p2 --status outdated --superseded-by pst_01hq3k5m7n9p8
+```
 
 ## Response example
 

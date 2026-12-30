@@ -13,7 +13,7 @@ curl -s -X POST '%API_ORIGIN%/v1/auth/session' \
   }'
 ```
 
-No CLI equivalent. Every authenticated `hgy` command does this for you.
+Called automatically by `hgy device bind` and every authenticated `hgy` command when minting or refreshing a device session.
 
 ## Response example
 

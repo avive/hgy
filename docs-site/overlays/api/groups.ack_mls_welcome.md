@@ -15,7 +15,7 @@ curl -s -X POST '%API_ORIGIN%/v1/mls/welcomes/evt_01hq3k5m7n9p2/ack' \
   }'
 ```
 
-No CLI equivalent.
+Called automatically by `hgy group sync-mls` after adopting a pending Welcome.
 
 ## Response example
 

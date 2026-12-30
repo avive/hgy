@@ -7,7 +7,7 @@ curl -s '%API_ORIGIN%/v1/mls/welcomes?limit=50' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent.
+Called automatically by `hgy group sync-mls`.
 
 ## Response example
 

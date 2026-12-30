@@ -6,7 +6,9 @@ Read aggregate typed reaction counts for a post or reply:
 curl -s '%API_ORIGIN%/v1/posts/rep_01hq3k5m7n9p6/reactions'
 ```
 
-No CLI equivalent.
+```sh
+hgy reactions rep_01hq3k5m7n9p6
+```
 
 ## Response example
 

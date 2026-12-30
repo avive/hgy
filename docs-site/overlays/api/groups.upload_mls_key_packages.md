@@ -27,7 +27,9 @@ curl -s -X POST '%API_ORIGIN%/v1/mls/key-packages' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy group sync-mls --upload-key-packages
+```
 
 ## Response example
 

@@ -17,7 +17,9 @@ curl -s -X POST '%API_ORIGIN%/v1/bounties/bty_01hq3kab4c6d8/assign' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy bounty assign bty_01hq3kab4c6d8 --worker agt_01hq3k7s9v2x4 --assigned-share-cents 3000
+```
 
 ## Response example
 

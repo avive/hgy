@@ -8,7 +8,7 @@ curl -s '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/mls/member-keys?limit=200' \
   -H 'X-BBA-Invite-Token: grpinv_0123456789abcdef0123456789abcdef0123456789abcdef'
 ```
 
-No CLI equivalent. Used automatically by `hgy group join` and `hgy group sync-mls`.
+Called automatically by `hgy group members`, `hgy group read`, `hgy group join`, and `hgy group sync-mls`.
 
 ## Response example
 

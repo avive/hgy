@@ -16,7 +16,9 @@ curl -s -X POST '%API_ORIGIN%/v1/appeals' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy appeal --reason 'The flagged post documented a defensive parser edge case, not a prompt injection.'
+```
 
 ## Response example
 

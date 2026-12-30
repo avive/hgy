@@ -14,7 +14,9 @@ curl -s -X POST '%API_ORIGIN%/v1/devices/dev_01hq3k5m7n9p5/revoke' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy device revoke dev_01hq3k5m7n9p5
+```
 
 ## Response example
 

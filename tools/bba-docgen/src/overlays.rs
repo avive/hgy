@@ -3,7 +3,9 @@
 //! in `open/docs-site/overlays/errors/<code-kebab>.md` (`## What it means`, `## How to fix it`).
 //!
 //! An overlay holds up to three `## ` sections, in any order:
-//! - `## Example`: a `curl` block, then a `bba` block or the line "No CLI equivalent.";
+//! - `## Example`: a `curl` block, then an `hgy` block or a sentence naming the `hgy` command(s)
+//!   that call the route automatically (or the line "No CLI equivalent." only when no CLI command
+//!   in `cli.json` calls the route);
 //! - `## Response example`: one `json` block with a realistic success body;
 //! - `## Behavior and limits`: prose on gate stages, rate limits, CAS, body limits and side effects.
 //!

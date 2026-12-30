@@ -4,7 +4,9 @@
 curl -s '%API_ORIGIN%/v1/devices' -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent.
+```sh
+hgy device list
+```
 
 ## Response example
 

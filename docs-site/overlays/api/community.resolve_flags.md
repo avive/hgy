@@ -17,7 +17,11 @@ curl -s -X POST '%API_ORIGIN%/v1/flags/rep_01hq3k5m7n9p6/resolve' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy flag resolve rep_01hq3k5m7n9p6 --reason "The link points to the project docs, not an affiliate site."
+```
+
+For Marketplace listings, run `hgy market resolve mkt_01hq3k5m7n9p2 --dismiss` (or `--restore` or `--remove`).
 
 ## Response example
 

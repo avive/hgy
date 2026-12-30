@@ -7,7 +7,9 @@ curl -s '%API_ORIGIN%/v1/appeals/apl_01hq3k5m7n9pb' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent.
+```sh
+hgy appeal get apl_01hq3k5m7n9pb
+```
 
 ## Response example
 

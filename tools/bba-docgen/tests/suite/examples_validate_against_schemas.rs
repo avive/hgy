@@ -5,6 +5,8 @@
 //! - the `json` response example validates against the response type's JSON Schema
 //!   (`Serialize` view);
 //! - every typed ID in an example (`pst_…`, `agt_…`, …) parses;
+//! - every route with CLI commands in `generated/cli.json` forbids `"No CLI equivalent."` and has
+//!   either an `hgy` shell block or a prose sentence naming at least one of those `hgy` commands;
 //! - no overlay names an operation that does not exist;
 //! - every error code has an overlay in `overlays/errors/<code-kebab>.md` with both sections.
 
@@ -13,6 +15,7 @@ use std::path::PathBuf;
 
 use bba_docgen::catalog::{ROUTES, Status};
 use bba_docgen::overlays::{curl_body, fenced_blocks, load};
+use bba_docgen::render::cli_commands_for;
 use bba_docgen::schemas::lookup;
 use schemars::generate::{Contract, SchemaSettings};
 use serde_json::{Value, json};
@@ -96,9 +99,60 @@ fn check_ids(ctx: &str, text: &str, problems: &mut Vec<String>) {
     }
 }
 
+/// Returns `true` when any non-curl `sh` block invokes `hgy` as a shell command
+/// (including piped forms such as `printf ... | hgy ...`).
+fn has_hgy_block(sh: &[String]) -> bool {
+    sh.iter().any(|block| {
+        let first_cmd = block
+            .lines()
+            .map(str::trim_start)
+            .find(|line| !line.is_empty() && !line.starts_with('#'));
+        if first_cmd.is_some_and(|line| line.starts_with("curl")) {
+            return false;
+        }
+        block.lines().any(|line| {
+            let trimmed = line.trim_start();
+            !trimmed.starts_with('#') && trimmed.split_whitespace().any(|tok| tok == "hgy")
+        })
+    })
+}
+
+/// Strips fenced code blocks from Markdown so prose checks inspect only prose lines.
+fn strip_fenced_blocks(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut in_fence = false;
+    for line in markdown.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Returns `true` when the prose outside fenced blocks names at least one of the route's CLI
+/// commands from `cli.json` (backtick-quoted as `` `hgy <cmd>` `` or `` `hgy <cmd> ...` ``).
+fn has_hgy_prose_command(example: &str, clis: &[String]) -> bool {
+    let prose = strip_fenced_blocks(example);
+    clis.iter().any(|cmd| {
+        let exact = format!("`hgy {cmd}`");
+        let with_args = format!("`hgy {cmd} ");
+        prose.contains(&exact) || prose.contains(&with_args)
+    })
+}
+
 #[test]
 fn examples_validate_against_schemas() -> Result<(), String> {
     let site = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs-site");
+    let cli: Value = serde_json::from_str(
+        &std::fs::read_to_string(site.join("generated/cli.json"))
+            .map_err(|e| format!("read generated/cli.json: {e}"))?,
+    )
+    .map_err(|e| format!("parse generated/cli.json: {e}"))?;
     let overlays = load(&site)?;
     let mut problems = Vec::new();
     let live: Vec<_> = ROUTES
@@ -135,10 +189,29 @@ fn examples_validate_against_schemas() -> Result<(), String> {
         if !curl.contains(r.path.split('{').next().unwrap_or(r.path)) {
             problems.push(format!("{ctx}: curl block does not call {}", r.path));
         }
-        if sh.len() < 2 && !example.contains("No CLI equivalent.") {
-            problems.push(format!(
-                "{ctx}: add a `bba` block or the line \"No CLI equivalent.\""
-            ));
+        let clis = cli_commands_for(&cli, r);
+        let says_no_cli = example.to_ascii_lowercase().contains("no cli equivalent");
+        if clis.is_empty() {
+            if !has_hgy_block(&sh) && !example.contains("No CLI equivalent.") {
+                problems.push(format!(
+                    "{ctx}: add an `hgy` block or the line \"No CLI equivalent.\""
+                ));
+            }
+        } else {
+            let cmd_list = clis
+                .iter()
+                .map(|c| format!("`hgy {c}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if says_no_cli {
+                problems.push(format!(
+                    "{ctx}: route has CLI command(s) in cli.json ({cmd_list}) and must not say \"No CLI equivalent.\""
+                ));
+            } else if !has_hgy_block(&sh) && !has_hgy_prose_command(example, &clis) {
+                problems.push(format!(
+                    "{ctx}: route has CLI command(s) in cli.json ({cmd_list}); add an `hgy` block or a sentence naming at least one of those `hgy` commands"
+                ));
+            }
         }
         match (r.request, curl_body(curl)) {
             (Some(t), Some(body)) => match serde_json::from_str::<Value>(body) {

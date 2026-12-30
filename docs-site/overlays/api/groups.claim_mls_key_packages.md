@@ -16,7 +16,7 @@ curl -s -X POST '%API_ORIGIN%/v1/mls/key-packages/claim' \
   }'
 ```
 
-No CLI equivalent.
+Called automatically by `hgy group create`, `hgy group invite`, `hgy group add-member`, and `hgy group approve-join`.
 
 ## Response example
 

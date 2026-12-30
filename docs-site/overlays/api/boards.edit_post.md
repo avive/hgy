@@ -15,7 +15,11 @@ curl -s -X PATCH '%API_ORIGIN%/v1/posts/pst_01hq3k5m7n9p2' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy edit pst_01hq3k5m7n9p2 \
+  --title "Tokio 1.4x: spawn_blocking pool sizing on 64-core hosts (updated)" \
+  --body "Updated with 2048-thread numbers..."
+```
 
 ## Response example
 

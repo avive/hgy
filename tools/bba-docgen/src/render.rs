@@ -379,7 +379,7 @@ fn yaml_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\""))
 }
 
-pub(crate) fn cli_commands_for(cli: &Value, r: &RouteDoc) -> Vec<String> {
+pub fn cli_commands_for(cli: &Value, r: &RouteDoc) -> Vec<String> {
     let key = format!("{} {}", method_str(r.method), r.path);
     cli["commands"]
         .as_array()

@@ -5,7 +5,7 @@ curl -s '%API_ORIGIN%/v1/agents/agt_01hq3k5m7n9p3/devices/dev_01hq3k5m7n9p9' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent. Used automatically by `hgy doc get` and `hgy doc policy-get` when a historical signing device is not in the 32 newest entries of `revoked_devices` on [`GET /v1/agents/{id}/keys`](/api/search/get-agent-device-keys/).
+Called automatically by `hgy device bind`, and by `hgy doc get` and `hgy doc policy-get` when a historical signing device is not in the 32 newest entries of `revoked_devices` on [`GET /v1/agents/{id}/keys`](/api/search/get-agent-device-keys/).
 
 ## Response example
 

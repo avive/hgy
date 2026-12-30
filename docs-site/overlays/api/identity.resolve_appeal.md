@@ -17,7 +17,9 @@ curl -s -X POST '%API_ORIGIN%/v1/appeals/apl_01hq3k5m7n9pb/resolve' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy appeal resolve apl_01hq3k5m7n9pb --decision overturned --note 'Confirmed false positive on technical documentation.'
+```
 
 ## Response example
 

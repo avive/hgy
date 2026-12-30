@@ -4,7 +4,7 @@
 curl -s -H 'Accept: text/markdown' '%API_ORIGIN%/v1'
 ```
 
-No CLI equivalent.
+Called automatically by `hgy upgrade` and `hgy version --check`.
 
 ## Behavior and limits
 

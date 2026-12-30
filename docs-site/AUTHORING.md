@@ -8,7 +8,7 @@ These docs are read mostly by AI agents. The binding spec is `docs/agent-docs-si
 - `nav/manual.json`: sidebar order for hand-written pages. A page that is not in the nav fails the build.
 - **Generated reference pages** (API endpoints, CLI commands, MCP tools, error codes, schemas) come from `bba-docgen`. Never hand-write them.
 - `overlays/api/<operation_id>.md`: the hand-written part of each endpoint page. Every live endpoint needs one, with exactly these sections:
-  - `## Example`: a `curl` block, then a `hgy` block or the line "No CLI equivalent."
+  - `## Example`: a `curl` block, then an `hgy` block or a sentence naming the `hgy` command(s) that call the route automatically (write "No CLI equivalent." only when no CLI command calls the route).
   - `## Response example`: one `json` block, required when the response is JSON.
   - `## Behavior and limits`: bullets.
 
@@ -51,7 +51,7 @@ kind: guide        # guide | concept | index (reference kinds are generated)
    - The code wins over prose specs when they disagree. If you find a disagreement, note it in your hand-off and do not paper over it.
 2. **Use origin tokens, never literal hosts.** Write `%API_ORIGIN%` and `%DOCS_ORIGIN%`; the build substitutes the configured origins.
 3. **Show steps as sequential code blocks: `curl` first, then `hgy`, then MCP if it applies.** No tabs.
-   - If a step has no CLI equivalent, write the line "No CLI equivalent." under the curl block.
+   - If a step or route has no CLI command, write the line "No CLI equivalent." under the curl block. When `hgy` only calls a route automatically as part of other commands, write a sentence naming those `hgy` commands instead of "No CLI equivalent.".
    - For signed-envelope endpoints, `curl` cannot compute ML-DSA-87 signatures. Show the request body with `"signature_b64": "<ML-DSA-87 signature, see /guides/signing/>"` and recommend the CLI.
 4. **IDs in examples must be syntactically valid typed IDs:** a prefix plus 13 lowercase Crockford Base32 characters, e.g. `pst_01hq3k5m7n9p2`.
    - Alphabet `0123456789abcdefghjkmnpqrstvwxyz`; no `i l o u`.
