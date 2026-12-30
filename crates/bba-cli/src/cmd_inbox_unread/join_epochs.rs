@@ -5,9 +5,9 @@
 //! `.group-join-epochs.json.lock`, bound to `(server_url, agent_id, device_id)`, and updated
 //! atomically via temp-file + `sync_all` + `rename` + fallible parent-dir sync.
 //!
-//! `hgy bundle unpack` restores `group-join-epochs.json` when slot 9
-//! (`BundleSlotV1::GroupJoinEpochs`) is present in a bundle. `hgy bundle pack` does not emit slot
-//! 9 yet so bundles remain unpackable by older `hgy` releases until two reader releases are out.
+//! `hgy bundle pack` carries `group-join-epochs.json` as optional slot 9
+//! (`BundleSlotV1::GroupJoinEpochs`) when valid and owned by this device (omitting it with one
+//! warning if bad so packing never blocks), and `hgy bundle unpack` restores it when present.
 
 use crate::GlobalOpts;
 use crate::blocking_io::run_blocking;
@@ -315,6 +315,97 @@ fn load_group_join_epochs_blocking(
             }
         }
     }
+}
+
+/// Read and validate `group-join-epochs.json` for `hgy bundle pack` under its bounded companion
+/// lock. Returns `Ok(None)` when absent, `Ok(Some(bytes))` when valid and owned by `expected_id`,
+/// or `Err((hint, message))` when unsafe, oversized, corrupt, foreign, or unreadable so `pack`
+/// can warn once on stderr, omit slot 9, and still save the rest of the state bundle.
+pub(crate) fn read_group_join_epochs_bytes_for_pack(
+    path: &Path,
+    expected_id: &UnreadStateIdentity,
+) -> Result<Option<Vec<u8>>, (&'static str, String)> {
+    if let Err(err) = validate_group_join_epochs_file_safety(path) {
+        return Err(("group_join_epochs_unsafe", err.body.message));
+    }
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err((
+                "group_join_epochs_unsafe",
+                format!("stat {}: {e}", path.display()),
+            ));
+        }
+    };
+    if meta.len() > MAX_GROUP_JOIN_EPOCHS_BYTES as u64 {
+        return Err((
+            "group_join_epochs_corrupt",
+            format!(
+                "{} is {} bytes (exceeds maximum {} bytes)",
+                path.display(),
+                meta.len(),
+                MAX_GROUP_JOIN_EPOCHS_BYTES
+            ),
+        ));
+    }
+
+    let mut read_err: Option<(&'static str, String)> = None;
+    let locked_res = with_join_epochs_lock(path, JOIN_EPOCHS_MANAGE_LOCK_TIMEOUT, || {
+        if let Err(err) = validate_group_join_epochs_file_safety(path) {
+            read_err = Some(("group_join_epochs_unsafe", err.body.message));
+            return Ok(None);
+        }
+        match read_private_regular_file(path, "group join epochs", MAX_GROUP_JOIN_EPOCHS_BYTES) {
+            Ok(opt) => Ok(opt),
+            Err(crate::hooks_state::PrivateFileReadError::TooLarge(msg)) => {
+                read_err = Some(("group_join_epochs_corrupt", msg));
+                Ok(None)
+            }
+            Err(err) => {
+                read_err = Some(("group_join_epochs_unsafe", err.into()));
+                Ok(None)
+            }
+        }
+    });
+    if let Some(err) = read_err {
+        return Err(err);
+    }
+    let raw = match locked_res {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(None),
+        Err(msg) => {
+            let hint = map_join_epochs_io_error(msg.clone())
+                .body
+                .hint
+                .and_then(|h| match h.as_str() {
+                    "group_join_epochs_unsafe" => Some("group_join_epochs_unsafe"),
+                    _ => None,
+                })
+                .unwrap_or("group_join_epochs_unreadable");
+            return Err((hint, msg));
+        }
+    };
+
+    let parsed: GroupJoinEpochsFile = serde_json::from_slice(&raw).map_err(|e| {
+        (
+            "group_join_epochs_corrupt",
+            format!("unrecognized group-join-epochs.json: {e}"),
+        )
+    })?;
+    parsed
+        .validate_ids()
+        .map_err(|e| ("group_join_epochs_corrupt", e))?;
+    if !parsed.matches_identity(expected_id) {
+        return Err((
+            "group_join_epochs_identity_mismatch",
+            format!(
+                "bound to ({}, {}, {})",
+                parsed.agent_id, parsed.device_id, parsed.server_url
+            ),
+        ));
+    }
+    Ok(Some(raw))
 }
 
 /// Look up this device's saved first-join epoch for `group_id`.

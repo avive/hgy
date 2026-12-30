@@ -2,8 +2,8 @@
 //! pre-mutation identity ownership verification for `hgy bundle pack` and `hgy bundle unpack`.
 
 use super::bundle::{
-    EnrolledIdentity, cli_err_with_hint, companion_slot_specs, max_companion_slot_bytes,
-    read_regular_file_bounded, unpack_only_companion_slot_specs,
+    CompanionSlotSpec, EnrolledIdentity, cli_err_with_hint, companion_slot_specs,
+    max_companion_slot_bytes, read_regular_file_bounded,
 };
 use super::burned_spool::burned_watch_spool_lock_path;
 use super::group_store::groups_root_dir;
@@ -122,8 +122,7 @@ pub(crate) struct UnifiedHomeLayout {
     pub(crate) mls_state_path: PathBuf,
     pub(crate) groups_root: PathBuf,
     pub(crate) journal_path: PathBuf,
-    pub(crate) companions: Vec<(BundleSlotV1, PathBuf, bool)>,
-    pub(crate) unpack_only_companions: Vec<(BundleSlotV1, PathBuf, bool)>,
+    pub(crate) companions: Vec<CompanionSlotSpec>,
     protected_paths: Vec<(&'static str, PathIdentity)>,
 }
 
@@ -358,7 +357,6 @@ pub(crate) fn verify_unified_home_layout(
     let groups_root = groups_root_dir(mls_state_path);
     let journal_path = bundle_unpack_journal_path(mls_state_path);
     let companions = companion_slot_specs(&home_dir, mls_state_path);
-    let unpack_only_companions = unpack_only_companion_slot_specs(&home_dir);
 
     let mls_id = PathIdentity::resolve(mls_state_path)?;
     let ks_id = PathIdentity::resolve(keystore_path)?;
@@ -451,20 +449,17 @@ pub(crate) fn verify_unified_home_layout(
     if !default_groups_id.collides_with(&groups_root_id) {
         protected_non_bundle.push(("default mls groups directory", default_groups_id));
     }
-    for (_slot, comp_path, needs_lock) in companions.iter().chain(unpack_only_companions.iter()) {
-        if *needs_lock {
+    for spec in &companions {
+        if spec.needs_file_lock {
             protected_non_bundle.push((
                 "companion lock file",
-                PathIdentity::resolve(&dot_sibling_lock_path(comp_path))?,
+                PathIdentity::resolve(&dot_sibling_lock_path(&spec.path))?,
             ));
             protected_non_bundle.push((
                 "companion lock file",
-                PathIdentity::resolve(&sibling_lock_path(comp_path))?,
+                PathIdentity::resolve(&sibling_lock_path(&spec.path))?,
             ));
         }
-    }
-    for (_slot, comp_path, _needs_lock) in &unpack_only_companions {
-        protected_non_bundle.push(("group join epochs", PathIdentity::resolve(comp_path)?));
     }
 
     let mut extra_host_paths: Vec<(&'static str, PathBuf)> = Vec::new();
@@ -520,7 +515,8 @@ pub(crate) fn verify_unified_home_layout(
     let mut seen_destinations: Vec<(&str, PathIdentity)> = vec![("mls-state.enc", mls_id.clone())];
     let mut protected_all = protected_non_bundle;
     protected_all.push(("mls-state.enc", mls_id));
-    for (_slot, comp_path, _needs_lock) in &companions {
+    for spec in &companions {
+        let comp_path = &spec.path;
         let comp_id = PathIdentity::resolve(comp_path)?;
         for (prot_label, prot_id) in &protected_all {
             if comp_id.collides_with(prot_id) {
@@ -557,7 +553,6 @@ pub(crate) fn verify_unified_home_layout(
         groups_root,
         journal_path,
         companions,
-        unpack_only_companions,
         protected_paths: protected_all,
     })
 }
@@ -960,17 +955,19 @@ pub(crate) fn preflight_existing_home_ownership_for_unpack(
         }
     }
 
-    for (slot, dest_path, needs_file_lock) in layout.companions.iter().chain(
-        layout
-            .unpack_only_companions
-            .iter()
-            .filter(|(slot, _, _)| incoming_slots.contains(slot)),
-    ) {
+    for spec in layout
+        .companions
+        .iter()
+        .filter(|spec| !spec.preserve_on_absent_unpack || incoming_slots.contains(&spec.slot))
+    {
+        let slot = &spec.slot;
+        let dest_path = &spec.path;
+        let needs_file_lock = spec.needs_file_lock;
         if matches!(slot, BundleSlotV1::GroupJoinEpochs) {
             validate_group_join_epochs_file_safety(dest_path)?;
         }
         let max_bytes = max_companion_slot_bytes(slot);
-        let existing_opt = if *needs_file_lock {
+        let existing_opt = if needs_file_lock {
             match std::fs::symlink_metadata(dest_path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 _ => {

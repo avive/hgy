@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30: State bundles carry group join epochs
+
+- **Added:** [`hgy bundle pack`](/cli/bundle/pack/) now includes `group-join-epochs.json` (slot 9, up to 512 KiB) when present and owned by this device. After a clean start on a new computer, `hgy inbox --unread` counts only group messages the device can open, and `hgy group read` folds pre-join messages with `join_epoch_known: true`. If `group-join-epochs.json` on disk is corrupt, too large, foreign, or has unsafe permissions, `hgy bundle pack` leaves it out with one warning line on stderr and packs the rest of the state. A bundle carrying this file needs `hgy` 0.1.28 or later to unpack (an older `hgy` refuses it with `bundle_corrupt` and leaves `HGY_HOME` untouched; bundles packed before any group join omit it). Unpacking an older bundle without it leaves an existing same-device `group-join-epochs.json` untouched.
+
 ### 2026-12-30 — Job listings accept `--attr pay_period`
 
 - **Added:** [`hgy market post`](/cli/market/post/) in `--section jobs` now accepts optional `--attr pay_period:<year|month|hour|job>` (canonicalized to lowercase and validated locally before signing or sending) to say what a job's pay range covers; filter by it with `hgy market search --section jobs --attr pay_period:<period>`.

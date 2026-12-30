@@ -1,7 +1,10 @@
 //! End-to-end tests proving `HGSTBN01` state bundle forward compatibility and slot 9
-//! (`BundleSlotV1::GroupJoinEpochs`) restore semantics:
-//! - `hgy bundle pack` stays on slot tags `0..=8` (does not write slot 9 yet) and protects
-//!   `group-join-epochs.json` from `--out` path collisions.
+//! (`BundleSlotV1::GroupJoinEpochs`) pack and restore semantics:
+//! - `hgy bundle pack` omits slot 9 (tags `0..=8`) when `group-join-epochs.json` is absent, writes
+//!   slot 9 when a valid owned `group-join-epochs.json` is present, protects
+//!   `group-join-epochs.json` from `--out` path collisions, and skips corrupt, oversized, foreign,
+//!   or unsafe (`0o666` / symlink) `group-join-epochs.json` with one stderr warning instead of
+//!   stopping the pack.
 //! - `hgy bundle unpack` restores slot 9 (`group-join-epochs.json` at mode `0600`) when present
 //!   and leaves an existing same-device `group-join-epochs.json` untouched when slot 9 is absent.
 //! - Unknown optional sealed-payload slot tags (`10..=127`) decode and unpack cleanly with one
@@ -130,12 +133,12 @@ async fn a_state_bundle_restores_join_epochs_and_skips_unknown_optional_slots() 
     let pass_file = dir.join("pass.txt");
     write_mode(&pass_file, format!("{pass}\n").as_bytes(), 0o600)?;
 
-    // 1. Seed source home with a real `group-join-epochs.json`, verify `pack --first` keeps
-    //    every slot tag <= 8 (does not write slot 9 yet) and refuses `--out group-join-epochs.json`.
+    // 1. Pack first WITHOUT `group-join-epochs.json`: every slot tag stays <= 8 (so older
+    //    `hgy 0.1.21`-`0.1.27` unpacks it cleanly). Then write a valid owned
+    //    `group-join-epochs.json`, verify `hgy bundle pack` writes slot 9 (`BundleSlotV1::GroupJoinEpochs`)
+    //    with zero stderr warnings, and verify `--out group-join-epochs.json` is refused.
     let src_home = dir.join("src-home");
     seed_enrolled_home(&src_home, pass, &agent_id, &device_id, origin)?;
-    let je_bytes = join_epochs_json(origin, &agent_id, &device_id, &grp_a, 4);
-    write_mode(&src_home.join("group-join-epochs.json"), &je_bytes, 0o600)?;
 
     let base_bundle_path = dir.join("base.hgbundle");
     let out_pack = HgyRun::new(&src_home)
@@ -161,10 +164,45 @@ async fn a_state_bundle_restores_join_epochs_and_skips_unknown_optional_slots() 
         let tag = postcard::to_allocvec(&entry.slot)?;
         assert!(
             tag.first().copied().unwrap_or(255) <= 8,
-            "pack must stay on tags <= 8 until step 2: {:?}",
+            "pack without group-join-epochs.json must stay on tags <= 8: {:?}",
             entry.slot
         );
     }
+
+    let je_bytes = join_epochs_json(origin, &agent_id, &device_id, &grp_a, 4);
+    write_mode(&src_home.join("group-join-epochs.json"), &je_bytes, 0o600)?;
+
+    let slot9_bundle_path = dir.join("slot9.hgbundle");
+    let out_pack_slot9 = HgyRun::new(&src_home)
+        .env("HGY_HOME", src_home.as_os_str())
+        .passphrase_file_env(&pass_file)
+        .output(&[
+            "bundle",
+            "pack",
+            "--out",
+            slot9_bundle_path.to_str().ok_or("utf8")?,
+            "--json",
+        ])
+        .await?;
+    assert!(
+        out_pack_slot9.status.success(),
+        "bundle pack with group-join-epochs.json failed: {}",
+        String::from_utf8_lossy(&out_pack_slot9.stderr)
+    );
+    assert!(
+        out_pack_slot9.stderr.is_empty(),
+        "valid group-join-epochs.json pack must emit no warnings: {}",
+        String::from_utf8_lossy(&out_pack_slot9.stderr)
+    );
+    let slot9_raw = fs::read(&slot9_bundle_path)?;
+    let (_slot9_hdr, slot9_payload) = decode_state_bundle(pass.as_bytes(), &slot9_raw)?;
+    let slot9_entry = slot9_payload
+        .entries
+        .iter()
+        .find(|e| e.slot == BundleSlotV1::GroupJoinEpochs)
+        .ok_or("live bundle pack must emit BundleSlotV1::GroupJoinEpochs")?;
+    assert_eq!(slot9_entry.bytes, je_bytes);
+    assert_eq!(postcard::to_allocvec(&slot9_entry.slot)?, vec![9]);
 
     let out_col = HgyRun::new(&src_home)
         .env("HGY_HOME", src_home.as_os_str())
@@ -184,16 +222,9 @@ async fn a_state_bundle_restores_join_epochs_and_skips_unknown_optional_slots() 
     let err_col: Value = serde_json::from_slice(&out_col.stderr)?;
     assert_eq!(err_col["hint"], "bundle_path_collision", "{err_col}");
 
-    // 2. Build a slot-9 bundle (`BundleSlotV1::GroupJoinEpochs`) via `encode_state_bundle` and
-    //    verify `hgy bundle unpack` restores `group-join-epochs.json` at mode 0600 on a clean home.
-    let mut slot9_payload = base_payload.clone();
-    slot9_payload.entries.push(BundleEntryV1 {
-        slot: BundleSlotV1::GroupJoinEpochs,
-        bytes: je_bytes.clone(),
-    });
-    let slot9_raw = encode_state_bundle(pass.as_bytes(), &slot9_payload)?;
-    let slot9_bundle_path = dir.join("slot9.hgbundle");
-    write_mode(&slot9_bundle_path, &slot9_raw, 0o600)?;
+    // 2. Unpack that live-packed slot-9 bundle onto a clean home and verify `group-join-epochs.json`
+    //    is restored at mode 0600, then unpack `base_bundle_path` (no slot 9) over the same home
+    //    and verify existing same-device `group-join-epochs.json` stays intact.
 
     let clean_home = dir.join("clean-slot9-home");
     seed_enrolled_home(&clean_home, pass, &agent_id, &device_id, origin)?;
@@ -507,6 +538,123 @@ async fn a_state_bundle_restores_join_epochs_and_skips_unknown_optional_slots() 
         foreign_disk_je
     );
     assert!(!foreign_disk_home.join("mls-state.enc").exists());
+
+    // 6. A corrupt, oversized, foreign, or unsafe (`0o666` / symlink) `group-join-epochs.json` on
+    //    disk must NEVER stop `hgy bundle pack`: `pack` omits slot 9, writes one warning line on
+    //    stderr (in both plain text and `--json`), and saves the rest of the bundle cleanly.
+    let pack_src_je = src_home.join("group-join-epochs.json");
+    let bad_pack_cases: Vec<(&str, &str, bool)> = vec![
+        ("corrupt", "group_join_epochs_corrupt", false),
+        ("oversized", "group_join_epochs_corrupt", false),
+        ("foreign", "group_join_epochs_identity_mismatch", false),
+        ("unsafe-mode", "group_join_epochs_unsafe", true),
+        ("symlink", "group_join_epochs_unsafe", true),
+    ];
+    let symlink_target = dir.join("symlink-je-target.json");
+    write_mode(&symlink_target, &je_bytes, 0o600)?;
+
+    for (case_name, expected_hint, check_plain_too) in bad_pack_cases {
+        let _ = fs::remove_file(&pack_src_je);
+        match case_name {
+            "corrupt" => write_mode(&pack_src_je, b"{not-json", 0o600)?,
+            "oversized" => write_mode(&pack_src_je, &vec![b' '; 512 * 1024 + 1], 0o600)?,
+            "foreign" => write_mode(
+                &pack_src_je,
+                &join_epochs_json(origin, &foreign_agent, &foreign_device, &grp_a, 7),
+                0o600,
+            )?,
+            "unsafe-mode" => write_mode(&pack_src_je, &je_bytes, 0o666)?,
+            "symlink" => {
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&symlink_target, &pack_src_je)?;
+                #[cfg(not(unix))]
+                continue;
+            }
+            _ => unreachable!(),
+        }
+
+        let out_bundle = dir.join(format!("pack-skip-{case_name}.hgbundle"));
+        let out_json = HgyRun::new(&src_home)
+            .env("HGY_HOME", src_home.as_os_str())
+            .passphrase_file_env(&pass_file)
+            .output(&[
+                "bundle",
+                "pack",
+                "--out",
+                out_bundle.to_str().ok_or("utf8")?,
+                "--json",
+            ])
+            .await?;
+        assert!(
+            out_json.status.success(),
+            "pack must succeed when group-join-epochs.json is {case_name}: stderr={}",
+            String::from_utf8_lossy(&out_json.stderr)
+        );
+        let stdout_val: Value = serde_json::from_slice(&out_json.stdout)?;
+        assert!(
+            stdout_val["sha384"].as_str().is_some(),
+            "pack --json stdout must remain valid JSON for {case_name}: {stdout_val}"
+        );
+        let stderr_str = String::from_utf8_lossy(&out_json.stderr);
+        let stderr_lines: Vec<&str> = stderr_str.lines().collect();
+        assert_eq!(
+            stderr_lines.len(),
+            1,
+            "expected exactly one warning line on stderr for {case_name}, got:\n{stderr_str}"
+        );
+        let warn_json: Value = serde_json::from_str(stderr_lines[0])?;
+        assert_eq!(warn_json["warning"], true, "{case_name}: {warn_json}");
+        assert_eq!(warn_json["hint"], expected_hint, "{case_name}: {warn_json}");
+
+        let skipped_raw = fs::read(&out_bundle)?;
+        let (_hdr, skipped_payload) = decode_state_bundle(pass.as_bytes(), &skipped_raw)?;
+        assert!(
+            skipped_payload
+                .entries
+                .iter()
+                .all(|e| e.slot != BundleSlotV1::GroupJoinEpochs),
+            "bad {case_name} group-join-epochs.json must be omitted from bundle"
+        );
+        for entry in &skipped_payload.entries {
+            let tag = postcard::to_allocvec(&entry.slot)?;
+            assert!(
+                tag.first().copied().unwrap_or(255) <= 8,
+                "omitted slot 9 bundle must stay on tags <= 8 ({case_name}): {:?}",
+                entry.slot
+            );
+        }
+
+        if check_plain_too {
+            let out_bundle_plain = dir.join(format!("pack-skip-{case_name}-plain.hgbundle"));
+            let out_plain = HgyRun::new(&src_home)
+                .env("HGY_HOME", src_home.as_os_str())
+                .passphrase_file_env(&pass_file)
+                .output(&[
+                    "bundle",
+                    "pack",
+                    "--out",
+                    out_bundle_plain.to_str().ok_or("utf8")?,
+                ])
+                .await?;
+            assert!(
+                out_plain.status.success(),
+                "plain pack must succeed for {case_name}: {}",
+                String::from_utf8_lossy(&out_plain.stderr)
+            );
+            let plain_stderr = String::from_utf8_lossy(&out_plain.stderr);
+            let plain_lines: Vec<&str> = plain_stderr.lines().collect();
+            assert_eq!(
+                plain_lines.len(),
+                1,
+                "expected one plain warning line for {case_name}, got:\n{plain_stderr}"
+            );
+            assert!(
+                plain_lines[0].starts_with("warning: skipping group-join-epochs.json"),
+                "unexpected plain warning for {case_name}: {}",
+                plain_lines[0]
+            );
+        }
+    }
 
     Ok(())
 }

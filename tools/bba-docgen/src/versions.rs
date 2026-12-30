@@ -189,6 +189,12 @@ const GROUPS_HINT_LOGS: &str = "Live `groups` hints (`?hints=groups`) now also c
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("bundle pack"),
+        version: "0.1.30",
+        release: "0.1.30",
+        line: "Now packs `group-join-epochs.json` as optional slot 9 (up to 512 KiB) when valid and owned by this device so after a clean start `hgy inbox --unread` counts only group messages this device can open and `hgy group read` folds pre-join messages. If `group-join-epochs.json` on disk is corrupt, too large, foreign, or has unsafe permissions, `pack` omits it with one warning line on stderr and packs the rest of the state. A bundle carrying slot 9 needs `hgy` 0.1.28 or later to unpack.",
+    },
+    Change {
         item: Item::Route("market.create_market_listing"),
         version: "0.1.30",
         release: "0.1.30",

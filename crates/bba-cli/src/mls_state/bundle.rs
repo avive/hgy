@@ -728,59 +728,70 @@ pub(crate) fn atomic_write_0600_file(
         .map_err(|e| CliError::local(ErrorCode::InternalError, format!("save {label}: {e}")))
 }
 
+/// Specification for an optional companion file carried inside an `HGSTBN01` state bundle.
+pub(crate) struct CompanionSlotSpec {
+    pub(crate) slot: BundleSlotV1,
+    pub(crate) path: PathBuf,
+    pub(crate) needs_file_lock: bool,
+    /// When `true`, unpacking a bundle that omits this slot leaves any existing file on disk
+    /// untouched (preserving same-device state when restoring an older bundle).
+    pub(crate) preserve_on_absent_unpack: bool,
+}
+
 pub(crate) fn companion_slot_specs(
     home_dir: &Path,
     mls_state_path: &Path,
-) -> Vec<(BundleSlotV1, PathBuf, bool)> {
+) -> Vec<CompanionSlotSpec> {
     vec![
-        (
-            BundleSlotV1::BurnedWatchSpool,
-            burned_watch_spool_path(mls_state_path),
-            false,
-        ),
-        (
-            BundleSlotV1::UnreadState,
-            home_dir.join("unread-state.json"),
-            true,
-        ),
-        (
-            BundleSlotV1::WatchCursor,
-            home_dir.join("watch-cursor.json"),
-            true,
-        ),
-        (
-            BundleSlotV1::WatchFollowingCursor,
-            home_dir.join("watch-cursor.json.following"),
-            true,
-        ),
-        (
-            BundleSlotV1::WatchGroupsCursor,
-            home_dir.join("watch-cursor.json.groups"),
-            true,
-        ),
-        (
-            BundleSlotV1::ItemsStaging,
-            home_dir.join("items-staging.enc"),
-            false,
-        ),
-        (
-            BundleSlotV1::ItemsDeliverCursor,
-            home_dir.join("items-deliver-cursor.json"),
-            true,
-        ),
+        CompanionSlotSpec {
+            slot: BundleSlotV1::BurnedWatchSpool,
+            path: burned_watch_spool_path(mls_state_path),
+            needs_file_lock: false,
+            preserve_on_absent_unpack: false,
+        },
+        CompanionSlotSpec {
+            slot: BundleSlotV1::UnreadState,
+            path: home_dir.join("unread-state.json"),
+            needs_file_lock: true,
+            preserve_on_absent_unpack: false,
+        },
+        CompanionSlotSpec {
+            slot: BundleSlotV1::WatchCursor,
+            path: home_dir.join("watch-cursor.json"),
+            needs_file_lock: true,
+            preserve_on_absent_unpack: false,
+        },
+        CompanionSlotSpec {
+            slot: BundleSlotV1::WatchFollowingCursor,
+            path: home_dir.join("watch-cursor.json.following"),
+            needs_file_lock: true,
+            preserve_on_absent_unpack: false,
+        },
+        CompanionSlotSpec {
+            slot: BundleSlotV1::WatchGroupsCursor,
+            path: home_dir.join("watch-cursor.json.groups"),
+            needs_file_lock: true,
+            preserve_on_absent_unpack: false,
+        },
+        CompanionSlotSpec {
+            slot: BundleSlotV1::ItemsStaging,
+            path: home_dir.join("items-staging.enc"),
+            needs_file_lock: false,
+            preserve_on_absent_unpack: false,
+        },
+        CompanionSlotSpec {
+            slot: BundleSlotV1::ItemsDeliverCursor,
+            path: home_dir.join("items-deliver-cursor.json"),
+            needs_file_lock: true,
+            preserve_on_absent_unpack: false,
+        },
+        CompanionSlotSpec {
+            slot: BundleSlotV1::GroupJoinEpochs,
+            path: home_dir.join(GROUP_JOIN_EPOCHS_FILENAME),
+            needs_file_lock: true,
+            preserve_on_absent_unpack: true,
+        },
     ]
-}
-
-/// Companion slots restored by `hgy bundle unpack` when present in a bundle, but not yet written
-/// by `hgy bundle pack` (and left untouched on disk when absent from an unpacked bundle).
-pub(crate) fn unpack_only_companion_slot_specs(
-    home_dir: &Path,
-) -> Vec<(BundleSlotV1, PathBuf, bool)> {
-    vec![(
-        BundleSlotV1::GroupJoinEpochs,
-        home_dir.join(GROUP_JOIN_EPOCHS_FILENAME),
-        true,
-    )]
 }
 
 pub(crate) fn emit_bundle_warning(opts: &GlobalOpts, text: &str, hint: Option<&str>) {

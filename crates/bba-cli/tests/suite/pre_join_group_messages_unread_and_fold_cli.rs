@@ -8,8 +8,7 @@
 //!    corrupt/invalid JSON warns (`group_join_epochs_corrupt`) and degrades cleanly; foreign-identity
 //!    JSON warns (`group_join_epochs_identity_mismatch`), degrades cleanly, and is never overwritten.
 //! 3. `group-join-epochs.json` is write-once across same-device External Commit rejoins and
-//!    remains excluded from `HGSTBN01` state bundles (`0.1.16`-compatible closed 9-variant
-//!    `BundleSlotV1` allowlist).
+//!    travels inside `HGSTBN01` state bundles as slot 9 (`BundleSlotV1::GroupJoinEpochs`).
 
 use crate::common::files::now_unix_ms;
 use crate::common::unread_mock_server::{
@@ -820,8 +819,7 @@ async fn group_join_epochs_safety_guards_corrupt_recovery_and_foreign_preservati
 }
 
 #[tokio::test]
-async fn join_epoch_recorded_write_once_across_rejoin_and_excluded_from_state_bundle() -> TestResult
-{
+async fn join_epoch_recorded_write_once_across_rejoin_and_carried_in_state_bundle() -> TestResult {
     let dir = unread_temp_dir("b2-write-once-bundle")?;
     let peer_id = format_typed_id(IdKind::Agent, 71_301);
     let peer_dev_id = format_typed_id(IdKind::Device, 71_302);
@@ -924,8 +922,9 @@ async fn join_epoch_recorded_write_once_across_rejoin_and_excluded_from_state_bu
     );
     srv2.shutdown().await;
 
-    // 3. `hgy bundle pack --first` MUST exclude `group-join-epochs.json` completely so every
-    //    `BundleSlotV1` discriminant stays in the 0..=8 allowlist (unpackable by released 0.1.16).
+    // 3. `hgy bundle pack --first` carries valid `group-join-epochs.json` as slot 9
+    //    (`BundleSlotV1::GroupJoinEpochs`) and `hgy bundle unpack` restores it at mode `0600`
+    //    with the preserved write-once first-join epoch (`5`).
     let bundle_path = dir.join("out.hgbundle");
     let bundle_str = bundle_path.to_str().ok_or("utf8")?;
     let pack = run_hgy(
@@ -948,17 +947,27 @@ async fn join_epoch_recorded_write_once_across_rejoin_and_excluded_from_state_bu
         .map_err(|e| format!("decode_state_bundle: {}", e.message))?;
     validate_bundle_entries(&payload.entries)
         .map_err(|e| format!("validate_bundle_entries: {}", e.message))?;
+    let mut saw_slot9 = false;
     for entry in &payload.entries {
         if let BundleSlotV1::GroupStoreFile(name) = &entry.slot {
             assert_ne!(name, "group-join-epochs.json");
         }
         let encoded_slot = postcard::to_allocvec(&entry.slot)?;
-        assert!(
-            encoded_slot.first().copied().unwrap_or(255) <= 8,
-            "BundleSlotV1 variant must remain <= 8 for 0.1.16 wire compat: {:?}",
-            entry.slot
-        );
+        if entry.slot == BundleSlotV1::GroupJoinEpochs {
+            assert_eq!(encoded_slot, vec![9]);
+            saw_slot9 = true;
+        } else {
+            assert!(
+                encoded_slot.first().copied().unwrap_or(255) <= 8,
+                "unexpected non-GroupJoinEpochs slot tag: {:?}",
+                entry.slot
+            );
+        }
     }
+    assert!(
+        saw_slot9,
+        "bundle pack --first must include BundleSlotV1::GroupJoinEpochs (tag 9)"
+    );
 
     let unpack_dir = unread_temp_dir("b2-unpack")?;
     let unpack_str = unpack_dir.to_str().ok_or("utf8")?;
@@ -977,9 +986,20 @@ async fn join_epoch_recorded_write_once_across_rejoin_and_excluded_from_state_bu
         "bundle unpack failed: {}",
         String::from_utf8_lossy(&unpack.stderr)
     );
+    let unpacked_je_path = unpack_dir.join("group-join-epochs.json");
     assert!(
-        !unpack_dir.join("group-join-epochs.json").exists(),
-        "group-join-epochs.json must never be packed or materialized by bundle unpack"
+        unpacked_je_path.exists(),
+        "bundle unpack must restore group-join-epochs.json"
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        fs::metadata(&unpacked_je_path)?.permissions().mode() & 0o777,
+        0o600
+    );
+    let unpacked_je: Value = serde_json::from_slice(&fs::read(&unpacked_je_path)?)?;
+    assert_eq!(
+        unpacked_je["groups"][&grp_id], 5,
+        "restored group-join-epochs.json must preserve write-once first_join_epoch=5: {unpacked_je}"
     );
 
     // 4. When `group-join-epochs.json` cannot be written safely during `hgy group join`

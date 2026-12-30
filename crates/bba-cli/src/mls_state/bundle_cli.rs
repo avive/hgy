@@ -48,6 +48,8 @@ use crate::CliResultExt as _;
 use crate::CmdArgRef::{Long, Short, Value};
 use crate::cli_app::{GlobalOpts, bad_input, next_str, require_passphrase, unexpected_arg_err};
 use crate::client::CliError;
+use crate::cmd_inbox_unread::join_epochs::read_group_join_epochs_bytes_for_pack;
+use crate::cmd_inbox_unread::state::UnreadStateIdentity;
 use crate::hooks_runtime::now_unix_ms;
 use crate::hooks_state::{normalize_origin_key, with_private_file_lock};
 use crate::keystore::{acquire_keystore_lock_guard, load_keystore, load_keystore_locked};
@@ -217,7 +219,44 @@ fn run_bundle_pack_blocking(
     let mut running_entries = 1usize; // reserve slot for `bundle-claim.enc`
     let mut running_bytes = 0u64;
     let mut companion_entries: Vec<BundleEntryV1> = Vec::new();
-    for (slot, path, needs_file_lock) in &layout.companions {
+    for spec in &layout.companions {
+        let slot = &spec.slot;
+        let path = &spec.path;
+        if matches!(slot, BundleSlotV1::GroupJoinEpochs) {
+            // `group-join-epochs.json` only improves unread counts and pre-join folding, so a
+            // corrupt, oversized, foreign, unsafe, or contended file must never stop `pack` from
+            // saving the rest of an ephemeral device's state.
+            let expected_id = UnreadStateIdentity {
+                server_url: enrolled.trusted_origin.clone(),
+                agent_id: enrolled.agent_id.clone(),
+                device_id: enrolled.device_id.clone(),
+            };
+            match read_group_join_epochs_bytes_for_pack(path, &expected_id) {
+                Ok(Some(bytes)) => {
+                    reserve_pack_budget(
+                        &mut running_entries,
+                        &mut running_bytes,
+                        bytes.len() as u64,
+                        &path.display().to_string(),
+                    )?;
+                    companion_entries.push(BundleEntryV1 {
+                        slot: slot.clone(),
+                        bytes,
+                    });
+                }
+                Ok(None) => {}
+                Err((hint, reason)) => {
+                    emit_bundle_warning(
+                        opts,
+                        &format!(
+                            "skipping group-join-epochs.json during bundle pack ({reason}); packing the rest of the state"
+                        ),
+                        Some(hint),
+                    );
+                }
+            }
+            continue;
+        }
         let Some(approx_len) = stat_regular_file_len(path, "companion state file")? else {
             continue;
         };
@@ -238,7 +277,7 @@ fn run_bundle_pack_blocking(
             approx_len,
             &path.display().to_string(),
         )?;
-        let raw_opt = if *needs_file_lock {
+        let raw_opt = if spec.needs_file_lock {
             let res = with_private_file_lock(path, || {
                 Ok(read_regular_file_bounded(
                     path,
@@ -1055,8 +1094,12 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
             )
         })?;
 
-        for (slot, dest_path, needs_file_lock) in &layout.companions {
-            let staged_opt = staged_companions.remove(slot);
+        for spec in &layout.companions {
+            let staged_opt = staged_companions.remove(&spec.slot);
+            if staged_opt.is_none() && spec.preserve_on_absent_unpack {
+                continue;
+            }
+            let dest_path = &spec.path;
             let publish_op = || -> Result<(), String> {
                 match staged_opt {
                     Some(staged_path) => {
@@ -1089,35 +1132,7 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
                     }
                 }
             };
-            if *needs_file_lock {
-                with_private_file_lock(dest_path, publish_op).internal_err()?;
-            } else {
-                publish_op().internal_err()?;
-            }
-        }
-
-        for (slot, dest_path, needs_file_lock) in &layout.unpack_only_companions {
-            let Some(staged_path) = staged_companions.remove(slot) else {
-                continue;
-            };
-            let publish_op = || -> Result<(), String> {
-                if let Ok(m) = std::fs::symlink_metadata(dest_path)
-                    && m.file_type().is_symlink()
-                {
-                    return Err(format!(
-                        "refusing to overwrite symlink {}",
-                        dest_path.display()
-                    ));
-                }
-                std::fs::rename(&staged_path, dest_path).map_err(|e| {
-                    format!(
-                        "publish {} -> {}: {e}",
-                        staged_path.display(),
-                        dest_path.display()
-                    )
-                })
-            };
-            if *needs_file_lock {
+            if spec.needs_file_lock {
                 with_private_file_lock(dest_path, publish_op).internal_err()?;
             } else {
                 publish_op().internal_err()?;
