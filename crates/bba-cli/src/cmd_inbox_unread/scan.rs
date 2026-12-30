@@ -511,12 +511,13 @@ pub(crate) async fn run_unread_scan(
     include_silent: bool,
     deadline: Option<Instant>,
 ) -> Result<(UnreadReport, UnreadScanRuntime), CliError> {
-    // Fetch page 1 of personal mute filters (when active), DM inventory, group memberships, and
-    // pending group invites in one bounded concurrent wave before sequentially draining any
-    // paginated DM or group-export cursors.
+    // Fetch page 1 of personal mute filters (always loading `/v1/state/mutes` so group log counts
+    // still exclude muted writers under `--no-filter`, since `hgy group log` never shows them),
+    // DM inventory, group memberships, and pending group invites in one bounded concurrent wave
+    // before sequentially draining any paginated DM or group-export cursors.
     let mut wave1_specs: Vec<AuthedGetSpec<'_>> = Vec::with_capacity(5);
+    wave1_specs.push(AuthedGetSpec::new("/v1/state/mutes"));
     if !no_filter {
-        wave1_specs.push(AuthedGetSpec::new("/v1/state/mutes"));
         wave1_specs.push(AuthedGetSpec::new("/v1/state/dm_prefs"));
     }
     wave1_specs.push(AuthedGetSpec::new("/v1/dms?limit=200"));
@@ -531,22 +532,39 @@ pub(crate) async fn run_unread_scan(
             .await?
     };
     let mut wave1_iter = wave1_results.into_iter();
-    let filter_engine = if no_filter {
-        None
+    let mutes_res = wave1_iter.next().unwrap_or_else(|| {
+        Err(CliError::local(
+            bba_proto::ErrorCode::InternalError,
+            "missing mutes response slot",
+        ))
+    });
+    let (filter_engine, log_mutes_only) = if no_filter {
+        let mutes = match InboxFilterEngine::load_mutes_from_raw_response(ctx, mutes_res).await {
+            Ok(state) => Some(state),
+            Err(err) => {
+                let msg = format!(
+                    "warning: could not load local/synced mute filters ({}); continuing unfiltered",
+                    err.body.message
+                );
+                emit_structured(
+                    StderrLevel::Warn,
+                    Some("inbox_unread_filter_load_failed"),
+                    &msg,
+                    None,
+                    &msg,
+                );
+                None
+            }
+        };
+        (None, mutes)
     } else {
-        let mutes_res = wave1_iter.next().unwrap_or_else(|| {
-            Err(CliError::local(
-                bba_proto::ErrorCode::InternalError,
-                "missing mutes response slot",
-            ))
-        });
         let dm_prefs_res = wave1_iter.next().unwrap_or_else(|| {
             Err(CliError::local(
                 bba_proto::ErrorCode::InternalError,
                 "missing dm_prefs response slot",
             ))
         });
-        match InboxFilterEngine::from_raw_state_responses(
+        let engine = match InboxFilterEngine::from_raw_state_responses(
             identity.agent_id.clone(),
             ctx,
             mutes_res,
@@ -569,7 +587,8 @@ pub(crate) async fn run_unread_scan(
                 );
                 None
             }
-        }
+        };
+        (engine, None)
     };
     let dms_p1_res = wave1_iter.next().unwrap_or_else(|| {
         Err(CliError::local(
@@ -3060,7 +3079,11 @@ pub(crate) async fn run_unread_scan(
         let mut log_first_unread: Option<u64> = None;
         let mut log_newest_unread: Option<u64> = None;
         let mut log_next_command: Option<String> = None;
-        if let Some(srv_log_newest) = server_log_newest {
+        if server_log_newest.is_some() {
+            let log_mutes = filter_engine
+                .as_ref()
+                .map(InboxFilterEngine::mutes_state)
+                .or(log_mutes_only.as_ref());
             let local_epoch = readonly_mls_snapshot
                 .as_ref()
                 .and_then(|snap| snap.local_group_epoch(grp_id));
@@ -3113,11 +3136,12 @@ pub(crate) async fn run_unread_scan(
                         Some(log_lowest_unreadable.map_or(entry.number, |p| p.min(entry.number)));
                     continue;
                 }
-                if !include_filtered
-                    && !no_filter
-                    && filter_engine.as_ref().is_some_and(|f| {
-                        is_agent_muted(f.mutes_state(), &entry.writer_agent_id, now_ms)
-                    })
+                // `hgy group log` always hides muted writers' text (it has no `--include-filtered`
+                // or `--no-filter` override), so leave muted entries out of the log count and ack
+                // even under those flags while blocking compaction so unmuting later re-surfaces
+                // them.
+                if log_mutes
+                    .is_some_and(|mutes| is_agent_muted(mutes, &entry.writer_agent_id, now_ms))
                 {
                     log_compact_blocked = true;
                     log_gap = true;
@@ -3146,12 +3170,14 @@ pub(crate) async fn run_unread_scan(
             );
             if log_unread_count > 0 {
                 let first = log_first_unread.unwrap_or(1);
-                let span_top = srv_log_newest.max(log_newest_unread.unwrap_or(first));
-                let last_k = span_top
+                let newest = log_newest_unread.unwrap_or(first);
+                let last_k = newest
                     .saturating_sub(first)
                     .saturating_add(1)
                     .clamp(1, GROUP_LOG_MAX_ENTRIES as u64);
-                log_next_command = Some(format!("hgy group log {grp_id} --last {last_k}"));
+                log_next_command = Some(format!(
+                    "hgy group log {grp_id} --last {last_k} --through {newest}"
+                ));
                 if !log_delta.is_empty() {
                     report.ack_plan.group_logs.insert(grp_id.clone(), log_delta);
                 }

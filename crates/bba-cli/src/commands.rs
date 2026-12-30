@@ -6350,6 +6350,13 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("30"),
                     "Alias for --last <n>: print only the newest <n> log entries (1..=1000).",
                 ),
+                flag(
+                    "--through",
+                    Some("<n>"),
+                    false,
+                    Some("412"),
+                    "Stop at log entry number <n> (inclusive, >= 1); numbers above the newest entry show what exists without error.",
+                ),
             ],
             &[
                 "GET /v1/groups/{id}/log",

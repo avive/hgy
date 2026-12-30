@@ -540,6 +540,18 @@ impl InboxFilterEngine {
         Ok(engine)
     }
 
+    /// Decode only the personal mutes state from a pre-fetched `/v1/state/mutes` response (used
+    /// when `hgy inbox --unread --no-filter` skips message filtering yet still excludes muted
+    /// writers from group log counts and acks because `hgy group log` always hides them).
+    pub(crate) async fn load_mutes_from_raw_response(
+        ctx: &mut Ctx<'_>,
+        mutes_res: Result<RawHttpJsonResponse, CliError>,
+    ) -> Result<PersonalMutesStateV1, CliError> {
+        let mut signers = Signers::default();
+        let (state, _version) = open_answer(ctx, &mut signers, mutes_res).await?;
+        Ok(state)
+    }
+
     /// Fetch and decrypt `GET /v1/state/mutes` and `GET /v1/state/dm_prefs` once at startup
     /// (fails closed exit `2` if this device is not wrapped; `404` -> empty default state).
     /// Like [`open_slot`], it can open this device's file of remembered keys.

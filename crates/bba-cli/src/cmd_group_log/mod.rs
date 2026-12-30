@@ -164,6 +164,7 @@ async fn cmd_group_log_read(
 ) -> Result<(), CliError> {
     let mut channel_id: Option<String> = None;
     let mut last_flag: Option<(&'static str, usize)> = None;
+    let mut through_flag: Option<u64> = None;
 
     let mut pending_first = first_arg;
     loop {
@@ -188,13 +189,24 @@ async fn cmd_group_log_read(
                 let n: usize = next_parse(parser)?;
                 parse_last_flag(&mut last_flag, "--latest", n)?;
             }
+            Long("through") => {
+                if through_flag.is_some() {
+                    return Err(bad_input("cannot specify --through more than once"));
+                }
+                let n: u64 = next_parse(parser)?;
+                if n == 0 {
+                    return Err(bad_input("--through must be at least 1 (got 0)"));
+                }
+                through_flag = Some(n);
+            }
             Value(v) => set_channel_arg(&mut channel_id, v.to_string_lossy().into_owned())?,
             other => return Err(crate::unexpected_arg_err("group log", other)),
         }
     }
 
-    let raw_channel_id = channel_id
-        .ok_or_else(|| bad_input("usage: hgy group log <grp_id> [--last <n>] (or add)"))?;
+    let raw_channel_id = channel_id.ok_or_else(|| {
+        bad_input("usage: hgy group log <grp_id> [--last <n>] [--through <n>] (or add)")
+    })?;
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &raw_channel_id)?;
     let channel_id = format_typed_id(IdKind::Channel, channel_raw);
     let requested_last = last_flag.map(|(_, n)| n);
@@ -258,7 +270,9 @@ async fn cmd_group_log_read(
     let mut oldest_number: Option<u64> = None;
     let mut newest_number: Option<u64> = None;
     let mut max_entry_chars = GROUP_LOG_DEFAULT_MAX_ENTRY_CHARS;
-    let mut before_cursor: Option<u64> = None;
+    // `--through <n>` is inclusive, while `GET /v1/groups/{id}/log` takes exclusive `before_number`.
+    // Numbers above `newest_number` (including `u64::MAX`) simply return what exists without error.
+    let mut before_cursor: Option<u64> = through_flag.and_then(|n| n.checked_add(1));
     let mut collected_count = 0usize;
     let target_count = requested_last.unwrap_or(GROUP_LOG_MAX_ENTRIES);
 

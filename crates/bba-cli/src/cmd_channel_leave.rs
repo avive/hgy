@@ -160,7 +160,9 @@ fn print_left(opts: &GlobalOpts, group: &str, left: &Left) -> Result<(), CliErro
         return print_json(&out);
     }
     if left.closed {
-        println!("Closed group {group} permanently (messages and Living Documents deleted).");
+        println!(
+            "Closed group {group} permanently (messages, Living Documents and group log deleted)."
+        );
         return Ok(());
     }
     let verb = if left.already_left {

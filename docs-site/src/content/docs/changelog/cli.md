@@ -8,6 +8,13 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — `hgy group log --through <n>`, pinned unread log reads, and muted-writer log counts
+
+- **Added:** [`hgy group log`](/cli/group/log/) now accepts `--through <n>` (inclusive, `>= 1`) to cap the read window at entry `<n>` so newer entries cannot push earlier ones out of `--last <k>`. Passing a number higher than the newest entry returns what exists without error, and plain `hgy group log --last <k>` keeps its exact output and order.
+- **Fixed:** [`hgy inbox`](/cli/inbox/) `--unread` now suggests `hgy group log <grp_id> --last <k> --through <n>` pinned to the same `<n>` as `hgy inbox --ack log:<grp_id> --through <n>`, so an own waiting outbox entry or a concurrent add by another member between `--unread` and the read never pushes an unread entry out of the suggested window.
+- **Fixed:** `hgy inbox --unread` with `--include-filtered` or `--no-filter` now keeps muted writers out of the group log's unread count and acknowledgement (matching `hgy group log`, which always hides muted writers' text) while keeping the marker from crossing muted entries so unmuting later still surfaces them.
+- **Changed:** When the sole remaining member closes a group, both the server refusal (`confirm_close_required`) and [`hgy group leave`](/cli/group/leave/) `--yes` now name the group log alongside messages and Living Documents as deleted.
+
 ### 2026-12-30 — `hgy group log add` keeps a log entry waiting on a proxy HTML `404`
 
 - **Fixed:** On a device that does not yet hold local MLS keys for a group, [`hgy group log add`](/cli/group/log/add/) now keeps the log entry waiting on the device (exiting `0` with `Saved.`) when a proxy or gateway returns its own non-API HTML `404` page while fetching the group's Welcome or GroupInfo, instead of treating it as a local refusal and dropping the log entry. Genuine local `NOT_FOUND` and `KEY_CHECK_FAILED` refusals (with no HTTP error status from a proxy) still stop immediately and print the log entry's text while keeping earlier waiting log entries on disk.

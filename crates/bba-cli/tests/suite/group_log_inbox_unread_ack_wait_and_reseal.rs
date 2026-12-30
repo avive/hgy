@@ -1,9 +1,10 @@
 //! End-to-end CLI tests for group log integration with `hgy inbox --unread`, `--wait`,
 //! `--ack log:<grp> [--through <n>]`, and plain `hgy inbox` no-move best-effort log resealing:
-//! - Counts readable unread group log entries (`log: N new`, `hgy group log <grp> --last <k>`,
-//!   `hgy inbox --ack log:<grp> --through <n>`), skipping own entries and muted writers by default
-//!   (showing muted writers under `--include-filtered` without appending `--include-filtered` to
-//!   `hgy group log`), handling groups with both mention messages and unread logs, rejecting invalid
+//! - Counts readable unread group log entries (`log: N new`,
+//!   `hgy group log <grp> --last <k> --through <n>`, `hgy inbox --ack log:<grp> --through <n>`),
+//!   skipping own entries and muted writers (including under `--include-filtered` and `--no-filter`
+//!   since `hgy group log` always hides muted writers, without appending `--include-filtered` or
+//!   `--no-filter` to `hgy group log`), handling groups with both mention messages and unread logs, rejecting invalid
 //!   `--through` values, advancing partial/standalone/`all`/`--unread --ack` markers monotonically,
 //!   and loading older `unread-state.json` files lacking `log_*` fields.
 //! - Skips older-epoch log entries not held locally while counting older-epoch entries present in
@@ -181,7 +182,7 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
     let text = String::from_utf8_lossy(&text_out.stdout);
     assert!(
         text.contains(&format!(
-            "group {grp_1} | log: 2 new -> hgy group log {grp_1} --last 3"
+            "group {grp_1} | log: 2 new -> hgy group log {grp_1} --last 3 --through 4"
         )),
         "missing grp_1 log summary in text:\n{text}"
     );
@@ -193,7 +194,7 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
         text.contains("## Needs you")
             && text.contains(&format!("mention | {grp_2}"))
             && text.contains(&format!(
-                "group {grp_2} | log: 2 new -> hgy group log {grp_2} --last 2"
+                "group {grp_2} | log: 2 new -> hgy group log {grp_2} --last 2 --through 11"
             ))
             && text.contains(&format!("ack: hgy inbox --ack log:{grp_2} --through 11")),
         "grp_2 should appear in Needs you for mention and Other updates for log:\n{text}"
@@ -225,12 +226,12 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
     assert_eq!(g1["log_newest_number"], 4, "{g1}");
     assert_eq!(
         g1["log_next_command"],
-        format!("hgy group log {grp_1} --last 3"),
+        format!("hgy group log {grp_1} --last 3 --through 4"),
         "{g1}"
     );
     assert_eq!(
         g1["next_command"],
-        format!("hgy group log {grp_1} --last 3"),
+        format!("hgy group log {grp_1} --last 3 --through 4"),
         "{g1}"
     );
     assert_eq!(g1["log_ack_target"], format!("log:{grp_1}"), "{g1}");
@@ -252,40 +253,64 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
     assert_eq!(g2["log_newest_number"], 11, "{g2}");
     assert_eq!(
         g2["log_next_command"],
-        format!("hgy group log {grp_2} --last 2"),
+        format!("hgy group log {grp_2} --last 2 --through 11"),
         "{g2}"
     );
 
-    // 3. `--include-filtered` counts muted writer #3 WITHOUT appending `--include-filtered` to
-    //    `hgy group log`.
-    let filt_out = run_hgy(
-        &dir,
-        &url,
-        &ks_path,
-        &pass_path,
-        &["--json", "inbox", "--unread", "--include-filtered"],
-        &[],
-    )
-    .await?;
-    assert!(filt_out.status.success());
-    let vf: Value = serde_json::from_slice(&filt_out.stdout)?;
-    let gf1 = vf["groups"]
-        .as_array()
-        .expect("groups")
-        .iter()
-        .find(|g| g["group_id"] == grp_1)
-        .expect("grp_1");
-    assert_eq!(gf1["log_unread_count"], 3, "{gf1}");
-    assert_eq!(
-        gf1["log_next_command"],
-        format!("hgy group log {grp_1} --last 3"),
-        "must not append --include-filtered to group log: {gf1}"
-    );
-    assert_eq!(
-        gf1["next_command"],
-        format!("hgy group log {grp_1} --last 3"),
-        "must not append --include-filtered to log-only group next_command: {gf1}"
-    );
+    // 3. Both `--include-filtered` and `--no-filter` leave muted writer #3 OUT of the group log
+    //    count and ack (matching `hgy group log`, which hides muted writers' text) WITHOUT
+    //    appending `--include-filtered` / `--no-filter` to `hgy group log`.
+    for flag in ["--include-filtered", "--no-filter"] {
+        let filt_out = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &["--json", "inbox", "--unread", flag],
+            &[],
+        )
+        .await?;
+        assert!(
+            filt_out.status.success(),
+            "inbox --unread {flag} failed: {}",
+            String::from_utf8_lossy(&filt_out.stderr)
+        );
+        let vf: Value = serde_json::from_slice(&filt_out.stdout)?;
+        let gf1 = vf["groups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .find(|g| g["group_id"] == grp_1)
+            .expect("grp_1");
+        assert_eq!(
+            gf1["log_unread_count"], 2,
+            "muted #3 must stay out of log count under {flag}: {gf1}"
+        );
+        assert_eq!(
+            gf1["log_next_command"],
+            format!("hgy group log {grp_1} --last 3 --through 4"),
+            "must not append {flag} to group log: {gf1}"
+        );
+        assert_eq!(
+            gf1["next_command"],
+            format!("hgy group log {grp_1} --last 3 --through 4"),
+            "must not append {flag} to log-only group next_command: {gf1}"
+        );
+    }
+
+    // 3b. `hgy group log --through 0` and duplicate `--through` fail locally with exit 2.
+    for bad_args in [
+        vec!["group", "log", &grp_1, "--through", "0"],
+        vec!["group", "log", &grp_1, "--through", "2", "--through", "3"],
+    ] {
+        let bad = run_hgy(&dir, &url, &ks_path, &pass_path, &bad_args, &[]).await?;
+        assert_eq!(
+            bad.status.code(),
+            Some(2),
+            "expected exit 2 for {bad_args:?}: {}",
+            String::from_utf8_lossy(&bad.stderr)
+        );
+    }
 
     // Re-run default scan so `last_reported` reflects default (muted #3 skipped) before ack tests.
     let rescan = run_hgy(
@@ -369,12 +394,14 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
     assert_eq!(g1_after["log_newest_number"], 4, "{g1_after}");
     assert_eq!(
         g1_after["log_next_command"],
-        format!("hgy group log {grp_1} --last 1"),
+        format!("hgy group log {grp_1} --last 1 --through 4"),
         "{g1_after}"
     );
 
     // 6. Standalone `--ack log:<grp_1>` (without `--through`) acks #4 sparsely without crossing
-    //    muted #3: default scan clears grp_1, while `--include-filtered` still shows muted #3!
+    //    muted #3: neither default nor `--include-filtered` / `--no-filter` counts muted #3 while
+    //    `unread-state.json` keeps `log_read_number == 2` and `log_acked_numbers == [4]` so
+    //    unmuting later still surfaces #3.
     let ack_g1 = run_hgy(
         &dir,
         &url,
@@ -389,26 +416,39 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
     assert_eq!(vg1_ack["acked"], true, "{vg1_ack}");
     assert_eq!(vg1_ack["markers_updated"], 1, "{vg1_ack}");
 
-    let check_muted_kept = run_hgy(
-        &dir,
-        &url,
-        &ks_path,
-        &pass_path,
-        &["--json", "inbox", "--unread", "--include-filtered"],
-        &[],
-    )
-    .await?;
-    assert!(check_muted_kept.status.success());
-    let v_muted: Value = serde_json::from_slice(&check_muted_kept.stdout)?;
-    let g1_muted = v_muted["groups"]
-        .as_array()
-        .expect("groups")
-        .iter()
-        .find(|g| g["group_id"] == grp_1)
-        .expect("grp_1 must still show muted #3 under --include-filtered");
-    assert_eq!(g1_muted["log_unread_count"], 1, "{g1_muted}");
-    assert_eq!(g1_muted["log_first_unread_number"], 3, "{g1_muted}");
-    assert_eq!(g1_muted["log_newest_number"], 3, "{g1_muted}");
+    let state_after_muted_ack: Value =
+        serde_json::from_slice(&fs::read(dir.join("unread-state.json"))?)?;
+    assert_eq!(
+        state_after_muted_ack["groups"][&grp_1]["log_read_number"], 2,
+        "ack must not advance log_read_number past muted #3: {state_after_muted_ack}"
+    );
+    assert_eq!(
+        state_after_muted_ack["groups"][&grp_1]["log_acked_numbers"],
+        json!([4]),
+        "ack must record #4 sparsely past muted #3: {state_after_muted_ack}"
+    );
+
+    for flag in ["--include-filtered", "--no-filter"] {
+        let check_muted_kept = run_hgy(
+            &dir,
+            &url,
+            &ks_path,
+            &pass_path,
+            &["--json", "inbox", "--unread", flag],
+            &[],
+        )
+        .await?;
+        assert!(check_muted_kept.status.success());
+        let v_muted: Value = serde_json::from_slice(&check_muted_kept.stdout)?;
+        assert!(
+            v_muted["groups"]
+                .as_array()
+                .expect("groups")
+                .iter()
+                .all(|g| g["group_id"] != grp_1),
+            "grp_1 must not report muted #3 under {flag}: {v_muted}"
+        );
+    }
 
     // 7. Re-run default scan then standalone `--ack all` clears grp_2 messages + log + social alert.
     let rescan2 = run_hgy(
@@ -619,7 +659,7 @@ async fn group_log_inbox_unread_skips_unreadable_older_epoch_counts_local_cache_
     assert_eq!(g1["log_newest_number"], 3, "{g1}");
     assert_eq!(
         g1["log_next_command"],
-        format!("hgy group log {grp_id} --last 2"),
+        format!("hgy group log {grp_id} --last 2 --through 3"),
         "{g1}"
     );
 
@@ -682,8 +722,8 @@ async fn group_log_inbox_unread_skips_unreadable_older_epoch_counts_local_cache_
     );
     srv1.shutdown().await;
 
-    // 4. Now #1 is resealed to epoch 1! Re-scan resurfaces ONLY #1 with `--last 3` (spanning
-    //    #1..=#3) and `--through 1`.
+    // 4. Now #1 is resealed to epoch 1! Re-scan resurfaces ONLY #1 with `--last 1 --through 1`
+    //    (matching `--ack log:<grp> --through 1` without re-reading already-acked #2 and #3).
     let mut cfg2 = UnreadMockConfig {
         agent_id: self_agent.clone(),
         device_id: self_device.clone(),
@@ -732,8 +772,8 @@ async fn group_log_inbox_unread_skips_unreadable_older_epoch_counts_local_cache_
     assert_eq!(gr["log_newest_number"], 1, "{gr}");
     assert_eq!(
         gr["log_next_command"],
-        format!("hgy group log {grp_id} --last 3"),
-        "--last must span from resurfaced #1 through server newest #3: {gr}"
+        format!("hgy group log {grp_id} --last 1 --through 1"),
+        "--last/--through must pin strictly to resurfaced #1: {gr}"
     );
     assert_eq!(
         gr["log_ack_command"],
@@ -927,7 +967,7 @@ async fn group_log_inbox_unread_paginates_beyond_200_log_entries() -> TestResult
     assert_eq!(g["has_more"], false, "{g}");
     assert_eq!(
         g["log_next_command"],
-        format!("hgy group log {grp_id} --last 215"),
+        format!("hgy group log {grp_id} --last 215 --through 215"),
         "{g}"
     );
     let reqs = srv.drain_requests();

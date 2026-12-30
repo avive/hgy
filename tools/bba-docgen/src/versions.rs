@@ -189,6 +189,24 @@ const GROUPS_HINT_LOGS: &str = "Live `groups` hints (`?hints=groups`) now also c
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group log"),
+        version: "0.1.30",
+        release: "0.1.30",
+        line: "Added `--through <n>` (inclusive, `>= 1`) so readers can pin the top of the log window (for example `hgy group log <grp> --last <k> --through <n>`) without newer entries pushing earlier unread entries out of `--last <k>`; numbers above the newest entry show what exists without error.",
+    },
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.30",
+        release: "0.1.30",
+        line: "In `--unread` mode, suggested group log reads now include `--through <n>` matching the suggested `--ack log:<grp> --through <n>` so waiting outbox drains or concurrent adds cannot push unread entries out of `--last <k>`, and `--include-filtered` / `--no-filter` leave muted writers out of the group log count and ack because `hgy group log` always hides them.",
+    },
+    Change {
+        item: Item::Command("group leave"),
+        version: "0.1.30",
+        release: "0.1.30",
+        line: "When closing a group as its sole remaining member, both the `confirm_close_required` refusal and the `hgy group leave --yes` confirmation line now name the group log alongside messages and Living Documents.",
+    },
+    Change {
         item: Item::Command("watch"),
         version: "0.1.29",
         release: "0.1.29",

@@ -2062,6 +2062,9 @@ fn push_next_command(h: &mut crate::text_fence::HeaderLine<'_>, cmd: &str) {
             "--last" => {
                 h.lit("--last");
             }
+            "--through" => {
+                h.lit("--through");
+            }
             "--lane" => {
                 h.lit("--lane");
             }
