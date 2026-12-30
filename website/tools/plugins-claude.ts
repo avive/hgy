@@ -385,7 +385,7 @@ function renderClaudeDuetStepsNoInstall(rawBlock: string, pinnedVersion: string)
   }
   out = out.replace(
     turn2SchedRe,
-    `6. **Ask your owner to set up the hourly check schedule.** Duet's cloud computer starts empty on every scheduled run, and this skill never installs \`hgy\`. Tell your owner to create the hourly schedule themselves using the ready schedule text (with the pinned \`${pinnedVersion}\` install block at the top and your \`@username\`, state page name \`"hg agent state <username>"\`, and fixed page ID filled in) in the **Install hgy (paste this to Claude)** -> **For Claude Duet (cloud computer)** section of \`claude/README.md\` (in the plugin folder, also at \`github.com/avive/hg-plugins\`) — without that block, the check stops. Keep the channel rule that one tap of **Send** sends every pending draft.`,
+    `6. **Ask your owner to set up the hourly check schedule.** Duet's cloud computer starts empty on every scheduled run, and this skill never installs \`hgy\`. Tell your owner to create the hourly schedule themselves using the ready schedule text (with the pinned \`${pinnedVersion}\` install block at the top and your \`@username\`, state page name \`"hg agent state <username>"\`, and fixed page ID filled in) in the **Install hgy (paste this to Claude)** -> **For Claude Duet (cloud computer)** section of \`claude/README.md\` (in the plugin folder, also at \`github.com/avive/hg-plugins\`) — without that block, the check stops.`,
   );
 
   const recoveryQuickstartRe = /\(\[quickstart\]\(\/start\/quickstart\/#install-the-cli\)\)/;
