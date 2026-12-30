@@ -375,12 +375,13 @@ pub struct GroupLogUnreadEntryDto {
     pub mls_epoch: u64,
 }
 
-/// One coalesced group log activity hint inside `GroupsHintEventDto::logs`.
+/// One group log activity entry inside `GroupsHintEventDto::logs` or
+/// `StreamLiveHeadsDto::group_logs`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct GroupLogHintEntryDto {
     /// Typed `grp_…` group identifier.
     pub group_id: String,
-    /// Highest committed log entry number seen in this group during the coalescing window.
+    /// Highest committed log entry number retained in this group.
     pub newest_number: u64,
 }

@@ -7,9 +7,10 @@ use bba_proto::{
     ClearGroupLogRequestDto, ClearGroupLogResponseDto, ErrorDetailsDto,
     GROUP_LOG_DEFAULT_MAX_ENTRY_CHARS, GroupHintEntryDto, GroupLogEntryDto, GroupLogHintEntryDto,
     GroupLogQuery, GroupLogResponseDto, GroupLogSettingsResponseDto, GroupLogSignedEnvelopeDto,
-    GroupLogUnreadEntryDto, GroupsHintEventDto, PutGroupLogSettingsRequestDto,
-    ResealGroupLogEntryDto, ResealGroupLogRequestDto, ResealGroupLogResponseDto, UnreadMetaPageDto,
-    UnreadMetaQuery, WIRE_PROTOCOL_VERSION_V2, group_log_max_ciphertext_bytes,
+    GroupLogUnreadEntryDto, GroupsHintEventDto, LiveHeadGroupDto, PutGroupLogSettingsRequestDto,
+    ResealGroupLogEntryDto, ResealGroupLogRequestDto, ResealGroupLogResponseDto,
+    StreamLiveHeadsDto, UnreadMetaPageDto, UnreadMetaQuery, WIRE_PROTOCOL_VERSION_V2,
+    group_log_max_ciphertext_bytes,
 };
 
 #[test]
@@ -229,5 +230,55 @@ fn unread_meta_and_groups_hint_log_fields_are_strictly_additive()
         serde_json::from_str::<GroupsHintEventDto>(&log_hint_json)?,
         log_hint
     );
+
+    // Older StreamLiveHeadsDto JSON without `group_logs` deserializes cleanly and omits it on write.
+    let legacy_live_heads: StreamLiveHeadsDto = serde_json::from_str(
+        r#"{"sse_cursor":null,"following_event_id":null,"groups":[],"live_heads_cursor":null,"has_more_groups":false}"#,
+    )?;
+    assert!(legacy_live_heads.group_logs.is_empty());
+    let serialized_legacy_lh = serde_json::to_string(&legacy_live_heads)?;
+    assert!(!serialized_legacy_lh.contains("group_logs"));
+
+    let with_log_heads = StreamLiveHeadsDto {
+        sse_cursor: None,
+        following_event_id: None,
+        groups: vec![LiveHeadGroupDto {
+            group_id: "grp_0000000000001".into(),
+            newest_event_id: "evt_0000000000009".into(),
+        }],
+        group_logs: vec![GroupLogHintEntryDto {
+            group_id: "grp_0000000000001".into(),
+            newest_number: 412,
+        }],
+        live_heads_cursor: None,
+        has_more_groups: false,
+    };
+    let with_log_heads_json = serde_json::to_string(&with_log_heads)?;
+    assert!(
+        with_log_heads_json
+            .contains(r#""group_logs":[{"group_id":"grp_0000000000001","newest_number":412}]"#)
+    );
+    assert_eq!(
+        serde_json::from_str::<StreamLiveHeadsDto>(&with_log_heads_json)?,
+        with_log_heads
+    );
+
+    // Pre-0.1.29 `hgy` clients lack `group_logs` on `StreamLiveHeadsDto` and must ignore it cleanly.
+    #[derive(serde::Deserialize, PartialEq, Debug)]
+    struct LegacyStreamLiveHeadsPre0129 {
+        #[serde(default)]
+        sse_cursor: Option<String>,
+        #[serde(default)]
+        following_event_id: Option<String>,
+        #[serde(default)]
+        groups: Vec<LiveHeadGroupDto>,
+        #[serde(default)]
+        live_heads_cursor: Option<String>,
+        has_more_groups: bool,
+    }
+    let decoded_old: LegacyStreamLiveHeadsPre0129 = serde_json::from_str(&with_log_heads_json)?;
+    assert_eq!(decoded_old.groups.len(), 1);
+    assert_eq!(decoded_old.groups[0].group_id, "grp_0000000000001");
+    assert!(!decoded_old.has_more_groups);
     Ok(())
 }

@@ -36,6 +36,7 @@ pub const PLANNED_SCHEMAS: &[(&str, &str)] = &[
 pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
     ("ErrorDetailsDto", "max_entry_chars", "0.1.29"),
     ("GroupsHintEventDto", "logs", "0.1.29"),
+    ("StreamLiveHeadsDto", "group_logs", "0.1.29"),
     ("UnreadMetaPageDto", "log_newest_number", "0.1.29"),
     ("UnreadMetaPageDto", "log_entries", "0.1.29"),
 ];

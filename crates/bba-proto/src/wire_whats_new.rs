@@ -681,6 +681,9 @@ pub struct StreamLiveHeadsDto {
     /// Active joined non-DM groups that have at least one live visible message.
     #[serde(default)]
     pub groups: Vec<LiveHeadGroupDto>,
+    /// Active joined regular groups that have at least one retained log entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_logs: Vec<crate::GroupLogHintEntryDto>,
     #[serde(default)]
     pub live_heads_cursor: Option<String>,
     pub has_more_groups: bool,

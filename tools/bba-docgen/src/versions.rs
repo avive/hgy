@@ -189,6 +189,12 @@ const GROUPS_HINT_LOGS: &str = "Live `groups` hints (`?hints=groups`) now also c
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("inbox.get_stream_position"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "With `include_live_heads=true`, `live_heads` now also carries `group_logs: [{ group_id, newest_number }]` for active joined regular groups that hold at least one retained log entry (omitted when empty), keeping `groups` unchanged so older `hgy` clients stay compatible.",
+    },
+    Change {
         item: Item::Route("inbox.unread_meta"),
         version: "0.1.29",
         release: "0.1.29",
