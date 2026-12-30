@@ -441,15 +441,15 @@ impl WakeFrontierState {
         }
     }
 
-    fn record_group_activity(&mut self, group_id: &str, newest_event_id: &str) {
+    fn record_group_activity(&mut self, group_id: &str, newest_event_id: &str) -> bool {
         if parse_typed_id(IdKind::Channel, group_id).is_err() {
-            return;
+            return false;
         }
         let Some(new_raw) = event_id_raw(newest_event_id) else {
-            return;
+            return false;
         };
         if new_raw <= self.max_seen_group_raw(group_id) {
-            return;
+            return false;
         }
         let batch = self.pending.get_or_insert_with(PendingWakeBatch::default);
         batch.categories.insert(WakeCategory::Groups);
@@ -459,6 +459,7 @@ impl WakeFrontierState {
             newest_event_id,
             self.max_groups,
         );
+        true
     }
 
     fn record_quiet_group_head(&mut self, group_id: &str, newest_event_id: &str) {
@@ -1989,11 +1990,17 @@ pub(crate) async fn run_wake_watch(
                                                                 live_heads_rescan_queued = true;
                                                             }
                                                         } else {
+                                                            let mut queued_message = false;
                                                             for g in hint.groups {
                                                                 if exclude_silent && !g.loud {
                                                                     continue;
                                                                 }
-                                                                frontier.record_group_activity(&g.group_id, &g.newest);
+                                                                if frontier.record_group_activity(
+                                                                    &g.group_id,
+                                                                    &g.newest,
+                                                                ) {
+                                                                    queued_message = true;
+                                                                }
                                                             }
                                                             for l in hint.logs {
                                                                 if parse_typed_id(
@@ -2007,12 +2014,32 @@ pub(crate) async fn run_wake_watch(
                                                                                 &l.group_id,
                                                                             )
                                                                 {
-                                                                    insert_bounded_group_log_head(
-                                                                        &mut pending_live_log_hints,
-                                                                        &l.group_id,
-                                                                        l.newest_number,
-                                                                        max_groups,
-                                                                    );
+                                                                    if queued_message {
+                                                                        frontier
+                                                                            .record_group_log_activity(
+                                                                                &l.group_id,
+                                                                                l.newest_number,
+                                                                            );
+                                                                        if pending_live_log_hints
+                                                                            .get(&l.group_id)
+                                                                            .is_some_and(|&queued| {
+                                                                                queued
+                                                                                    <= l.newest_number
+                                                                            })
+                                                                        {
+                                                                            pending_live_log_hints
+                                                                                .remove(
+                                                                                    &l.group_id,
+                                                                                );
+                                                                        }
+                                                                    } else {
+                                                                        insert_bounded_group_log_head(
+                                                                            &mut pending_live_log_hints,
+                                                                            &l.group_id,
+                                                                            l.newest_number,
+                                                                            max_groups,
+                                                                        );
+                                                                    }
                                                                 }
                                                             }
                                                         }

@@ -4337,3 +4337,262 @@ async fn wake_only_live_log_hint_filters_own_second_device_and_keeps_coalesced_p
     bg.abort_all();
     Ok(())
 }
+
+#[cfg(all(feature = "test-doubles", unix))]
+#[tokio::test]
+async fn wake_only_mixed_live_groups_frame_dispatches_single_wake_and_commits_both_heads()
+-> TestResult {
+    let dir = TempDirGuard::new("wake-mixed-live-groups")?;
+    let home = dir.path().join("home");
+    let hgy_home = dir.path().join("hgy_home");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&hgy_home)?;
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(&hgy_home, fs::Permissions::from_mode(0o700))?;
+
+    let mut bg = JoinSet::new();
+    let hook_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let hook_url = format!("http://{}/wake", hook_listener.local_addr()?);
+    let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<Value>();
+    bg.spawn(async move {
+        while let Ok((mut sock, _)) = hook_listener.accept().await {
+            let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                let _ = hook_tx.send(v);
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let self_agent = format_typed_id(IdKind::Agent, 92_101);
+    let grp = format_typed_id(IdKind::Channel, 8820);
+    let evt_40 = format_typed_id(IdKind::Event, 40);
+
+    let (sse_push_tx, sse_push_rx) = mpsc::unbounded_channel::<String>();
+    let sse_connected = Arc::new(Notify::new());
+    let sse_connected_srv = Arc::clone(&sse_connected);
+    let initial_heads_done = Arc::new(Notify::new());
+    let initial_heads_done_srv = Arc::clone(&initial_heads_done);
+    let meta_calls = Arc::new(AtomicUsize::new(0));
+    let meta_calls_srv = Arc::clone(&meta_calls);
+    let self_srv = self_agent.clone();
+
+    let srv_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let srv_url = format!("http://{}", srv_listener.local_addr()?);
+    bg.spawn(async move {
+        let mut sse_rx_opt = Some(sse_push_rx);
+        let mut conn_tasks = JoinSet::new();
+        while let Ok((mut sock, _)) = srv_listener.accept().await {
+            let Some(request) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let target = request.target.as_str();
+            let (path, _) = target.split_once('?').unwrap_or((target, ""));
+            if path == "/v1/events/stream" {
+                let rx_opt = sse_rx_opt.take();
+                let sse_ready = Arc::clone(&sse_connected_srv);
+                conn_tasks.spawn(async move {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n"
+                    );
+                    if sock.write_all(hdr.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    sse_ready.notify_waiters();
+                    if let Some(mut rx) = rx_opt {
+                        bg_keep_sse_open(&mut sock, &mut rx).await;
+                    }
+                });
+                continue;
+            }
+            if path == "/v1/events/position" {
+                let dto = StreamPositionListResponseDto {
+                    device_id: format_typed_id(IdKind::Device, 92_102),
+                    positions: Vec::new(),
+                    live_heads: Some(StreamLiveHeadsDto::default()),
+                    next_cursor: None,
+                    has_more: false,
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                initial_heads_done_srv.notify_waiters();
+                continue;
+            }
+            if path == "/v1/inbox/unread-meta" {
+                meta_calls_srv.fetch_add(1, Ordering::SeqCst);
+                let dto = UnreadMetaPageDto {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    has_more: false,
+                    log_newest_number: Some(8),
+                    log_entries: vec![GroupLogUnreadEntryDto {
+                        number: 8,
+                        writer_agent_id: self_srv.clone(),
+                        mls_epoch: 0,
+                    }],
+                };
+                let body = serde_json::to_string(&dto).unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nHg-Server-Version: {HGY_LATEST}\r\nHgy-Latest-Version: {HGY_LATEST}\r\nHgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let pass_file = dir.path().join("passphrase");
+    let ks_path = init_test_keystore(&hgy_home, &srv_url, &pass_file, "wake-mixed-live")?;
+    let cursor_path = hgy_home.join("watch-cursor.json");
+    let wake_cursor_path = derive_wake_cursor_path(&cursor_path);
+    let hooks_path = dir.path().join("hooks.toml");
+    write_mode(
+        &hooks_path,
+        format!(
+            "[watch]\nwake_only = true\ndebounce_ms = 0\nacknowledge_no_owner_floor = true\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\n\n[watch.routes.default]\nhttp_url = \"{}\"\npayload_format = \"hg_wake_v1\"\n",
+            cursor_path.display(),
+            hgy_home.join("watch-dlq.jsonl").display(),
+            hook_url,
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .args([
+            "watch",
+            "--wake-only",
+            "--hooks-config",
+            hooks_path.to_string_lossy().as_ref(),
+        ])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_HOME", &hgy_home)
+        .env("HGY_KEYSTORE", &ks_path)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .env("HGY_SERVER", &srv_url)
+        .env("HGY_CONNECT_RETRIES", "0")
+        .env("HGY_TEST_WAKE_LIVE_HEADS_INTERVAL_MS", "60000")
+        .kill_on_drop(true)
+        .spawn()?;
+
+    tokio::time::timeout(Duration::from_secs(10), sse_connected.notified()).await?;
+    tokio::time::timeout(Duration::from_secs(10), initial_heads_done.notified()).await?;
+
+    // 1. One mixed live `event: groups` frame carrying both a fresh loud message (`evt_40`) and
+    //    a fresh group log hint (`7`) while dispatch is ready (`debounce_ms = 0`): must emit
+    //    strictly ONE `["groups"]` callback and commit BOTH heads to `.wake` without triggering
+    //    a split `unread-meta` check.
+    let mixed = GroupsHintEventDto {
+        groups: vec![GroupHintEntryDto {
+            group_id: grp.clone(),
+            newest: evt_40.clone(),
+            topic: None,
+            loud: true,
+        }],
+        all: false,
+        logs: vec![GroupLogHintEntryDto {
+            group_id: grp.clone(),
+            newest_number: 7,
+        }],
+    };
+    sse_push_tx.send(format!(
+        "event: groups\ndata: {}\n\n",
+        serde_json::to_string(&mixed)?
+    ))?;
+
+    let w1 = tokio::time::timeout(Duration::from_secs(10), hook_rx.recv())
+        .await?
+        .expect("mixed live groups frame must emit one wake");
+    assert_eq!(w1["categories"], serde_json::json!(["groups"]));
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(raw) = fs::read_to_string(&wake_cursor_path)
+            && let Ok(saved) = serde_json::from_str::<Value>(&raw)
+            && saved["groups_heads"][&grp] == evt_40
+            && saved["group_log_heads"][&grp] == 7
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for both groups_heads and group_log_heads to commit"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        hook_rx.try_recv().is_err(),
+        "mixed live groups frame must not split into two wakes"
+    );
+    assert_eq!(
+        meta_calls.load(Ordering::SeqCst),
+        0,
+        "mixed live frame with a qualifying message should absorb log heads directly"
+    );
+
+    // 2. Follow-up frame with only a stale message (`evt_40`) and own log entry #8 must still
+    //    run the writer check via `unread-meta`, quietly advancing `group_log_heads` to 8 with
+    //    zero extra wake.
+    let stale_msg_own_log = GroupsHintEventDto {
+        groups: vec![GroupHintEntryDto {
+            group_id: grp.clone(),
+            newest: evt_40.clone(),
+            topic: None,
+            loud: true,
+        }],
+        all: false,
+        logs: vec![GroupLogHintEntryDto {
+            group_id: grp.clone(),
+            newest_number: 8,
+        }],
+    };
+    sse_push_tx.send(format!(
+        "event: groups\ndata: {}\n\n",
+        serde_json::to_string(&stale_msg_own_log)?
+    ))?;
+
+    let deadline2 = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(raw) = fs::read_to_string(&wake_cursor_path)
+            && let Ok(saved) = serde_json::from_str::<Value>(&raw)
+            && saved["group_log_heads"][&grp] == 8
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline2,
+            "timed out waiting for quiet group_log_heads advancement to 8"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        meta_calls.load(Ordering::SeqCst) >= 1,
+        "stale-message frame must still check log writer via unread-meta"
+    );
+    assert!(
+        hook_rx.try_recv().is_err(),
+        "own log entry on a stale-message frame must emit zero extra wakes"
+    );
+
+    if let Some(pid) = child.id() {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+    }
+    let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
+    assert!(status.success(), "clean SIGTERM failed: {status:?}");
+
+    bg.abort_all();
+    Ok(())
+}
