@@ -1233,8 +1233,12 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             json!(item.needs_reply_reason.as_str()),
         );
         obj.insert("next_command".into(), json!(item.next_command));
-        if item.count_may_include_filtered {
+        if !item.filtered_count_reasons.is_empty() {
             obj.insert("count_may_include_filtered".into(), json!(true));
+            obj.insert(
+                "filtered_count_reasons".into(),
+                json!(item.filtered_count_reasons.wire_codes()),
+            );
         }
         if let Some(ack) = AckTargetRef::from_needs_reply_kind(&item.kind, &item.id) {
             ack.insert_json_fields(&mut obj, item.latest_event_id.as_deref());
@@ -1427,8 +1431,12 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
                 obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
             }
             obj.insert("next_command".into(), json!(l.next_command));
-            if l.count_may_include_filtered {
+            if !l.filtered_count_reasons.is_empty() {
                 obj.insert("count_may_include_filtered".into(), json!(true));
+                obj.insert(
+                    "filtered_count_reasons".into(),
+                    json!(l.filtered_count_reasons.wire_codes()),
+                );
             }
             AckTargetRef::Lane(&l.lane).insert_json_fields(&mut obj, l.latest_event_id.as_deref());
             Value::Object(obj)
@@ -1498,6 +1506,9 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
     }
     if report.scan.first_run {
         scan_obj.insert("first_run".into(), json!(true));
+    }
+    if report.scan.muted_excluded {
+        scan_obj.insert("muted_excluded".into(), json!(true));
     }
     scan_obj.insert("waited_secs".into(), json!(report.scan.waited_secs));
     scan_obj.insert(
@@ -1610,6 +1621,26 @@ fn push_acked_pending_section(out: &mut TextOutputBuilder, report: &UnreadReport
     }
 }
 
+fn push_unread_count(
+    h: &mut crate::text_fence::HeaderLine<'_>,
+    count: usize,
+    reasons: crate::inbox_filter::FilteredCountReasons,
+) {
+    if reasons.is_empty() {
+        h.lit(" | ").usize(count).lit(" unread");
+        return;
+    }
+    h.lit(" | at most ")
+        .usize(count)
+        .lit(" unread, some may be muted or filtered: ");
+    for (idx, label) in reasons.text_labels().into_iter().enumerate() {
+        if idx > 0 {
+            h.lit(", ");
+        }
+        h.lit(label);
+    }
+}
+
 fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String, CliError> {
     let mut out = TextOutputBuilder::new(unsafe_raw);
     if !report.has_new {
@@ -1627,6 +1658,9 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                 .finish();
         }
         push_page_limit_note(&mut out, &report.scan);
+        if report.scan.muted_excluded {
+            out.push_label("Muted items are left out; --include-filtered shows them.");
+        }
         return out.finish_always_wrapped("inbox_unread");
     }
 
@@ -1656,13 +1690,7 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             if let Some(ref vid) = item.verified_identity {
                 h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
             }
-            if item.count_may_include_filtered {
-                h.lit(" | at most ")
-                    .usize(item.unread_count)
-                    .lit(" unread, some may be muted or filtered");
-            } else {
-                h.lit(" | ").usize(item.unread_count).lit(" unread");
-            }
+            push_unread_count(&mut h, item.unread_count, item.filtered_count_reasons);
             if let Some(ref latest) = item.latest_event_id {
                 h.lit(" (latest ")
                     .id(IdKind::Event, PeerFieldLabel::Id, latest)
@@ -1773,13 +1801,7 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
         for l in other_lanes {
             let mut h = out.header();
             h.lit("inbox/").ident(PeerFieldLabel::Kind, &l.lane);
-            if l.count_may_include_filtered {
-                h.lit(" | at most ")
-                    .usize(l.unread_count)
-                    .lit(" unread, some may be muted or filtered");
-            } else {
-                h.lit(" | ").usize(l.unread_count).lit(" unread");
-            }
+            push_unread_count(&mut h, l.unread_count, l.filtered_count_reasons);
             if let Some(ref latest) = l.latest_event_id {
                 h.lit(" (latest ")
                     .id(IdKind::Event, PeerFieldLabel::Id, latest)
@@ -1834,6 +1856,9 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             .finish();
     }
     push_page_limit_note(&mut out, &report.scan);
+    if report.scan.muted_excluded {
+        out.push_label("Muted items are left out; --include-filtered shows them.");
+    }
     if report.acked {
         out.header()
             .lit("Acknowledged ")

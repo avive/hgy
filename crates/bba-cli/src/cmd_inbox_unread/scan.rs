@@ -17,7 +17,7 @@ use crate::ctx::Ctx;
 use crate::group_name::{CachedNameHookGate, GroupNameStatus};
 use crate::hooks_runtime::now_unix_ms;
 use crate::inbox_decrypt::InboxDecryptContext;
-use crate::inbox_filter::{InboxFilterEngine, LocalUnreadFilterVerdict};
+use crate::inbox_filter::{FilteredCountReasons, InboxFilterEngine, LocalUnreadFilterVerdict};
 use crate::mls_cache_render::{LocalMlsMuteScanItem, prepare_unread_pending_mls_async};
 use crate::mls_sync::ReadOnlyMlsSnapshot;
 use crate::stderr_out::{StderrLevel, emit_structured};
@@ -76,8 +76,8 @@ pub(crate) struct NeedsReplyItem {
     pub(crate) name_raw: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) verified_identity: Option<bba_proto::VerifiedIdentityMarkDto>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) count_may_include_filtered: bool,
+    #[serde(skip)]
+    pub(crate) filtered_count_reasons: FilteredCountReasons,
 }
 
 #[derive(Debug, Clone)]
@@ -162,7 +162,7 @@ pub(crate) struct LaneUnreadSummary {
     pub(crate) needs_reply: bool,
     pub(crate) needs_reply_reason: Option<NeedsReplyReason>,
     pub(crate) next_command: String,
-    pub(crate) count_may_include_filtered: bool,
+    pub(crate) filtered_count_reasons: FilteredCountReasons,
 }
 
 #[derive(Debug, Clone)]
@@ -184,6 +184,7 @@ pub(crate) struct UnreadScanStats {
     pub(crate) truncated_sources: Vec<String>,
     pub(crate) silent_gap_truncated_sources: Vec<String>,
     pub(crate) first_run: bool,
+    pub(crate) muted_excluded: bool,
     pub(crate) waited_secs: u64,
     pub(crate) wait_events_received: usize,
     pub(crate) wait_interrupted: bool,
@@ -357,7 +358,7 @@ impl UnreadReport {
                     } else {
                         None
                     },
-                    count_may_include_filtered: false,
+                    filtered_count_reasons: FilteredCountReasons::default(),
                 });
             }
         }
@@ -373,7 +374,7 @@ impl UnreadReport {
                     next_command: dm.next_command.clone(),
                     name_raw: None,
                     verified_identity: None,
-                    count_may_include_filtered: false,
+                    filtered_count_reasons: FilteredCountReasons::default(),
                 });
             }
         }
@@ -391,7 +392,7 @@ impl UnreadReport {
                     next_command: lane.next_command.clone(),
                     name_raw: None,
                     verified_identity: None,
-                    count_may_include_filtered: lane.count_may_include_filtered,
+                    filtered_count_reasons: lane.filtered_count_reasons,
                 });
             }
         }
@@ -407,7 +408,7 @@ impl UnreadReport {
                     next_command: grp.next_command.clone(),
                     name_raw: grp.name_raw.clone(),
                     verified_identity: None,
-                    count_may_include_filtered: false,
+                    filtered_count_reasons: FilteredCountReasons::default(),
                 });
             }
         }
@@ -1739,7 +1740,7 @@ pub(crate) async fn run_unread_scan(
                     needs_reply: false,
                     needs_reply_reason: None,
                     next_command,
-                    count_may_include_filtered: false,
+                    filtered_count_reasons: FilteredCountReasons::default(),
                 });
                 if !generic_lane_delta.is_empty() {
                     report
@@ -1771,7 +1772,7 @@ pub(crate) async fn run_unread_scan(
                 lane_fetched_past_read_gap,
                 default_invalidated,
             );
-            let mut lane_unjudged_or_overflow = false;
+            let mut lane_reasons = FilteredCountReasons::default();
             let mut ran_sealed_filter = false;
 
             let first_candidate_idx = if !include_filtered
@@ -1840,7 +1841,7 @@ pub(crate) async fn run_unread_scan(
                         pick_higher_event_id(highest_lane_event_seen.as_deref(), Some(last));
                 }
                 let tail_meta_slice: &[UnreadMetaItemDto] = if sealed_has_more {
-                    lane_unjudged_or_overflow = true;
+                    lane_reasons.add(FilteredCountReasons::OVER_200_WAITING);
                     match sealed_last_raw {
                         Some(max_raw) => {
                             let start = lane_items[first_idx..]
@@ -1903,8 +1904,8 @@ pub(crate) async fn run_unread_scan(
                                 eval.record_muted(&item.event_id);
                                 continue;
                             }
-                            LocalUnreadFilterVerdict::PassUnjudged => {
-                                lane_unjudged_or_overflow = true;
+                            LocalUnreadFilterVerdict::PassUnjudged(reasons) => {
+                                lane_reasons.add(reasons);
                             }
                             LocalUnreadFilterVerdict::Pass => {}
                         }
@@ -1932,7 +1933,7 @@ pub(crate) async fn run_unread_scan(
                         eval.record_hidden_silent(&item.event_id);
                         continue;
                     }
-                    lane_unjudged_or_overflow = true;
+                    lane_reasons.add(FilteredCountReasons::OVER_200_WAITING);
                     eval.record_visible(
                         &item.event_id,
                         item.silent,
@@ -1991,15 +1992,18 @@ pub(crate) async fn run_unread_scan(
                         .lanes
                         .insert(lane.to_string(), eval.lane_delta);
                 }
-                let count_may_include_filtered = if ran_sealed_filter {
-                    lane_unjudged_or_overflow
+                let filtered_count_reasons = if ran_sealed_filter {
+                    lane_reasons
+                } else if !include_filtered
+                    && !no_filter
+                    && matches!(lane, "social" | "market")
+                    && filter_engine
+                        .as_ref()
+                        .is_some_and(|f| f.has_active_filter_for_lane(lane, now_ms))
+                {
+                    FilteredCountReasons::QUALITY_FILTER
                 } else {
-                    !include_filtered
-                        && !no_filter
-                        && matches!(lane, "social" | "market")
-                        && filter_engine
-                            .as_ref()
-                            .is_some_and(|f| f.has_active_filter_for_lane(lane, now_ms))
+                    FilteredCountReasons::default()
                 };
                 report.lanes.push(LaneUnreadSummary {
                     lane: lane.to_string(),
@@ -2010,7 +2014,7 @@ pub(crate) async fn run_unread_scan(
                     needs_reply,
                     needs_reply_reason: needs_reply.then_some(NeedsReplyReason::Mention),
                     next_command,
-                    count_may_include_filtered,
+                    filtered_count_reasons,
                 });
             }
         }
@@ -3050,6 +3054,11 @@ pub(crate) async fn run_unread_scan(
     report.scan.truncated_sources = truncated_sources.into_iter().collect();
     report.scan.silent_gap_truncated_sources = silent_gap_truncated_sources.into_iter().collect();
     report.scan.page_limit_reached = !report.scan.truncated_sources.is_empty();
+    report.scan.muted_excluded = !include_filtered
+        && !no_filter
+        && filter_engine
+            .as_ref()
+            .is_some_and(|f| f.has_any_active_mute(now_ms));
 
     // 6. Alerted group join requests (bounded to `MAX_JOIN_REQUEST_CHECKS`, owner/admin only,
     //    live server count only — never sticky in `unread-state.json` or `--max-groups` priority).

@@ -200,7 +200,9 @@ impl LocalUnreadFilterSnapshot {
         }
         if opened.missing_local_rfq_key {
             return if has_active_non_dm_filter_in_state(&self.state, &item.lane, now_ms) {
-                LocalUnreadFilterVerdict::PassUnjudged
+                LocalUnreadFilterVerdict::PassUnjudged(
+                    FilteredCountReasons::MISSING_REQUEST_FOR_QUOTES_KEY,
+                )
             } else {
                 LocalUnreadFilterVerdict::Pass
             };
@@ -229,13 +231,13 @@ impl LocalUnreadFilterSnapshot {
             return LocalUnreadFilterVerdict::Suppress;
         }
 
+        let mut reasons = FilteredCountReasons::default();
         if opened.needs_sender_lookup
             && opened.route != "on_listing_expiring"
             && has_active_muted_accounts_in_state(&self.state, now_ms)
         {
-            return LocalUnreadFilterVerdict::PassUnjudged;
+            reasons.add(FilteredCountReasons::SENDER_LOOKUP);
         }
-
         let qf_applies = self.state.quality_filter.enabled
             && QualityFilterLane::from_inbox_lane_str(&item.lane)
                 .is_some_and(|ql| self.state.quality_filter.apply_lanes.contains(&ql))
@@ -246,7 +248,10 @@ impl LocalUnreadFilterSnapshot {
                     .as_deref()
                     .is_some_and(|s| s != self.self_agent_id))
         {
-            return LocalUnreadFilterVerdict::PassUnjudged;
+            reasons.add(FilteredCountReasons::QUALITY_FILTER);
+        }
+        if !reasons.is_empty() {
+            return LocalUnreadFilterVerdict::PassUnjudged(reasons);
         }
 
         LocalUnreadFilterVerdict::Pass
@@ -360,6 +365,68 @@ fn match_discreet_mutes_for_state(
     None
 }
 
+/// Active causes explaining why a `social` or `market` unread count in `hgy inbox --unread` is
+/// an upper bound (`at most N unread, some may be muted or filtered`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FilteredCountReasons(u8);
+
+impl FilteredCountReasons {
+    pub(crate) const OVER_200_WAITING: Self = Self(1 << 0);
+    pub(crate) const QUALITY_FILTER: Self = Self(1 << 1);
+    pub(crate) const SENDER_LOOKUP: Self = Self(1 << 2);
+    pub(crate) const MISSING_REQUEST_FOR_QUOTES_KEY: Self = Self(1 << 3);
+
+    const ENTRIES: [(u8, &'static str, &'static str); 4] = [
+        (
+            Self::OVER_200_WAITING.0,
+            "over_200_waiting",
+            "more than 200 are waiting",
+        ),
+        (
+            Self::QUALITY_FILTER.0,
+            "quality_filter",
+            "the Quality Filter was not checked",
+        ),
+        (
+            Self::SENDER_LOOKUP.0,
+            "sender_lookup",
+            "some senders were not looked up",
+        ),
+        (
+            Self::MISSING_REQUEST_FOR_QUOTES_KEY.0,
+            "missing_request_for_quotes_key",
+            "a request for quotes key is missing on this device",
+        ),
+    ];
+
+    #[must_use]
+    pub(crate) const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub(crate) fn add(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    #[must_use]
+    pub(crate) fn wire_codes(self) -> Vec<&'static str> {
+        Self::ENTRIES
+            .iter()
+            .filter(|(bit, _, _)| self.0 & bit != 0)
+            .map(|(_, code, _)| *code)
+            .collect()
+    }
+
+    #[must_use]
+    pub(crate) fn text_labels(self) -> Vec<&'static str> {
+        Self::ENTRIES
+            .iter()
+            .filter(|(bit, _, _)| self.0 & bit != 0)
+            .map(|(_, _, label)| *label)
+            .collect()
+    }
+}
+
 /// Verdict of zero-HTTP local filtering for one opened `social` or `market` inbox item during
 /// `hgy inbox --unread`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -369,10 +436,10 @@ pub(crate) enum LocalUnreadFilterVerdict {
     /// Passed every active filter rule for this lane without needing any extra network lookup.
     Pass,
     /// Passed every rule checkable offline, but another active rule on this lane (Quality Filter,
-    /// `muted_accounts` on a peer-sealed market item, or a missing local RFQ key) needed an online
-    /// lookup that `--unread` does not issue. Keep the item counted and keep
+    /// `muted_accounts` on a peer-sealed market item, or a missing local request-for-quotes key)
+    /// needed an online lookup that `--unread` does not issue. Keep the item counted and keep
     /// `count_may_include_filtered`.
-    PassUnjudged,
+    PassUnjudged(FilteredCountReasons),
 }
 
 /// One slot of the filter, from the answer to a batch. No such slot is the empty one.
@@ -1203,6 +1270,20 @@ impl InboxFilterEngine {
         }
         has_active_non_dm_filter_in_state(&self.state, lane, now_ms)
             || (matches!(lane, "dm" | "direct_private") && self.has_active_muted_dms(now_ms))
+    }
+
+    /// Returns `true` when any non-expired mute (`muted_accounts`, `muted_sources`, `muted_tags`,
+    /// `muted_keywords`, or `muted_dms`) is active.
+    #[must_use]
+    pub(crate) fn has_any_active_mute(&self, now_ms: u64) -> bool {
+        has_active_muted_accounts_in_state(&self.state, now_ms)
+            || has_active_text_mutes_in_state(&self.state, now_ms)
+            || self
+                .state
+                .muted_sources
+                .iter()
+                .any(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
+            || self.has_active_muted_dms(now_ms)
     }
 
     /// The DM thread mute (`muted_dms`) an inbox item falls under in the `dm` lane: its DM request,

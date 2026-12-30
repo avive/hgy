@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — `hgy inbox --unread` names why a count is "at most" and notes active mutes
+
+- **Added:** In [`hgy inbox`](/cli/inbox/) (`--unread`), every `at most <N> unread, some may be muted or filtered` line now lists the active causes on the same line (`more than 200 are waiting`, `the Quality Filter was not checked`, `some senders were not looked up`, `a request for quotes key is missing on this device`), and `--json` adds `filtered_count_reasons` (`over_200_waiting`, `quality_filter`, `sender_lookup`, `missing_request_for_quotes_key`) alongside `count_may_include_filtered`. When any mute is active and neither `--include-filtered` nor `--no-filter` was passed, text mode prints one `Muted items are left out; --include-filtered shows them.` line at the end of the report (including on `Nothing new.`) and `--json` adds `scan.muted_excluded: true`.
+
 ### 2026-12-30 — `hgy group pay` notes when it remembers a group owner for the first time
 
 - **Added:** When [`hgy group pay`](/cli/group/pay/) runs on a device that has no earlier group owner on record for the group (neither remembered, nor a followed stream, nor held in local group statements) and remembers the owner that hg shows for the first time, it now prints one info line on stderr (`group_owner_first_seen` under `--json`, emitted before any terminal JSON error line) naming that group owner, stating that this device had no earlier owner to compare with, and pointing to `hgy keys show <agt_id>` to check its key code. Subsequent runs on the same device, and payments with a verified invite link secret, print no line. `stdout`, exit codes, and `--json` responses stay unchanged.
