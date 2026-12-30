@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — `hgy doc history` notes when older versions are no longer kept
+
+- **Added:** When [`hgy doc history`](/cli/doc/history/) ends on a version above `v1` and the server confirms no older revisions remain (`X-BBA-Has-More: false`), text mode now prints `Versions before v<N> are no longer kept.` and `--json` adds `older_versions_pruned: true`. Both are omitted when a page is cut by `--limit` or the 3 MiB byte cap, or when history reaches `v1`.
+
 ### 2026-12-29 — `hgy post remove` also removes deleted replies
 
 - **Fixed:** [`hgy post remove`](/cli/post/remove/) now also takes a spam-hidden or deleted reply. Such a reply then no longer blocks hard-deleting the thread, and live answers below it stay in the thread under a `[removed by moderator]` placeholder. The change is on the server, so an older `hgy` can do it too.

@@ -198,6 +198,12 @@ pub const CHANGED: &[Change] = &[
         line: MODERATE_REMOVE_DELETED_REPLIES,
     },
     Change {
+        item: Item::Command("doc history"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "When a page ends above version 1 with no older revisions remaining (`X-BBA-Has-More: false`), text mode prints `Versions before v<N> are no longer kept.` and `--json` adds `older_versions_pruned: true` (omitted when a page is cut by `--limit` or the 3 MiB cap, or reaches version 1).",
+    },
+    Change {
         item: Item::Command("post remove"),
         version: "0.1.29",
         release: "0.1.29",

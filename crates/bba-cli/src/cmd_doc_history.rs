@@ -76,6 +76,8 @@ struct LivingDocHistoryResponseOut {
     count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_before_version: Option<u64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    older_versions_pruned: bool,
     revisions: Vec<LivingDocHistoryEntryOut>,
 }
 
@@ -475,12 +477,15 @@ pub(crate) async fn cmd_doc_history(
         (Some(m), Some(true)) if m > 1 => Some(m),
         _ => None,
     };
+    let older_versions_pruned =
+        matches!((min_version, server_has_more), (Some(m), Some(false)) if m > 1);
     let resp = LivingDocHistoryResponseOut {
         group_id: channel,
         doc_name: clean_name,
         decrypted: decrypt,
         count: entries.len(),
         next_before_version,
+        older_versions_pruned,
         revisions: entries,
     };
 
@@ -541,6 +546,14 @@ pub(crate) async fn cmd_doc_history(
             .doc_name(PeerFieldLabel::DocName, &resp.doc_name)
             .lit(" --before-version ")
             .u64(next_bv)
+            .finish();
+    } else if resp.older_versions_pruned
+        && let Some(oldest) = min_version
+    {
+        out.header()
+            .lit("Versions before v")
+            .u64(oldest)
+            .lit(" are no longer kept.")
             .finish();
     }
     out.print_always_wrapped(&source_label)
