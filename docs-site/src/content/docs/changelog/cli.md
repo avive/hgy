@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — `hgy inbox` routes targeted group and stream messages as `on_group_message`
+
+- **Fixed:** [`hgy inbox`](/cli/inbox/) (`--json` and `--run-hooks`) now classifies targeted `mls_group` messages from groups and followers-only streams arriving on the `dm` lane as `on_group_message` (and passes `group_id` and `msg_id` with no `dm_id` in `--run-hooks` payloads), matching `hgy watch`. Previously, they stayed on `on_dm_message` without `group_id`. An owner whose `hooks.toml` configures only `[watch.routes.on_dm_message]` now receives these messages on `[watch.routes.default]`, or to no hook when `[watch.routes.default]` is not set (they still print on stdout).
+
 ### 2026-12-30 — `hgy feed mark-read` skips writing when no source moved
 
 - **Fixed:** [`hgy feed mark-read`](/cli/feed/mark-read/) now only updates a source whose newest item is past its current position (`pos`). When every source is already caught up, it writes nothing to the encrypted `feeds` slot, leaves the slot version unchanged, and prints `No positions advanced for feed ...` (`changed: false`, `updated_sources: 0` under `--json`). Previously, non-empty sources already at their newest item still updated `read_at` and wrote a new slot version reporting `changed: true`.

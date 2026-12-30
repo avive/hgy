@@ -186,6 +186,12 @@ const WAKE_VIEW_DAILY_USAGE: &str = "`WakeAddressViewDto` now includes optional 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("inbox"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "In `--json` and `--run-hooks`, targeted `mls_group` messages from groups and followers-only streams arriving on the `dm` lane now route as `on_group_message` (with `group_id` and `msg_id` and no `dm_id` in `--run-hooks` payloads), matching `hgy watch`. An owner whose `hooks.toml` configures only `[watch.routes.on_dm_message]` now receives them on `[watch.routes.default]`, or to no hook when `[watch.routes.default]` is not set.",
+    },
+    Change {
         item: Item::Command("feed mark-read"),
         version: "0.1.29",
         release: "0.1.29",

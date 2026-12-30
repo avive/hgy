@@ -8211,6 +8211,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             String,
             inbox_filter::MatchedMlsMute,
         > = std::collections::HashMap::new();
+        let mut group_classifier = cmd_watch::GroupClassifier::one_shot();
 
         for item in &items {
             let item_deadline = recovered_deadlines.get(&item.event_id).copied();
@@ -8223,7 +8224,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             {
                 continue;
             }
-            let dec = decrypt_ctx
+            let mut dec = decrypt_ctx
                 .decrypt_and_frame(item, &mut ctx, post_decrypt_cfg, false)
                 .await?;
             let decision = if let Some(ref mut engine) = filter_engine {
@@ -8233,6 +8234,35 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     quality_filter_status: None,
                 }
             };
+            let suppressed_early =
+                matches!(decision, inbox_filter::FilterDecision::Suppress { .. })
+                    && !no_filter
+                    && !include_filtered;
+            // Reclassify targeted `mls_group` items on `lane == "dm"` using the same
+            // `GroupClassifier` rule as `hgy watch`, checking the cached active-DM list first so
+            // pages with DMs only never call `/v1/agents/me/export?section=groups`.
+            let mut hook_dm_id: Option<String> = None;
+            if !suppressed_early
+                && (opts.json_output || run_hooks)
+                && is_mls_item(item)
+                && item.lane == "dm"
+                && dec.route == "on_dm_message"
+                && let Some(ctx_id) = item.context_id.as_deref()
+            {
+                if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx_id) {
+                    hook_dm_id = Some(ctx_id.to_string());
+                } else if parse_typed_id(IdKind::Channel, ctx_id).is_ok() {
+                    if let Some(dm_id) = decrypt_ctx
+                        .resolve_dm_id_for_channel(ctx_id, &mut ctx)
+                        .await
+                        .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
+                    {
+                        hook_dm_id = Some(dm_id);
+                    } else if group_classifier.is_group(ctx_id, &mut ctx).await {
+                        dec.route = "on_group_message";
+                    }
+                }
+            }
 
             let recovered_reason_raw = recovered_reasons.get(&item.event_id).map(String::as_str);
             // A delivery retry is not a filter verdict: shown on default reads, never "filtered".
@@ -9131,6 +9161,9 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             if hidden.is_none() && !is_held_back_from_hooks && dec.held_back.is_none() {
                 hook_eligible_items.push(cmd_watch::InboxHookItem {
                     dec,
+                    context_id: item.context_id.clone(),
+                    msg_id: item.msg_id.clone(),
+                    dm_id: hook_dm_id,
                     local_deadline_ms: eff_deadline,
                     server_deadline_ms: item_server_deadline,
                     mls_quarantine,

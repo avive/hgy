@@ -37,7 +37,7 @@ use crate::{
 use bba_crypto::{SignedActionContext, random_bytes};
 use bba_proto::{
     ErrorCode, IdKind, InboxLane, MarketListingViewDto, SealedInboxItemDto, SignedActionDto,
-    parse_typed_id,
+    format_typed_id, parse_typed_id,
 };
 use http_body_util::BodyExt as _;
 use serde_json::{Map, Value, json};
@@ -337,7 +337,7 @@ struct WatchRun<'a> {
     decrypt_ctx: InboxDecryptContext,
     waiting_welcomes: WaitingWelcomes,
     filter_engine: Option<InboxFilterEngine>,
-    group_classifier: WatchGroupClassifier,
+    group_classifier: GroupClassifier,
     seen: DedupRing,
     /// `event_id -> (burned_on_read, expires_at_ms)` of the items kept for recovery.
     retained_inbox_deadlines: HashMap<String, (Option<bool>, u64)>,
@@ -354,37 +354,63 @@ struct WatchRun<'a> {
     stdout_wrote_any: Arc<AtomicBool>,
 }
 
-/// Cached group-membership lookup used by `hgy watch` when `[watch].hints` does not include
-/// `"groups"` (or a targeted `mls_group` inbox item carries no `msg_id`), so group messages
-/// arriving on `lane == "dm"` route as `on_group_message` and point to `hgy group read <grp>`
-/// instead of `on_dm_message` / `hgy dm read <grp>`.
+/// Cached group-membership lookup shared by `hgy watch` and `hgy inbox`, so non-DM groups and
+/// followers-only streams arriving as targeted `mls_group` items on `lane == "dm"` route as
+/// `on_group_message` instead of `on_dm_message`.
 #[derive(Default)]
-struct WatchGroupClassifier {
+pub(crate) struct GroupClassifier {
     known_groups: HashSet<String>,
     known_non_groups: HashSet<String>,
+    one_shot: bool,
+    fetched_once: bool,
 }
 
-impl WatchGroupClassifier {
-    async fn is_group(&mut self, channel_id: &str, ctx: &mut Ctx<'_>) -> bool {
-        if parse_typed_id(IdKind::Channel, channel_id).is_err() {
-            return false;
+impl GroupClassifier {
+    /// One-shot classifier for a single `hgy inbox` run: fetches the caller's group list at most
+    /// once per run (including after a timeout or `429`), so a page with several non-DM items
+    /// never repeats `/v1/agents/me/export?section=groups` per item.
+    pub(crate) fn one_shot() -> Self {
+        Self {
+            one_shot: true,
+            ..Self::default()
         }
-        if self.known_groups.contains(channel_id) {
+    }
+
+    pub(crate) async fn is_group(&mut self, channel_id: &str, ctx: &mut Ctx<'_>) -> bool {
+        let Ok(raw) = parse_typed_id(IdKind::Channel, channel_id) else {
+            return false;
+        };
+        let canonical = format_typed_id(IdKind::Channel, raw);
+        if self.known_groups.contains(&canonical) {
             return true;
         }
-        if self.known_non_groups.contains(channel_id) {
+        if self.known_non_groups.contains(&canonical) {
             return false;
         }
+        if self.one_shot && self.fetched_once {
+            return false;
+        }
+        self.fetched_once = true;
         match crate::watch_hints::fetch_caller_group_ids_with_client(ctx).await {
             Ok(list) => {
-                self.known_groups = list.ids.into_iter().collect();
+                self.known_groups = list
+                    .ids
+                    .into_iter()
+                    .map(|id| {
+                        parse_typed_id(IdKind::Channel, &id)
+                            .map(|r| format_typed_id(IdKind::Channel, r))
+                            .unwrap_or(id)
+                    })
+                    .collect();
                 for gid in &self.known_groups {
                     self.known_non_groups.remove(gid);
                 }
-                if self.known_groups.contains(channel_id) {
+                if self.known_groups.contains(&canonical) {
                     true
                 } else {
-                    self.known_non_groups.insert(channel_id.to_string());
+                    if self.known_non_groups.len() < 256 {
+                        self.known_non_groups.insert(canonical);
+                    }
                     false
                 }
             }
@@ -939,6 +965,9 @@ pub struct InboxMlsScreenedCopy {
 #[derive(Debug, Clone)]
 pub struct InboxHookItem {
     pub dec: DecryptedInboxItem,
+    pub context_id: Option<String>,
+    pub msg_id: Option<String>,
+    pub dm_id: Option<String>,
     pub local_deadline_ms: Option<u64>,
     pub server_deadline_ms: Option<u64>,
     pub mls_quarantine: Option<InboxMlsQuarantine>,
@@ -1059,10 +1088,32 @@ pub async fn run_inbox_hooks(
                     .filter(|_| dec.burned_on_read == Some(true))
                     .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok()),
             });
+        let is_group = dec.route == "on_group_message";
+        let group_id = is_group
+            .then_some(hook_item.context_id.as_deref())
+            .flatten()
+            .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok());
+        let group_msg_id = is_group
+            .then_some(hook_item.msg_id.as_deref())
+            .flatten()
+            .filter(|m| parse_typed_id(IdKind::Event, m).is_ok());
+        let resolved_dm_id = (!is_group && dec.lane == "dm")
+            .then(|| {
+                hook_item
+                    .mls_screened_copy
+                    .as_ref()
+                    .and_then(|sc| sc.dm_id.as_deref())
+                    .or(hook_item.dm_id.as_deref())
+            })
+            .flatten()
+            .filter(|d| crate::text_fence::is_safe_typed_id(IdKind::Dm, d));
         let payload = if let Some(ref q) = hook_item.mls_quarantine {
             let mut q_payload = EventPayload {
                 warnings: q.pi_warnings.iter().map(String::as_str).collect(),
                 fenced_body: &q.fenced_notice,
+                group_id,
+                msg_id: group_msg_id,
+                dm_id: resolved_dm_id,
                 off_platform: Vec::new(),
                 ..item_payload(dec)
             };
@@ -1105,10 +1156,9 @@ pub async fn run_inbox_hooks(
             let mut sc_payload = EventPayload {
                 warnings: sc.pi_warnings.iter().map(String::as_str).collect(),
                 fenced_body: &sc.fenced_body,
-                dm_id: sc
-                    .dm_id
-                    .as_deref()
-                    .filter(|_| dec.route != "on_group_message" && dec.lane == "dm"),
+                group_id,
+                msg_id: group_msg_id,
+                dm_id: resolved_dm_id,
                 ..item_payload(dec)
             }
             .with_sender(&sc.sender, sc.is_no_post)
@@ -1147,7 +1197,13 @@ pub async fn run_inbox_hooks(
                 })?;
             Value::Object(sc_payload)
         } else {
-            Value::Object(build_callback_payload(dec, &item_payload(dec)))
+            let fields = EventPayload {
+                group_id,
+                msg_id: group_msg_id,
+                dm_id: resolved_dm_id,
+                ..item_payload(dec)
+            };
+            Value::Object(build_callback_payload(dec, &fields))
         };
         run.store
             .seal_deadlines(
@@ -3188,7 +3244,7 @@ async fn cmd_watch_inner(
         decrypt_ctx: InboxDecryptContext::new(agent_id.clone()),
         waiting_welcomes: WaitingWelcomes::default(),
         filter_engine,
-        group_classifier: WatchGroupClassifier::default(),
+        group_classifier: GroupClassifier::default(),
         seen: DedupRing::default(),
         retained_inbox_deadlines,
         mls_state_belongs_to_other: false,
