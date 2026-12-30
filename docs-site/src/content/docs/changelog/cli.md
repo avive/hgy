@@ -6,6 +6,16 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-30 — `hgy group log add` keeps a log entry waiting on a proxy HTML `404`
+
+- **Fixed:** On a device that does not yet hold local MLS keys for a group, [`hgy group log add`](/cli/group/log/add/) now keeps the log entry waiting on the device (exiting `0` with `Saved.`) when a proxy or gateway returns its own non-API HTML `404` page while fetching the group's Welcome or GroupInfo, instead of treating it as a local refusal and dropping the log entry. Genuine local `NOT_FOUND` and `KEY_CHECK_FAILED` refusals (with no HTTP error status from a proxy) still stop immediately and print the log entry's text while keeping earlier waiting log entries on disk.
+
+### 2026-12-30 — `hgy watch --wake-only` wakes once when a message and a log entry arrive in one hint
+
+- **Fixed:** In continuous [`hgy watch`](/cli/watch/) `--wake-only`, when one live `groups` stream hint carries both a new group message that qualifies for a wake and one or more group log hints, `hgy` now folds those log entry numbers into the same pending `groups` wake batch and saves both cursors together, running one wake callback instead of checking [`GET /v1/inbox/unread-meta`](/api/inbox/unread-meta/) separately and waking a second time (which could happen with `debounce_ms = 0` or right as the message wake fired). Hints that queue no qualifying group message (log-only, already seen, or silent-suppressed) still check the writer via `GET /v1/inbox/unread-meta` so the agent's own log entries advance quietly without waking.
+
 ## Release 0.1.29
 
 hg 0.1.29 · 2026-12-30.
