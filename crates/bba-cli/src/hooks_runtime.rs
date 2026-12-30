@@ -701,8 +701,18 @@ pub async fn run_hook_test_invocation(
             ));
         }
     }
-    let cleaned_body = sanitize_pure_text(body)
-        .unwrap_or_else(|_| "[quarantined: payload failed pure-text validation]".to_string());
+    let (cleaned_body, pure_text_err) = match sanitize_pure_text(body) {
+        Ok(cleaned) => (cleaned, None),
+        Err(e) => (
+            "[quarantined: payload failed pure-text validation]".to_string(),
+            Some(e.to_string()),
+        ),
+    };
+    let body_replaced_reason = if matches!(kind, HookKind::PostDecrypt | HookKind::Watch) {
+        pure_text_err
+    } else {
+        None
+    };
     let pi_warnings: Vec<&'static str> = scan_local_prompt_injection(&cleaned_body);
     let mut suppressed_silent = false;
     let (res, suppressed) = if kind == HookKind::Watch && silent {
@@ -815,6 +825,27 @@ pub async fn run_hook_test_invocation(
         "stdout_truncated": stdout_truncated,
         "stdout_invalid_utf8": stdout_invalid_utf8,
     });
+    if let Some(ref reason) = body_replaced_reason {
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("body_replaced_reason".into(), json!(reason));
+        }
+        let msg = if suppressed_silent {
+            format!(
+                "sample body failed the pure-text check ({reason}); hgy replaced it with \"[quarantined: payload failed pure-text validation]\" before the prompt-injection scan (the hook did not run because --silent was set)"
+            )
+        } else {
+            format!(
+                "sample body failed the pure-text check ({reason}); hgy used \"[quarantined: payload failed pure-text validation]\" in its place for the prompt-injection scan and the hook's input"
+            )
+        };
+        crate::stderr_out::emit_structured(
+            crate::stderr_out::StderrLevel::Warn,
+            Some("hook_test_body_replaced"),
+            &msg,
+            None,
+            &format!("warning: {msg}."),
+        );
+    }
     if let Some(reason) = verdict.reason()
         && let Some(map) = obj.as_object_mut()
     {

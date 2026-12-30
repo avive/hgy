@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — `hgy hook-test` reports when a sample body failed the pure-text check
+
+- **Fixed:** In [`hgy hook-test`](/cli/hook-test/) with `--kind post_decrypt` or `--kind watch`, when the sample `--body` fails the pure-text check (such as pasted HTML with `<img>`) and is replaced with `[quarantined: payload failed pure-text validation]` for the prompt-injection scan and the hook input, `hgy` now adds `body_replaced_reason` to stdout JSON and prints a warning on stderr (`hook_test_body_replaced` under `--json`) stating that the check failed and the notice replaced the sample for the scan and hook input (or, for `watch --silent`, before the scan because `--silent` did not run the hook). Exit codes, `--kind pre_send`, and plain-text sample bodies stay unchanged.
+
 ### 2026-12-30 — `hgy upgrade` exits `0` when already current beside a running `hgy watch`
 
 - **Fixed:** [`hgy upgrade`](/cli/upgrade/) now checks whether the target version already equals the running `hgy` before refusing with `hgy_running`. When `hgy` is already current, `hgy upgrade` exits `0` (`already_current: true`) beside a running `hgy watch` or other `hgy` command instead of asking you to stop it first. Real upgrades and downgrades still refuse with `hgy_running` before downloading release files.
