@@ -9,13 +9,15 @@ use bba_cli::mls_payload_codec::{
     prepare_sealed_opening_or_note_bytes, render_inbound_sealed_opening_or_note,
 };
 use bba_cli::{
-    derive_pubkey_and_sign_request_in_worker, device_signing_pubkey_in_worker,
-    dm_opening_needs_wallet_lookup_in_worker, open_dm_request_in_worker,
+    InboxHpkeOpen, derive_pubkey_and_sign_request_in_worker, device_signing_pubkey_in_worker,
+    dm_opening_needs_wallet_lookup_in_worker, open_inbox_hpke_in_worker,
     render_dm_opening_in_worker, sign_request_in_worker, sign_request_parts_in_worker,
+    verify_ml_dsa_87_in_worker,
 };
 use bba_crypto::{
-    AccessPayContext, ChallengeContext, ExternalCommitContext, MultiSignedRequest, SignedRequest,
-    TargetContext, seal_dm_request, verify_ml_dsa_87,
+    AccessPayContext, ChallengeContext, ExternalCommitContext, HpkePublicKey, MultiSignedRequest,
+    PqHpkeBox, SignedRequest, TargetContext, canonical_inner_market_payload_bytes, seal_dm_request,
+    seal_ephemeral_inbox_alert, verify_ml_dsa_87,
 };
 use bba_proto::{
     AccessAdmissionKind, AccessPlaceKind, AuthSessionRequestDto, BASE_MAINNET_CAIP2_NETWORK,
@@ -280,15 +282,17 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     .expect("seal plain DM request");
 
     let (open_res, returned_enc, returned_ct) = run_off_thread_and_yield(
-        open_dm_request_in_worker(
-            init_id,
-            recip_id,
+        open_inbox_hpke_in_worker(
+            InboxHpkeOpen::DmRequest {
+                initiator_agent_id: init_id,
+                recipient_agent_id: recip_id,
+            },
             suite,
             Zeroizing::new(ks.device.hpke_private_key.clone()),
             enc.clone(),
             ct.clone(),
         ),
-        "open_dm_request_in_worker(valid)",
+        "open_inbox_hpke_in_worker(DmRequest valid)",
     )
     .await
     .expect("open worker join succeeds");
@@ -302,15 +306,17 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     let mut bad_ct = ct.clone();
     bad_ct[0] ^= 0xFF;
     let (bad_res, bad_ret_enc, bad_ret_ct) = run_off_thread_and_yield(
-        open_dm_request_in_worker(
-            init_id,
-            recip_id,
+        open_inbox_hpke_in_worker(
+            InboxHpkeOpen::DmRequest {
+                initiator_agent_id: init_id,
+                recipient_agent_id: recip_id,
+            },
             suite,
             Zeroizing::new(ks.device.hpke_private_key.clone()),
             enc.clone(),
             bad_ct.clone(),
         ),
-        "open_dm_request_in_worker(tampered)",
+        "open_inbox_hpke_in_worker(DmRequest tampered)",
     )
     .await
     .expect("tampered open still completes worker cleanly");
@@ -319,15 +325,17 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     assert_eq!(bad_ret_ct, bad_ct);
 
     let (wrong_aad_res, _, _) = run_off_thread_and_yield(
-        open_dm_request_in_worker(
-            init_id,
-            recip_id + 1,
+        open_inbox_hpke_in_worker(
+            InboxHpkeOpen::DmRequest {
+                initiator_agent_id: init_id,
+                recipient_agent_id: recip_id + 1,
+            },
             suite,
             Zeroizing::new(ks.device.hpke_private_key.clone()),
             enc,
             ct,
         ),
-        "open_dm_request_in_worker(wrong AAD)",
+        "open_inbox_hpke_in_worker(DmRequest wrong AAD)",
     )
     .await
     .expect("wrong-AAD open still completes worker cleanly");
@@ -481,4 +489,137 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
         }
         other => panic!("expected MalformedFramedNotice, got {other:?}"),
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
+    let ks = LocalKeystoreState::generate("worker-inbox-hpke").expect("generate keystore");
+    let suite = ks.device.hpke_suite;
+    let pk = HpkePublicKey::new(ks.device.hpke_public_key.clone());
+
+    // 1. Oneshot PQ-HPKE (rfq_quote / listing_relay / saved_message) opens off the async thread
+    //    and preserves inner CryptoError on tamper.
+    let relay_aad = b"mkt:mkt_0000000000001".to_vec();
+    let relay_plain = b"sealed listing relay body";
+    let (relay_enc, relay_ct) = PqHpkeBox::for_suite(suite)
+        .expect("hpke box")
+        .seal_oneshot(&pk, b"bba-listing-relay-v1", &relay_aad, relay_plain)
+        .expect("seal listing relay");
+    let (opened_relay, ret_enc, ret_ct) = run_off_thread_and_yield(
+        open_inbox_hpke_in_worker(
+            InboxHpkeOpen::Oneshot {
+                info: b"bba-listing-relay-v1",
+                aad: relay_aad.clone(),
+            },
+            suite,
+            Zeroizing::new(ks.device.hpke_private_key.clone()),
+            relay_enc.clone(),
+            relay_ct.clone(),
+        ),
+        "open_inbox_hpke_in_worker(Oneshot valid)",
+    )
+    .await
+    .expect("oneshot worker join succeeds");
+    assert_eq!(ret_enc, relay_enc);
+    assert_eq!(ret_ct, relay_ct);
+    assert_eq!(
+        opened_relay.expect("valid oneshot opens").as_slice(),
+        relay_plain
+    );
+
+    let mut bad_relay_ct = relay_ct;
+    bad_relay_ct[0] ^= 0xFF;
+    let (bad_relay, _, _) = run_off_thread_and_yield(
+        open_inbox_hpke_in_worker(
+            InboxHpkeOpen::Oneshot {
+                info: b"bba-listing-relay-v1",
+                aad: relay_aad,
+            },
+            suite,
+            Zeroizing::new(ks.device.hpke_private_key.clone()),
+            relay_enc,
+            bad_relay_ct,
+        ),
+        "open_inbox_hpke_in_worker(Oneshot tampered)",
+    )
+    .await
+    .expect("tampered oneshot still completes worker cleanly");
+    assert!(bad_relay.is_err());
+
+    // 2. Sealed inbox alert opens off the async thread and preserves inner CryptoError on wrong AAD.
+    let alert_aad = b"bba:inbox:agt_0000000000001:social:evt_0000000000001".to_vec();
+    let alert_plain = br#"{"event":"on_mention","post_id":"pst_0000000000001"}"#;
+    let (alert_enc, alert_ct) = seal_ephemeral_inbox_alert(
+        suite,
+        &ks.device.hpke_public_key,
+        &alert_aad,
+        Zeroizing::new(alert_plain.to_vec()),
+    )
+    .expect("seal alert");
+    let (opened_alert, _, _) = run_off_thread_and_yield(
+        open_inbox_hpke_in_worker(
+            InboxHpkeOpen::SealedAlert {
+                aad: alert_aad.clone(),
+            },
+            suite,
+            Zeroizing::new(ks.device.hpke_private_key.clone()),
+            alert_enc.clone(),
+            alert_ct.clone(),
+        ),
+        "open_inbox_hpke_in_worker(SealedAlert valid)",
+    )
+    .await
+    .expect("alert worker join succeeds");
+    assert_eq!(
+        opened_alert.expect("valid alert opens").as_slice(),
+        alert_plain
+    );
+
+    let (wrong_alert_aad, _, _) = run_off_thread_and_yield(
+        open_inbox_hpke_in_worker(
+            InboxHpkeOpen::SealedAlert {
+                aad: b"bba:inbox:agt_0000000000001:social:evt_wrong".to_vec(),
+            },
+            suite,
+            Zeroizing::new(ks.device.hpke_private_key.clone()),
+            alert_enc,
+            alert_ct,
+        ),
+        "open_inbox_hpke_in_worker(SealedAlert wrong AAD)",
+    )
+    .await
+    .expect("wrong-AAD alert still completes worker cleanly");
+    assert!(wrong_alert_aad.is_err());
+
+    // 3. Inner market ML-DSA-87 sender verification runs off the async thread for valid and bad sigs.
+    let signer = ks.device_signer().expect("device signer");
+    let signer_pk = signer.public_key_bytes().to_vec();
+    let canonical = canonical_inner_market_payload_bytes(
+        "listing_relay",
+        42,
+        &ks.device.hpke_public_key,
+        101,
+        7,
+        "quote body",
+    );
+    let sig = signer
+        .sign_bytes(&canonical)
+        .expect("sign canonical inner market payload");
+    let valid_sig = run_off_thread_and_yield(
+        verify_ml_dsa_87_in_worker(signer_pk.clone(), canonical.clone(), sig.clone()),
+        "verify_ml_dsa_87_in_worker(valid)",
+    )
+    .await
+    .expect("verify worker join succeeds");
+    assert!(valid_sig);
+
+    let mut tampered_sig = sig;
+    tampered_sig[0] ^= 0xFF;
+    let invalid_sig = run_off_thread_and_yield(
+        verify_ml_dsa_87_in_worker(signer_pk, canonical, tampered_sig),
+        "verify_ml_dsa_87_in_worker(tampered)",
+    )
+    .await
+    .expect("tampered verify worker join succeeds");
+    assert!(!invalid_sig);
 }

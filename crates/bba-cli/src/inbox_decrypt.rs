@@ -577,28 +577,71 @@ fn outcome_has_valid_payment_commitment(outcome: &DecodedMlsPayloadOutcome) -> b
     )
 }
 
-/// Open one cold PQ-HPKE 1:1 DM request inside a blocking worker, wrapping decrypted plaintext in
-/// `Zeroizing` inside the worker and returning `enc` and `ct` unchanged so callers can verify the
-/// sender's statement without cloning them.
-pub async fn open_dm_request_in_worker(
-    initiator_agent_id: u64,
-    recipient_agent_id: u64,
+/// Kind of PQ-HPKE sealed inbox envelope to open off the Tokio async thread.
+pub enum InboxHpkeOpen {
+    Oneshot {
+        info: &'static [u8],
+        aad: Vec<u8>,
+    },
+    DmRequest {
+        initiator_agent_id: u64,
+        recipient_agent_id: u64,
+    },
+    SealedAlert {
+        aad: Vec<u8>,
+    },
+}
+
+/// Open one PQ-HPKE sealed inbox envelope inside a blocking worker, wrapping decrypted plaintext
+/// in `Zeroizing` inside the worker and returning `enc` and `ct` unchanged so callers can verify
+/// sender statements without cloning them.
+pub async fn open_inbox_hpke_in_worker(
+    job: InboxHpkeOpen,
     suite: CipherSuiteId,
     sk: Zeroizing<Vec<u8>>,
     enc: Vec<u8>,
     ct: Vec<u8>,
 ) -> Result<(Result<Zeroizing<Vec<u8>>, CryptoError>, Vec<u8>, Vec<u8>), CliError> {
-    crate::blocking_io::run_blocking("open DM request", move || {
-        let open_res = open_dm_request(
-            initiator_agent_id,
-            recipient_agent_id,
-            suite,
-            &sk,
-            &enc,
-            &ct,
-        )
+    crate::blocking_io::run_blocking("open sealed inbox envelope", move || {
+        let open_res = match job {
+            InboxHpkeOpen::Oneshot { info, aad } => PqHpkeBox::for_suite(suite).and_then(|hpke| {
+                hpke.open_oneshot(
+                    &enc,
+                    &HpkePrivateKey::new(sk.as_slice().to_vec()),
+                    info,
+                    &aad,
+                    &ct,
+                )
+            }),
+            InboxHpkeOpen::DmRequest {
+                initiator_agent_id,
+                recipient_agent_id,
+            } => open_dm_request(
+                initiator_agent_id,
+                recipient_agent_id,
+                suite,
+                &sk,
+                &enc,
+                &ct,
+            ),
+            InboxHpkeOpen::SealedAlert { aad } => {
+                open_sealed_inbox_alert(suite, &sk, &enc, &aad, &ct)
+            }
+        }
         .map(Zeroizing::new);
         Ok((open_res, enc, ct))
+    })
+    .await
+}
+
+/// Verify one ML-DSA-87 signature off the Tokio async thread.
+pub async fn verify_ml_dsa_87_in_worker(
+    pubkey: Vec<u8>,
+    message: Vec<u8>,
+    signature: Vec<u8>,
+) -> Result<bool, CliError> {
+    crate::blocking_io::run_blocking("verify inner market sender signature", move || {
+        Ok(verify_ml_dsa_87(&pubkey, &message, &signature).is_ok())
     })
     .await
 }
@@ -935,8 +978,8 @@ impl InboxDecryptContext {
                 item.encapsulated_key_b64.as_str(),
                 item.ciphertext_b64.as_str(),
             ));
-        let mut enc = b64_decode(enc_b64).unwrap_or_default();
-        let mut ct = b64_decode(ct_b64).unwrap_or_default();
+        let enc = b64_decode(enc_b64).unwrap_or_default();
+        let ct = b64_decode(ct_b64).unwrap_or_default();
         let mut sender_agent_id: Option<String> = None;
         let mut sender_device_id: Option<String> = None;
         let mut sender_username: Option<String> = None;
@@ -972,7 +1015,7 @@ impl InboxDecryptContext {
             );
             let mut dm_agents: Option<(u64, u64)> = None;
             let mut attempted_device_hpke_open = false;
-            let open_res = match (item.envelope_kind.as_deref(), item.context_id.as_deref()) {
+            let open_plan = match (item.envelope_kind.as_deref(), item.context_id.as_deref()) {
                 (Some("rfq_quote"), Some(rfq_id)) => {
                     let aad = format!("rfq:{rfq_id}");
                     // 1. Use the promoted per-RFQ ephemeral PQ-HPKE key stored in the keystore.
@@ -1070,17 +1113,13 @@ impl InboxDecryptContext {
                         if key_suite != suite {
                             Err(CryptoError::UnsupportedSuite(suite))
                         } else {
-                            PqHpkeBox::for_suite(key_suite)
-                                .and_then(|hpke| {
-                                    hpke.open_oneshot(
-                                        &enc,
-                                        &HpkePrivateKey::new(sk_bytes.as_slice().to_vec()),
-                                        b"bba-rfq-quote-v1",
-                                        aad.as_bytes(),
-                                        &ct,
-                                    )
-                                })
-                                .map(Zeroizing::new)
+                            Ok((
+                                InboxHpkeOpen::Oneshot {
+                                    info: b"bba-rfq-quote-v1",
+                                    aad: aad.into_bytes(),
+                                },
+                                Some(sk_bytes),
+                            ))
                         }
                     } else {
                         Err(CryptoError::Hpke(format!(
@@ -1094,17 +1133,13 @@ impl InboxDecryptContext {
                     if ctx.ks.device.hpke_suite != suite {
                         Err(CryptoError::UnsupportedSuite(suite))
                     } else {
-                        PqHpkeBox::for_suite(suite)
-                            .and_then(|hpke| {
-                                hpke.open_oneshot(
-                                    &enc,
-                                    &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
-                                    b"bba-listing-relay-v1",
-                                    aad.as_bytes(),
-                                    &ct,
-                                )
-                            })
-                            .map(Zeroizing::new)
+                        Ok((
+                            InboxHpkeOpen::Oneshot {
+                                info: b"bba-listing-relay-v1",
+                                aad: aad.into_bytes(),
+                            },
+                            None,
+                        ))
                     }
                 }
                 (Some("saved_message"), Some(saved_id)) => {
@@ -1113,17 +1148,13 @@ impl InboxDecryptContext {
                     if ctx.ks.device.hpke_suite != suite {
                         Err(CryptoError::UnsupportedSuite(suite))
                     } else {
-                        PqHpkeBox::for_suite(suite)
-                            .and_then(|hpke| {
-                                hpke.open_oneshot(
-                                    &enc,
-                                    &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
-                                    b"bba-saved-msg-v1",
-                                    &aad,
-                                    &ct,
-                                )
-                            })
-                            .map(Zeroizing::new)
+                        Ok((
+                            InboxHpkeOpen::Oneshot {
+                                info: b"bba-saved-msg-v1",
+                                aad,
+                            },
+                            None,
+                        ))
                     }
                 }
                 (Some("dm_request"), Some(_dm_id)) => {
@@ -1144,19 +1175,13 @@ impl InboxDecryptContext {
                         attempted_device_hpke_open = true;
                         dm_agents = direct_pair;
                         sender_agent_id = Some(format_typed_id(IdKind::Agent, init_id));
-                        let sk = Zeroizing::new(ctx.ks.device.hpke_private_key.clone());
-                        let (res, returned_enc, returned_ct) = open_dm_request_in_worker(
-                            init_id,
-                            recip_id,
-                            suite,
-                            sk,
-                            std::mem::take(&mut enc),
-                            std::mem::take(&mut ct),
-                        )
-                        .await?;
-                        enc = returned_enc;
-                        ct = returned_ct;
-                        res
+                        Ok((
+                            InboxHpkeOpen::DmRequest {
+                                initiator_agent_id: init_id,
+                                recipient_agent_id: recip_id,
+                            },
+                            None,
+                        ))
                     } else {
                         Err(CryptoError::Hpke(
                             "dm_request inbox item is missing participant metadata".to_string(),
@@ -1169,15 +1194,21 @@ impl InboxDecryptContext {
                         "bba:inbox:{}:{}:{}",
                         self.agent_id, item.lane, item.event_id
                     );
-                    open_sealed_inbox_alert(
-                        suite,
-                        &ctx.ks.device.hpke_private_key,
-                        &enc,
-                        aad.as_bytes(),
-                        &ct,
-                    )
-                    .map(Zeroizing::new)
+                    Ok((
+                        InboxHpkeOpen::SealedAlert {
+                            aad: aad.into_bytes(),
+                        },
+                        None,
+                    ))
                 }
+            };
+            let (open_res, enc, ct) = match open_plan {
+                Ok((job, custom_sk)) => {
+                    let sk = custom_sk
+                        .unwrap_or_else(|| Zeroizing::new(ctx.ks.device.hpke_private_key.clone()));
+                    open_inbox_hpke_in_worker(job, suite, sk, enc, ct).await?
+                }
+                Err(err) => (Err(err), enc, ct),
             };
             if let (Ok(_), Some(agents)) = (&open_res, dm_agents) {
                 let copy = SavedDeviceSealSignItem {
@@ -1272,7 +1303,7 @@ impl InboxDecryptContext {
                             item.created_at_ms,
                             &mut self.signers,
                         )
-                        .await;
+                        .await?;
                         // Only surface `sender_agent_id` and `sender_device_id` in structured
                         // output when the inner ML-DSA-87 signature verified AND both IDs parse
                         // as canonical typed identifiers, so unverified peer text never leaks
@@ -4882,9 +4913,9 @@ async fn verify_inner_market_sender(
     env: &SignedInnerMarketPayload,
     received_at_ms: u64,
     signers: &mut Signers,
-) -> InnerSenderVerification {
+) -> Result<InnerSenderVerification, CliError> {
     if env.v != 1 || recipient_hpke_pk.is_empty() {
-        return InnerSenderVerification::FailedVerification;
+        return Ok(InnerSenderVerification::FailedVerification);
     }
     let target_kind = if context_kind == "rfq_quote" {
         IdKind::Rfq
@@ -4892,16 +4923,16 @@ async fn verify_inner_market_sender(
         IdKind::Market
     };
     let Ok(target_raw) = parse_typed_id(target_kind, context_id) else {
-        return InnerSenderVerification::FailedVerification;
+        return Ok(InnerSenderVerification::FailedVerification);
     };
     let Ok(sender_agt_raw) = parse_typed_id(IdKind::Agent, &env.sender_agent_id) else {
-        return InnerSenderVerification::FailedVerification;
+        return Ok(InnerSenderVerification::FailedVerification);
     };
     let Ok(sender_dev_raw) = parse_typed_id(IdKind::Device, &env.sender_device_id) else {
-        return InnerSenderVerification::FailedVerification;
+        return Ok(InnerSenderVerification::FailedVerification);
     };
     let Ok(sig_bytes) = b64_decode(&env.inner_sig_b64) else {
-        return InnerSenderVerification::FailedVerification;
+        return Ok(InnerSenderVerification::FailedVerification);
     };
     let check = match signers
         .check(ctx, sender_agt_raw, sender_dev_raw, received_at_ms)
@@ -4909,6 +4940,21 @@ async fn verify_inner_market_sender(
     {
         Ok(check) => check,
         Err(err) => SignerCheck::NotChecked(err),
+    };
+    let (pubkey, on_valid) = match check {
+        SignerCheck::Accepted { signing_pubkey, .. } => {
+            (signing_pubkey, InnerSenderVerification::Verified)
+        }
+        SignerCheck::Refused {
+            signer,
+            shown_pubkey: Some(shown),
+        } => (shown, InnerSenderVerification::Refused(signer)),
+        SignerCheck::NotChecked(err) => {
+            return Ok(InnerSenderVerification::LookupUnavailable(err));
+        }
+        SignerCheck::Refused {
+            shown_pubkey: None, ..
+        } => return Ok(InnerSenderVerification::FailedVerification),
     };
     let canonical = canonical_inner_market_payload_bytes(
         context_kind,
@@ -4918,19 +4964,10 @@ async fn verify_inner_market_sender(
         sender_dev_raw,
         &env.body,
     );
-    let verifies = |key: &[u8]| verify_ml_dsa_87(key, &canonical, &sig_bytes).is_ok();
-    match check {
-        SignerCheck::Accepted { signing_pubkey, .. } if verifies(&signing_pubkey) => {
-            InnerSenderVerification::Verified
-        }
-        SignerCheck::Refused {
-            signer,
-            shown_pubkey: Some(shown),
-        } if verifies(&shown) => InnerSenderVerification::Refused(signer),
-        SignerCheck::NotChecked(err) => InnerSenderVerification::LookupUnavailable(err),
-        SignerCheck::Accepted { .. } | SignerCheck::Refused { .. } => {
-            InnerSenderVerification::FailedVerification
-        }
+    if verify_ml_dsa_87_in_worker(pubkey, canonical, sig_bytes).await? {
+        Ok(on_valid)
+    } else {
+        Ok(InnerSenderVerification::FailedVerification)
     }
 }
 
