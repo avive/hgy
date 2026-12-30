@@ -181,16 +181,19 @@ pub(crate) fn is_permanent_log_refusal(err: &CliError) -> bool {
     }
 }
 
-/// Returns `true` for local (non-API) typed refusals returned while probing MLS group membership
-/// when this device holds no local MLS state for the group (`ErrorCode::NotFound` when
+/// Returns `true` for local (non-API, non-HTTP) typed refusals returned while probing MLS group
+/// membership when this device holds no local MLS state for the group (`ErrorCode::NotFound` when
 /// `GET /v1/groups/{id}/mls/group-info` answered `200 OK` without local keys or a Welcome — an
 /// open-group outsider or a member whose home lost its key — or `ErrorCode::KeyCheckFailed` when
 /// key/policy verification refused to follow the group).
 ///
-/// Used strictly in the `group_opt.is_none()` `ActiveLogAdd` branch, popping only the current
-/// command's `target_nonce` so any earlier waiting entries on disk stay intact.
+/// Requiring `server_http_status.is_none()` excludes unparsed proxy HTML error pages (such as a
+/// gateway HTML `404`), which stay queued as transient failures. Used strictly in the
+/// `group_opt.is_none()` `ActiveLogAdd` branch, popping only the current command's `target_nonce`
+/// so any earlier waiting entries on disk stay intact.
 fn is_local_keyless_group_add_refusal(err: &CliError) -> bool {
     !err.parsed_from_api_error
+        && err.server_http_status.is_none()
         && matches!(
             err.body.code,
             ErrorCode::NotFound | ErrorCode::KeyCheckFailed

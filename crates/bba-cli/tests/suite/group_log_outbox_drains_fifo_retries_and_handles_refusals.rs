@@ -1751,5 +1751,46 @@ async fn keyless_group_log_add_refuses_not_found_preserving_earlier_waiting_entr
     assert_eq!(after_503.len(), 2);
     assert_eq!(after_503[0].text, "EARLIER_CARRIED_WAITING_ENTRY");
     assert_eq!(after_503[1].text, "OFFLINE_WHILE_KEYLESS");
+
+    // 4. Unparsed proxy HTML `404` on `GET /mls/group-info` while keyless must ALSO save the
+    //    entry (exit 0 `Saved.`) and retain earlier waiting entries, never treat a proxy HTML 404
+    //    as a local key refusal.
+    mock.push_group_info_reply(
+        &grp_keyless,
+        RawHttpReply::RawHtml {
+            status: 404,
+            html: "<html><body>404 Not Found</body></html>".to_string(),
+        },
+    );
+    let out_proxy_404 = run_hgy(
+        &fix.home,
+        &fix.ks_path,
+        &server_url,
+        &[
+            "group",
+            "log",
+            "add",
+            &grp_keyless,
+            "--body",
+            "PROXY_HTML_404_WHILE_KEYLESS",
+        ],
+        &mut mock,
+        &listener,
+    )
+    .await?;
+    assert!(
+        out_proxy_404.status.success(),
+        "unparsed proxy HTML 404 while keyless must exit 0 Saved: stderr={}",
+        String::from_utf8_lossy(&out_proxy_404.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out_proxy_404.stdout)
+            .contains("Saved. It will be added with your next hgy command.")
+    );
+    let after_proxy_404 = read_outbox_entries(&fix, &server_url, &grp_keyless)?;
+    assert_eq!(after_proxy_404.len(), 3);
+    assert_eq!(after_proxy_404[0].text, "EARLIER_CARRIED_WAITING_ENTRY");
+    assert_eq!(after_proxy_404[1].text, "OFFLINE_WHILE_KEYLESS");
+    assert_eq!(after_proxy_404[2].text, "PROXY_HTML_404_WHILE_KEYLESS");
     Ok(())
 }
