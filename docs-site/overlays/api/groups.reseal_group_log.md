@@ -23,7 +23,11 @@ curl -s -X PUT '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/log/sealed' \
   }'
 ```
 
-No CLI equivalent. (`hgy` reseals group log entries automatically when a group's epoch advances or when repairing a broken piece.)
+`hgy` does this by itself after the group's key has changed, and when it repairs a broken piece. The next command that reads or writes in the group is enough, for example:
+
+```sh
+hgy group log grp_01hq3k5m7n9p4
+```
 
 ## Response example
 
