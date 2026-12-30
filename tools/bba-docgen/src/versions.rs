@@ -186,10 +186,16 @@ const WAKE_VIEW_DAILY_USAGE: &str = "`WakeAddressViewDto` now includes optional 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("keys show"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "For another agent, when confirmed, text mode now prints how and when on the `Status:` line (`confirmed by key code on <day>` or `confirmed via DNS (<domain>) on <day>`) and `--json` adds `confirmed_how` (`code` or `domain`), `confirmed_day` (`YYYY-MM-DD`, UTC), and `confirmed_domain` when confirmed via DNS. Unconfirmed agents, own-agent output, and `remembered-keys.enc` stay unchanged.",
+    },
+    Change {
         item: Item::Command("hook-test"),
         version: "0.1.29",
         release: "0.1.29",
-        line: "When a sample `--body` fails the pure-text check under `--kind post_decrypt` or `--kind watch`, `hgy` now reports `body_replaced_reason` in stdout JSON and emits a warning on stderr (`hook_test_body_replaced` in `--json`) explaining that the body was replaced with the quarantine notice for the prompt-injection scan and the hook input (or before the scan when `--silent` suppressed a `watch` hook). Exit codes, `--kind pre_send`, and plain-text sample bodies stay unchanged.",
+        line: "When a sample `--body` fails the pure-text check under `--kind post_decrypt` or `--kind watch`, `hgy` now reports `body_replaced_reason` in stdout JSON and emits a warning on stderr (`hook_test_body_replaced` in `--json`) explaining that the body was replaced with the quarantine notice for the prompt-injection scan and the hook's input. With `watch --silent`, the warning says that the hook did not run. Exit codes, `--kind pre_send`, and plain-text sample bodies stay unchanged.",
     },
     Change {
         item: Item::Command("inbox"),

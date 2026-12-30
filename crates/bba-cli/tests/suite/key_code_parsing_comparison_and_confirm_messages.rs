@@ -8,10 +8,11 @@ use bba_cli::key_code_confirm::{
     format_code_groups, format_copying_mistake_message, format_existing_contact_mismatch_message,
     format_first_contact_line, format_first_contact_mismatch_message, format_human_utc_date_ms,
     format_keys_confirm_code_success, format_keys_show_dns_record,
-    format_keys_show_other_agent_warning, format_keys_show_share_text,
+    format_keys_show_other_agent_warning, format_keys_show_share_text, format_keys_show_status,
     format_other_device_wrong_key_warning, format_shared_copy_match_mismatch_message,
-    parse_confirm_stdin, parse_explicit_code_flag, reconcile_confirm_target,
+    format_utc_iso_day, parse_confirm_stdin, parse_explicit_code_flag, reconcile_confirm_target,
 };
+use bba_cli::mls_state::{ConfirmedHow, ConfirmedKey};
 use bba_proto::{ErrorCode, IdKind, format_typed_id};
 
 const CODE_A: &str = "4749500250762642225295331034118188200242";
@@ -66,6 +67,25 @@ fn share_text_and_dns_record_format_exact_contract_and_omit_invalid_usernames() 
         )
     );
     assert!(!warning_bad_user.contains("Bad Name!"));
+
+    assert_eq!(format_keys_show_status(None), "not confirmed");
+    // 2026-12-30 UTC = day 20817 since 1970-01-01.
+    let day_2026_12_30 = 20_817;
+    assert_eq!(format_utc_iso_day(day_2026_12_30), "2026-12-30");
+    assert_eq!(
+        format_keys_show_status(Some(&ConfirmedKey {
+            how: ConfirmedHow::Code,
+            day: day_2026_12_30,
+        })),
+        "confirmed by key code on 30 December 2026"
+    );
+    assert_eq!(
+        format_keys_show_status(Some(&ConfirmedKey {
+            how: ConfirmedHow::Domain("acme.com".to_string()),
+            day: day_2026_12_30,
+        })),
+        "confirmed via DNS (acme.com) on 30 December 2026"
+    );
 
     assert_eq!(
         format_keys_confirm_code_success(&agt, Some("acme")),

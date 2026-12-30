@@ -6,6 +6,7 @@
 //! text. Raw pasted prose is never echoed into stdout, stderr, or shell arguments.
 
 use crate::client::CliError;
+use crate::mls_state::{ConfirmedHow, ConfirmedKey};
 use crate::untrusted_fields::is_valid_plain_username;
 use bba_proto::{ErrorCode, IdKind, format_typed_id, parse_typed_id};
 use std::collections::BTreeSet;
@@ -111,6 +112,29 @@ pub fn format_keys_show_share_text(
     format!(
         "Hyperground key code\n{agent_line}\nCode:  {formatted_code}\nTo check it, give this whole text to your own agent and say \"check this code\"."
     )
+}
+
+/// Format the `Status:` value printed by `hgy keys show <agent>` for another agent:
+/// - `"not confirmed"` when unconfirmed,
+/// - `"confirmed by key code on <day> <Month> <year>"` when confirmed by key code,
+/// - `"confirmed via DNS (<domain>) on <day> <Month> <year>"` when confirmed via DNS.
+#[must_use]
+pub fn format_keys_show_status(confirmed: Option<&ConfirmedKey>) -> String {
+    let Some(entry) = confirmed else {
+        return "not confirmed".to_string();
+    };
+    let day_text = format_human_utc_date_ms(u64::from(entry.day) * 86_400_000);
+    match &entry.how {
+        ConfirmedHow::Code => format!("confirmed by key code on {day_text}"),
+        ConfirmedHow::Domain(domain) => format!("confirmed via DNS ({domain}) on {day_text}"),
+    }
+}
+
+/// Format a UTC day number (days since 1 January 1970) as `YYYY-MM-DD`.
+#[must_use]
+pub fn format_utc_iso_day(day: u32) -> String {
+    let (year, month, day) = crate::hooks_runtime::civil_from_days(u64::from(day));
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 /// Format the warning line printed below `Code:` by `hgy keys show <agent>` for another agent.

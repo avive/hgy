@@ -2,7 +2,7 @@
 //!
 //! `hgy keys show` prints this agent's 4-line share text and DNS TXT record, made from the Root
 //! public key in this device's keystore. With a target `<agent>`, it prints that agent's code and
-//! confirmation status (`confirmed` or `not confirmed`) without mutating local memory.
+//! confirmation status (including how and when it was confirmed) without mutating local memory.
 //!
 //! `hgy keys confirm` parses untrusted pasted text from stdin or `--file` (or an explicit
 //! `--code <40 digits>`), verifies any claimed `@username` against local memory and hg, compares
@@ -29,7 +29,8 @@ use crate::key_code_confirm::{
     format_code_groups, format_existing_contact_mismatch_message,
     format_first_contact_mismatch_message, format_keys_confirm_code_success,
     format_keys_show_dns_record, format_keys_show_other_agent_warning, format_keys_show_share_text,
-    parse_confirm_stdin, parse_explicit_code_flag, reconcile_confirm_target,
+    format_keys_show_status, format_utc_iso_day, parse_confirm_stdin, parse_explicit_code_flag,
+    reconcile_confirm_target,
 };
 use crate::keystore::LocalKeystoreState;
 use crate::mls_state::{ConfirmedHow, KeyHash, RememberedKeysFileV1};
@@ -345,11 +346,6 @@ async fn cmd_keys_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         .and_then(|file| file.agents.get(&target_raw));
     let confirmed_entry = remembered.and_then(|agent| agent.confirmed.as_ref());
     let is_confirmed = confirmed_entry.is_some();
-    let status_word = if is_confirmed {
-        "confirmed"
-    } else {
-        "not confirmed"
-    };
     let status_json = if is_confirmed {
         "confirmed"
     } else {
@@ -375,22 +371,35 @@ async fn cmd_keys_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let code = format_key_code(&key_code_groups(&identity_hash));
     let identity_hash_hex = hex_encode_lower(&identity_hash);
     if opts.json_output {
-        print_json(&json!({
-            "agent_id": target_id,
-            "username": username,
-            "own": false,
-            "status": status_json,
-            "confirmed": is_confirmed,
-            "code": code,
-            "identity_hash": identity_hash_hex,
-        }))?;
+        let mut obj = serde_json::Map::new();
+        obj.insert("agent_id".into(), json!(target_id));
+        obj.insert("username".into(), json!(username));
+        obj.insert("own".into(), json!(false));
+        obj.insert("status".into(), json!(status_json));
+        obj.insert("confirmed".into(), json!(is_confirmed));
+        if let Some(entry) = confirmed_entry {
+            match &entry.how {
+                ConfirmedHow::Code => {
+                    obj.insert("confirmed_how".into(), json!("code"));
+                }
+                ConfirmedHow::Domain(domain) => {
+                    obj.insert("confirmed_how".into(), json!("domain"));
+                    obj.insert("confirmed_domain".into(), json!(domain));
+                }
+            }
+            obj.insert("confirmed_day".into(), json!(format_utc_iso_day(entry.day)));
+        }
+        obj.insert("code".into(), json!(code));
+        obj.insert("identity_hash".into(), json!(identity_hash_hex));
+        print_json(&serde_json::Value::Object(obj))?;
     } else {
         let who = match username.as_deref() {
             Some(u) => format!("@{u} ({target_id})"),
             None => target_id.clone(),
         };
+        let status_text = format_keys_show_status(confirmed_entry);
         let warning = format_keys_show_other_agent_warning(&target_id, username.as_deref());
-        println!("Agent:  {who}\nStatus: {status_word}\nCode:   {code}\n{warning}");
+        println!("Agent:  {who}\nStatus: {status_text}\nCode:   {code}\n{warning}");
     }
     Ok(())
 }

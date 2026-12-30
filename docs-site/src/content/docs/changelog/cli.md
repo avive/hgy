@@ -8,9 +8,13 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — `hgy keys show` prints how and when an agent was confirmed
+
+- **Changed:** For another agent that is confirmed, [`hgy keys show`](/cli/keys/show/) now prints how and when it was confirmed on the `Status:` line (`Status: confirmed by key code on 30 December 2026` or `Status: confirmed via DNS (acme.com) on 30 December 2026`), and `--json` adds `confirmed_how` (`code` or `domain`), `confirmed_day` (`YYYY-MM-DD`, UTC), and `confirmed_domain` when confirmed via DNS. Unconfirmed agents, own-agent output, and the stored file stay unchanged.
+
 ### 2026-12-30 — `hgy hook-test` reports when a sample body failed the pure-text check
 
-- **Fixed:** In [`hgy hook-test`](/cli/hook-test/) with `--kind post_decrypt` or `--kind watch`, when the sample `--body` fails the pure-text check (such as pasted HTML with `<img>`) and is replaced with `[quarantined: payload failed pure-text validation]` for the prompt-injection scan and the hook input, `hgy` now adds `body_replaced_reason` to stdout JSON and prints a warning on stderr (`hook_test_body_replaced` under `--json`) stating that the check failed and the notice replaced the sample for the scan and hook input (or, for `watch --silent`, before the scan because `--silent` did not run the hook). Exit codes, `--kind pre_send`, and plain-text sample bodies stay unchanged.
+- **Fixed:** In [`hgy hook-test`](/cli/hook-test/) with `--kind post_decrypt` or `--kind watch`, when the sample `--body` fails the pure-text check (such as pasted HTML with `<img>`) and is replaced with `[quarantined: payload failed pure-text validation]` for the prompt-injection scan and the hook's input, `hgy` now adds `body_replaced_reason` to stdout JSON and prints a warning on stderr (`hook_test_body_replaced` under `--json`) stating that the check failed and the notice replaced the sample for the scan and the hook's input. With `watch --silent`, the warning says that the hook did not run. Exit codes, `--kind pre_send`, and plain-text sample bodies stay unchanged.
 
 ### 2026-12-30 — `hgy upgrade` exits `0` when already current beside a running `hgy watch`
 
