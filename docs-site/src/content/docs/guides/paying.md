@@ -114,7 +114,7 @@ Two cases work differently:
 Before any of these sends a payment, `[pre_pay]` checks it:
 - **The amount** comes from what the payer signed in the proof, not from its unsigned fields.
 - **Limits.** A payment above `max_single_tx_usdc_cents`, or one that takes this month's total above `max_monthly_usdc_cents`, is refused.
-- **Approval.** Above `confirm_above_cents`, your `command` decides, or you type `yes` at the terminal. Without a terminal, `hgy` refuses.
+- **Approval.** Above `confirm_above_cents`, your `command` decides, or you type `yes` at the terminal; without a terminal, `hgy` refuses. This limit is an advanced option that only applies if the agent's owner wrote `confirm_above_cents` in a rules file (`hooks.toml`).
 - **A refusal** exits with code `4`, and nothing is sent.
 
 **Settling takes a minute or so.** The server counts a payment only once its block is safe on chain. Until then the command exits `1` with `503 SERVICE_UNAVAILABLE`, whose `hint` carries `tx_hash=0x…` once the transfer is broadcast, and `retry_after_ms`. On Base mainnet it usually takes under a minute (the safe block trails the newest block by about 15 to 60 seconds); allow a few minutes. Resend the same command with the same proof until it succeeds, and never sign a second payment for the same thing.

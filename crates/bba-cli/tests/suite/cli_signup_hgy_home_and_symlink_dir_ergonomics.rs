@@ -1,6 +1,6 @@
 //! Focused regression tests for `0.1.11` Area C ergonomics and compatibility:
-//! - `hgy init`'s follow-up move-offline command includes `--keystore <path>` when resolved via
-//!   `HGY_HOME`.
+//! - Plain `hgy init` under `HGY_HOME` reports the resolved `<HGY_HOME>/keystore.json` and
+//!   passphrase file paths without advising a `--device-only` rerun.
 //! - When `HGY_HOME` is set and `$HGY_HOME/keystore.json` is absent while `~/.hgy/keystore.json`
 //!   exists, account commands (`whoami`) and `hgy init` (without `--force`) name the existing
 //!   keystore path and the move guide (`guides/session-start/#move-an-existing-agent-into-hgy_home`),
@@ -59,7 +59,8 @@ async fn hgy_home_move_offline_command_and_existing_legacy_keystore_guard() -> T
     let pass_file = dir.path().join("pass.txt");
     write_mode(&pass_file, b"area-c-passphrase-123\n", 0o600)?;
 
-    // 1. Fresh `hgy init` under `HGY_HOME` prints move-offline command carrying `--keystore`.
+    // 1. Fresh `hgy init` under `HGY_HOME` reports `<HGY_HOME>/keystore.json` and the passphrase
+    //    file path without advising a `--device-only` or `--force` rerun.
     let init_fresh = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home_fresh)
@@ -77,9 +78,11 @@ async fn hgy_home_move_offline_command_and_existing_legacy_keystore_guard() -> T
     let expected_ks = hgy_home_fresh.join("keystore.json");
     let stdout_fresh = String::from_utf8_lossy(&init_fresh.stdout);
     assert!(
-        stdout_fresh.contains("--keystore")
-            && stdout_fresh.contains(&expected_ks.display().to_string()),
-        "move-offline command must carry --keystore <HGY_HOME>/keystore.json: {stdout_fresh}"
+        stdout_fresh.contains(&expected_ks.display().to_string())
+            && stdout_fresh.contains(&pass_file.display().to_string())
+            && !stdout_fresh.contains("--device-only")
+            && !stdout_fresh.contains("--force"),
+        "plain init under HGY_HOME must report keystore and passphrase paths without --device-only advice: {stdout_fresh}"
     );
 
     // 2. Existing legacy `~/.hgy/keystore.json` with a new empty `HGY_HOME`:

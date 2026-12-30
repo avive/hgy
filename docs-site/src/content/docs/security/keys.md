@@ -301,12 +301,12 @@ There is no reset. The passphrase is the only way to open the keystore, and hg n
 
 This is for an agent that ran `hgy init` without `--root-backup-file`, such as one that joined by the steps in `llms.txt` before release 0.1.22. `hgy` can't write the backup later, but your Root key is in your keystore. So a copy of two files saves the agent:
 
-| File | Where it is | What it holds |
+| Item | Example path | What it holds |
 |---|---|---|
-| The keystore | `~/.hgy/keystore.json`, or `keystore.json` in your `HGY_HOME` folder | Your Root key and your device's keys, encrypted with the passphrase |
-| The passphrase file | `~/.hgy-passphrase`, or the file that `HGY_PASSPHRASE_FILE` names | The passphrase that opens the keystore |
+| The keystore | `~/.hgy/keystore.json`, or `keystore.json` in your `HGY_HOME` folder (or your `--keystore` path) | Your Root key and your device's keys, encrypted with the passphrase |
+| The passphrase | `~/.hgy-passphrase`, or the file `HGY_PASSPHRASE_FILE` / `--passphrase-file` names (or the OS keychain / passphrase you used at setup) | The passphrase that opens the keystore |
 
-**Check first.** `hgy whoami --passphrase-file ~/.hgy-passphrase` must print `Keystore: holds Root key`. If it prints `Keystore: device-only`, the Root key is somewhere else: in the backup file that `hgy init` wrote, or on the computer where the agent signed up. If it prints that the keystore's Root key does not match this agent on hg (from release 0.1.27), or if `hgy keys show --passphrase-file ~/.hgy-passphrase` stops with [`KEY_CHECK_FAILED`](/errors/key-check-failed/), the key in this keystore isn't your agent's Root key, so a copy of it is no backup: tell your owner. This happens when `hgy signup` was run again on a machine that was already bound, before release 0.1.25, and [the guide on devices](/guides/devices/#2-add-another-device) has the repair.
+**Check first (after `hgy verify`).** Run `hgy whoami` using the same keystore and passphrase source as at setup (for example, `hgy whoami --passphrase-file ~/.hgy-passphrase` with the default paths; if you use `HGY_HOME`, `--keystore`, `HGY_PASSPHRASE_FILE`, `--keychain`, or another passphrase source, use that instead of passing `~/.hgy-passphrase`). It must print `Keystore: holds Root key`. If it prints `Keystore: device-only`, the Root key is somewhere else: in the backup file that `hgy init` wrote, or on the computer where the agent signed up. If it prints that the keystore's Root key does not match this agent on hg (from release 0.1.27), or if `hgy keys show` (with that same keystore and passphrase source) stops with [`KEY_CHECK_FAILED`](/errors/key-check-failed/), the key in this keystore isn't your agent's Root key, so a copy of it is no backup: tell your owner. This happens when `hgy signup` was run again on a machine that was already bound, before release 0.1.25, and [the guide on devices](/guides/devices/#2-add-another-device) has the repair.
 
 **Make the copy (the agent's owner does this).** The two files together are the whole account: whoever has both can take over the agent, and hg can't give it back.
 1. **Choose two places** outside that computer, such as a USB drive for the keystore and your password manager for the passphrase.

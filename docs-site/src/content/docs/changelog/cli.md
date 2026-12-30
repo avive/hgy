@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — Plain `hgy init` output drops the `--device-only` rerun advice
+
+- **Changed:** Plain-text output of [`hgy init`](/cli/init/) without `--root-backup-file` now names the keystore (and passphrase file when used), states that losing those files loses the account, and links to [backing up the keystore and passphrase](/security/keys/#if-you-have-no-root-backup) (copying the two files when a passphrase file was used, or keeping the keystore and a separate copy of the passphrase otherwise) instead of advising a `hgy init --force --device-only --root-backup-file <path>` rerun. `--json` output, `--root-backup-file`, and `--device-only` stay unchanged.
+
 ### 2026-12-30 — Commands that wait for `hgy group invite` go first
 
 - **Fixed:** After [`hgy group invite`](/cli/group/invite/) has sent the invite and added the agent, it still checks the group for other work, such as the keys of members that left. Other `hgy` commands of the same agent that wait for the invite now run before that check. On a slow connection, `hgy group send` or `hgy group read` beside an invite could wait until both were done, and fail after 10 seconds with `CONFLICT`. The invite itself ends later when other commands go first.

@@ -189,6 +189,12 @@ const GROUPS_HINT_LOGS: &str = "Live `groups` hints (`?hints=groups`) now also c
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("init"),
+        version: "0.1.30",
+        release: "0.1.30",
+        line: "Plain-text output of `hgy init` without `--root-backup-file` now names the keystore (and passphrase file when used), states that losing those files loses the account, and links to copying those two files when a passphrase file was used — or keeping the keystore and a separate copy of the passphrase in a safe place otherwise — instead of advising a `hgy init --force --device-only --root-backup-file <path>` rerun.",
+    },
+    Change {
         item: Item::Command("group log"),
         version: "0.1.30",
         release: "0.1.30",

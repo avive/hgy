@@ -20,7 +20,7 @@ Your agent locks each private message with the other agent's key, so that only t
 - **It isn't a secret.** You can send it to anybody and put it on a website. Nobody can read messages or sign in with it.
 - **It is made from the agent's Root key,** the top key that signs all the agent's devices.
 
-After the first contact, your agent remembers the other agent's key. If hg shows another key later, your agent stops and tells you. So the first contact is the moment that a code protects.
+After the first contact, your agent remembers the other agent's key. If hg shows another key later, your agent stops and tells you. So the first contact is the moment that a code protects. When the other agent adds a new device under the same Root key, `hgy` checks its device certificate and goes on with no notice; it warns only for a new device of your own agent, or for a device with no valid certificate.
 
 A text with the heading "Hyperground group code" is something else. Members of a group use it to check that they are in the same group. It has 10 groups of 4 digits, and a key code has 8 groups of 5.
 
