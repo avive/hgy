@@ -64,9 +64,14 @@ pub(crate) async fn cmd_group_log(
     let first = next_cmd_arg(opts, parser)?;
     if let Some(ref arg) = first
         && let Value(v) = arg.as_arg()
-        && v.to_str() == Some("add")
     {
-        return cmd_group_log_add(opts, parser).await;
+        match v.to_str() {
+            Some("add") => return cmd_group_log_add(opts, parser).await,
+            Some("clear") => {
+                return crate::cmd_group_log_admin::cmd_group_log_clear(opts, parser).await;
+            }
+            _ => {}
+        }
     }
     cmd_group_log_read(opts, parser, first).await
 }

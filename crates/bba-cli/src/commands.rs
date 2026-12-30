@@ -5469,7 +5469,11 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Set the group log's maximum entry length in characters (100..=1000; default 500; group owner or admin with manage spaces; run on its own).",
             ),
         ],
-        &["GET /v1/agents/{id}", "PATCH /v1/groups/{id}"],
+        &[
+            "GET /v1/agents/{id}",
+            "PATCH /v1/groups/{id}",
+            "PUT /v1/groups/{id}/log/settings",
+        ],
     ),
     with_since(
         cmd(
@@ -6393,6 +6397,34 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "POST /v1/groups/{id}/log",
                 "PUT /v1/devices/me/state-generation",
             ],
+        ),
+        "0.1.29",
+    ),
+    with_since(
+        cmd(
+            &["group", "log", "clear"],
+            "Clear every entry from a group's rolling log (group owner or admin with manage spaces; requires --yes; numbers keep advancing).",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<grp_id>",
+                required: false,
+                example: "grp_01hq3k5m7n9p4",
+                description: "Group ID (or pass --group).",
+            }],
+            &[
+                flag(
+                    "--group",
+                    Some("<grp_id>"),
+                    false,
+                    Some("grp_01hq3k5m7n9p4"),
+                    "Group ID.",
+                ),
+                switch(
+                    "--yes",
+                    "Confirm clearing every entry for everyone (required; cannot be undone).",
+                ),
+            ],
+            &["POST /v1/groups/{id}/log/clear"],
         ),
         "0.1.29",
     ),
