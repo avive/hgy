@@ -93,6 +93,8 @@ pub(crate) async fn cmd_channel_admin_rights(
         let mut ctx = Ctx::open_async(opts).await?;
         let resp: GroupAdminRightsResponseDto = ctx.get_json(&path).await?;
         print_group_admin_rights(&resp, opts.json_output)?;
+        crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &canonical_group)
+            .await;
         return Ok(());
     }
 
@@ -170,5 +172,7 @@ pub(crate) async fn cmd_channel_admin_rights(
     if let Some(statements) = statements {
         statements.commit(&mut ctx).await;
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &canonical_group)
+        .await;
     Ok(())
 }

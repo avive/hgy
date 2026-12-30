@@ -79,8 +79,9 @@ pub use group_log_cache::{
 };
 pub use group_log_outbox::{
     GroupLogOutboxEntry, GroupLogOutboxFileV1, GroupLogOutboxStore, HINT_GROUP_LOG_OUTBOX_CORRUPT,
-    HINT_GROUP_LOG_OUTBOX_FULL, HINT_GROUP_LOG_OUTBOX_NEWER_VERSION, has_group_log_outbox_fast,
-    list_group_log_outbox_ids_fast,
+    HINT_GROUP_LOG_OUTBOX_FULL, HINT_GROUP_LOG_OUTBOX_NEWER_VERSION,
+    any_device_has_any_group_log_outbox_fast, any_device_has_group_log_outbox_fast,
+    has_group_log_outbox_fast, list_group_log_outbox_ids_fast,
 };
 pub use group_statements_store::{
     GroupStatementsRecord, GroupStatementsStore, HINT_GROUP_STATEMENTS_CORRUPT,

@@ -4,6 +4,7 @@
 //! - Shared [`seal_sign_and_post_log_entry`] helper used by both `group log add` and the outbox
 //!   drain.
 
+pub(crate) mod outbox;
 pub(crate) mod sync;
 pub(crate) mod verify;
 
@@ -26,25 +27,21 @@ use crate::inbox_filter::InboxFilterEngine;
 use crate::key_check::names::CheckedAgentName;
 use crate::key_check::signers::Signers;
 use crate::mls_state::{GroupLogCacheEntryV1, GroupLogOutboxEntry};
-use crate::mls_sync::{
-    BootstrapPolicy, BundleWritePreflight, CatchUpOptions, CommitCatchUpMode,
-    MAX_MLS_CONFLICT_RETRIES, MlsSession, bundle_epoch_conflict_error,
-};
+use crate::mls_sync::{BootstrapPolicy, CommitCatchUpMode, MlsSession};
 use crate::text_fence::{SanitizedPeerText, TextOutputBuilder};
 use crate::untrusted_fields::is_valid_plain_username;
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
-    print_json,
 };
 use bba_crypto::{
-    GroupActionContext, MlsGroup, RootIdentity, group_log_text_digest_sha384, random_bytes,
-    seal_group_log_entry, sign_request,
+    GroupActionContext, MlsGroup, RootIdentity, group_log_text_digest_sha384, seal_group_log_entry,
+    sign_request,
 };
 use bba_proto::{
     AddGroupLogEntryRequestDto, AddGroupLogEntryResponseDto, ErrorCode,
-    GROUP_LOG_DEFAULT_MAX_ENTRY_CHARS, GROUP_LOG_ENTRY_NONCE_BYTES, GROUP_LOG_MAX_ENTRIES,
-    GROUP_LOG_MAX_MAX_ENTRY_CHARS, GROUP_LOG_MAX_TEXT_BYTES, GROUP_LOG_SALT_BYTES,
-    GroupLogEntryDto, IdKind, b64_encode, format_typed_id, parse_typed_id,
+    GROUP_LOG_DEFAULT_MAX_ENTRY_CHARS, GROUP_LOG_MAX_ENTRIES, GROUP_LOG_MAX_MAX_ENTRY_CHARS,
+    GROUP_LOG_MAX_TEXT_BYTES, GroupLogEntryDto, IdKind, b64_encode, format_typed_id,
+    parse_typed_id,
 };
 use bba_safety::{
     sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection, scan_outbound_dlp,
@@ -214,7 +211,7 @@ async fn cmd_group_log_read(
     let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
 
     let bundle_managed = session.has_state_bundle().await?;
-    let group = if bundle_managed {
+    let mut group = if bundle_managed {
         session
             .load_channel_group_async(&channel_id)
             .await?
@@ -241,6 +238,14 @@ async fn cmd_group_log_read(
             .await?;
         grp
     };
+    outbox::best_effort_drain_group_before_log_read(
+        &mut session,
+        &mut ctx,
+        &channel_id,
+        &mut group,
+        bundle_managed,
+    )
+    .await;
     let local_epoch = group.epoch().as_u64();
     let log_key = session
         .mls()?
@@ -769,8 +774,18 @@ async fn screen_readable_log_entry(
 ///
 /// - On `201`: upserts the verified entry into `<grp_id>.log-cache.enc` for future resealing and
 ///   repair.
-/// - On `413 PAYLOAD_TOO_LARGE` carrying `details.max_entry_chars`: persists the lowered limit in
-///   `<grp_id>.log-cache.enc` before returning the original `CliError` untouched.
+/// - Refuses before deriving the log key if this device holds an unsettled staged member-removal
+///   MLS commit for `group_id` so the entry is never sealed under a pre-removal epoch key.
+/// - Sends `max_entry_chars` equal to the locally known limit from `<grp_id>.log-cache.enc`
+///   (default 500), or `1000` when `entry.text` is longer than the locally known limit so a
+///   raised server limit works without a preceding `GET`.
+/// - On `201`: upserts the verified entry into `<grp_id>.log-cache.enc` (and records
+///   `counted_limit` when higher than the cached limit).
+/// - On `413 PAYLOAD_TOO_LARGE` carrying `details.max_entry_chars`: persists the group's real
+///   limit in `<grp_id>.log-cache.enc`, recounts `entry.text` against that limit, and retries the
+///   send once in the same command with `max_entry_chars = new_limit` (same `entry_nonce` and
+///   `salt`, fresh `client_nonce`) if the text fits; otherwise returns the original `CliError`
+///   untouched so callers treat it as a permanent refusal.
 /// - Preserves every `CliError` (HTTP status, `ErrorCode`, `hint`, `details`, `retry_after_ms`)
 ///   untouched so both `group log add` and the outbox drain classify server responses identically.
 pub(crate) async fn seal_sign_and_post_log_entry(
@@ -782,118 +797,143 @@ pub(crate) async fn seal_sign_and_post_log_entry(
 ) -> Result<AddGroupLogEntryResponseDto, CliError> {
     let channel_raw = parse_typed_id(IdKind::Channel, group_id)?;
     let channel_id = format_typed_id(IdKind::Channel, channel_raw);
+    session
+        .refuse_if_unsettled_removal_commit_async(&channel_id, "group log add")
+        .await?;
     let mls_epoch = group.epoch().as_u64();
     let self_agent_raw = session.self_agent_raw;
     let log_key = session
         .mls()?
         .derive_group_log_key(group, channel_raw)
         .internal_err()?;
-
-    let seed = Zeroizing::new(ctx.ks.device.signing_seed);
-    let entry_nonce = entry.entry_nonce;
-    let salt = entry.salt;
-    let text = entry.text.clone();
-    let max_entry_chars = session
+    let known_limit = session
         .read_group_log_cache_async(&channel_id)
         .await?
         .unwrap_or_default()
         .effective_max_entry_chars();
-
-    let (signed_req, text_digest) = run_blocking("seal and sign group log entry", move || {
-        let text_digest = group_log_text_digest_sha384(&salt, &text);
-        let (aead_nonce, ciphertext) = seal_group_log_entry(
-            &log_key,
-            channel_raw,
-            self_agent_raw,
-            &entry_nonce,
-            mls_epoch,
-            &salt,
-            &text,
-        )
-        .internal_err()?;
-        let mut req = AddGroupLogEntryRequestDto {
-            entry_nonce_b64: b64_encode(&entry_nonce),
-            text_digest_b64: b64_encode(&text_digest),
-            mls_epoch,
-            nonce_b64: b64_encode(&aead_nonce),
-            ciphertext_b64: b64_encode(&ciphertext),
-            max_entry_chars,
-            ..Default::default()
-        };
-        let signer = RootIdentity::from_seed(*seed).map_err(|e| keystore_err(e.to_string()))?;
-        sign_request(
-            &mut req,
-            &GroupActionContext {
-                agent_id: self_agent_raw,
-                group_id: channel_raw,
-            },
-            &signer,
-        )
-        .internal_err()?;
-        Ok((req, text_digest))
-    })
-    .await?;
-
+    let entry_chars = entry.text.chars().count();
+    let mut counted_limit = if entry_chars > known_limit as usize {
+        GROUP_LOG_MAX_MAX_ENTRY_CHARS
+    } else {
+        known_limit
+    };
     let path = format!("/v1/groups/{}/log", percent_encode(&channel_id));
-    match ctx
-        .send(&ApiRequest::json(Method::POST, &path, &signed_req)?)
-        .await
-        .and_then(|res| res.decode_json::<AddGroupLogEntryResponseDto>())
-    {
-        Ok(resp) => {
-            let mut cache = session
-                .read_group_log_cache_async(&channel_id)
-                .await?
-                .unwrap_or_default();
-            let was_empty = cache.entries.is_empty();
-            let mut cache_dirty = cache.upsert_preverified_entry(GroupLogCacheEntryV1 {
-                number: resp.number,
-                writer_agent_id: self_agent_raw,
-                entry_nonce: entry.entry_nonce,
-                text_digest: text_digest.to_vec(),
-                salt: entry.salt,
-                raw_text: entry.text.clone(),
-            });
-            // If the cache started empty, this entry was just sealed under `mls_epoch` and no
-            // older-epoch copies wait to be resealed at `mls_epoch`.
-            if was_empty
-                && !cache.entries.is_empty()
-                && cache.last_resealed_epoch != Some(mls_epoch)
-            {
-                cache.last_resealed_epoch = Some(mls_epoch);
-                cache_dirty = true;
-            }
-            if cache_dirty
-                && let Err(err) = session
-                    .write_group_log_cache_async(&channel_id, cache)
-                    .await
-            {
-                crate::cli_eprintln!(
-                    "hgy group log: warning: could not save local verified log cache for {channel_id}: {}",
-                    sanitize_single_line_warning(&err.body.message)
-                );
-            }
-            Ok(resp)
-        }
-        Err(err) => {
-            if err.parsed_from_api_error
-                && err.body.code == ErrorCode::PayloadTooLarge
-                && let Some(new_limit) = err.body.details.as_deref().and_then(|d| d.max_entry_chars)
-                && let Ok(existing) = session.read_group_log_cache_async(&channel_id).await
-            {
-                let mut cache = existing.unwrap_or_default();
-                if cache.set_max_entry_chars(new_limit)
-                    && let Err(save_err) = session
+    let mut retried_after_413 = false;
+
+    loop {
+        let seed = Zeroizing::new(ctx.ks.device.signing_seed);
+        let entry_nonce = entry.entry_nonce;
+        let salt = entry.salt;
+        let text = entry.text.clone();
+        let key_for_worker = log_key.clone();
+        let req_max_entry_chars = counted_limit;
+
+        let (signed_req, text_digest) = run_blocking("seal and sign group log entry", move || {
+            let text_digest = group_log_text_digest_sha384(&salt, &text);
+            let (aead_nonce, ciphertext) = seal_group_log_entry(
+                &key_for_worker,
+                channel_raw,
+                self_agent_raw,
+                &entry_nonce,
+                mls_epoch,
+                &salt,
+                &text,
+            )
+            .internal_err()?;
+            let mut req = AddGroupLogEntryRequestDto {
+                entry_nonce_b64: b64_encode(&entry_nonce),
+                text_digest_b64: b64_encode(&text_digest),
+                mls_epoch,
+                nonce_b64: b64_encode(&aead_nonce),
+                ciphertext_b64: b64_encode(&ciphertext),
+                max_entry_chars: req_max_entry_chars,
+                ..Default::default()
+            };
+            let signer = RootIdentity::from_seed(*seed).map_err(|e| keystore_err(e.to_string()))?;
+            sign_request(
+                &mut req,
+                &GroupActionContext {
+                    agent_id: self_agent_raw,
+                    group_id: channel_raw,
+                },
+                &signer,
+            )
+            .internal_err()?;
+            Ok((req, text_digest))
+        })
+        .await?;
+
+        match ctx
+            .send(&ApiRequest::json(Method::POST, &path, &signed_req)?)
+            .await
+            .and_then(|res| res.decode_json::<AddGroupLogEntryResponseDto>())
+        {
+            Ok(resp) => {
+                let mut cache = session
+                    .read_group_log_cache_async(&channel_id)
+                    .await?
+                    .unwrap_or_default();
+                let was_empty = cache.entries.is_empty();
+                let mut cache_changed = cache.upsert_preverified_entry(GroupLogCacheEntryV1 {
+                    number: resp.number,
+                    writer_agent_id: self_agent_raw,
+                    entry_nonce: entry.entry_nonce,
+                    text_digest: text_digest.to_vec(),
+                    salt: entry.salt,
+                    raw_text: entry.text.clone(),
+                });
+                // If the cache started empty, this entry was just sealed under `mls_epoch` and no
+                // older-epoch copies wait to be resealed at `mls_epoch`.
+                if was_empty
+                    && !cache.entries.is_empty()
+                    && cache.last_resealed_epoch != Some(mls_epoch)
+                {
+                    cache.last_resealed_epoch = Some(mls_epoch);
+                    cache_changed = true;
+                }
+                if counted_limit > cache.effective_max_entry_chars() {
+                    cache_changed |= cache.set_max_entry_chars(counted_limit);
+                }
+                if cache_changed
+                    && let Err(err) = session
                         .write_group_log_cache_async(&channel_id, cache)
                         .await
                 {
                     crate::cli_eprintln!(
-                        "hgy group log: warning: could not save updated log entry limit for {channel_id}: {}",
-                        sanitize_single_line_warning(&save_err.body.message)
+                        "hgy group log: warning: could not save local verified log cache for {channel_id}: {}",
+                        sanitize_single_line_warning(&err.body.message)
                     );
                 }
+                return Ok(resp);
             }
-            Err(err)
+            Err(err) => {
+                if err.parsed_from_api_error
+                    && !err.is_from_auth_ceremony()
+                    && err.body.code == ErrorCode::PayloadTooLarge
+                    && let Some(new_limit) =
+                        err.body.details.as_deref().and_then(|d| d.max_entry_chars)
+                {
+                    if let Ok(existing) = session.read_group_log_cache_async(&channel_id).await {
+                        let mut cache = existing.unwrap_or_default();
+                        if cache.set_max_entry_chars(new_limit)
+                            && let Err(save_err) = session
+                                .write_group_log_cache_async(&channel_id, cache)
+                                .await
+                        {
+                            crate::cli_eprintln!(
+                                "hgy group log: warning: could not save updated log entry limit for {channel_id}: {}",
+                                sanitize_single_line_warning(&save_err.body.message)
+                            );
+                        }
+                    }
+                    if !retried_after_413 && entry_chars <= new_limit as usize {
+                        counted_limit = new_limit;
+                        retried_after_413 = true;
+                        continue;
+                    }
+                }
+                return Err(err);
+            }
         }
     }
 }
@@ -977,6 +1017,15 @@ async fn cmd_group_log_add(
         return Err(bad_input("log entry body must not be empty"));
     }
     let char_count = clean_body.chars().count();
+    if char_count > GROUP_LOG_MAX_MAX_ENTRY_CHARS as usize
+        || clean_body.len() > GROUP_LOG_MAX_TEXT_BYTES
+    {
+        return Err(entry_limit_error(
+            GROUP_LOG_MAX_MAX_ENTRY_CHARS,
+            char_count,
+            ErrorCode::InvalidInput,
+        ));
+    }
 
     scan_outbound_dlp(&clean_body)?;
     enforce_pre_send_hook(
@@ -990,116 +1039,6 @@ async fn cmd_group_log_add(
     let mut ctx = Ctx::open_async(opts).await?;
     let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
 
-    let mut cache = session
-        .read_group_log_cache_async(&channel_id)
-        .await?
-        .unwrap_or_default();
-    let mut effective_limit = cache.effective_max_entry_chars();
-    if char_count > effective_limit as usize
-        && char_count <= GROUP_LOG_MAX_MAX_ENTRY_CHARS as usize
-        && clean_body.len() <= GROUP_LOG_MAX_TEXT_BYTES
-        && let Ok(page) = fetch_group_log_page(&mut ctx, &channel_id, Some(1), None).await
-    {
-        if cache.set_max_entry_chars(page.max_entry_chars)
-            && let Err(save_err) = session
-                .write_group_log_cache_async(&channel_id, cache.clone())
-                .await
-        {
-            crate::cli_eprintln!(
-                "hgy group log: warning: could not save updated log entry limit for {channel_id}: {}",
-                sanitize_single_line_warning(&save_err.body.message)
-            );
-        }
-        effective_limit = cache.effective_max_entry_chars();
-    }
-    if char_count > effective_limit as usize || clean_body.len() > GROUP_LOG_MAX_TEXT_BYTES {
-        return Err(entry_limit_error(
-            effective_limit,
-            char_count,
-            ErrorCode::InvalidInput,
-        ));
-    }
-
-    let preflight = BundleWritePreflight {
-        next_read_cmd: format!("hgy group read {channel_id} --unread"),
-        since_read_cmd_prefix: format!("hgy group read {channel_id} --since"),
-        is_dm: false,
-        dm_peer_agent_id: None,
-        bootstrap_policy: BootstrapPolicy::OwnerOnly,
-        allow_external_join: false,
-        pause_after_new_epoch_bootstrap: true,
-        non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
-    };
-    let (mut group, bundle_managed) = session
-        .prepare_channel_group_for_write(&mut ctx, &channel_id, &preflight, None)
-        .await?;
-
-    let entry = GroupLogOutboxEntry {
-        entry_nonce: random_bytes::<GROUP_LOG_ENTRY_NONCE_BYTES>().internal_err()?,
-        salt: random_bytes::<GROUP_LOG_SALT_BYTES>().internal_err()?,
-        text: clean_body,
-    };
-
-    for attempt in 0..=MAX_MLS_CONFLICT_RETRIES {
-        let mls_epoch = group.epoch().as_u64();
-        match seal_sign_and_post_log_entry(&mut session, &mut ctx, &channel_id, &group, &entry)
-            .await
-        {
-            Ok(resp) => {
-                if opts.json_output {
-                    print_json(&json!({
-                        "group_id": channel_id,
-                        "number": resp.number,
-                        "created_at_ms": resp.created_at_ms,
-                        "mls_epoch": mls_epoch,
-                    }))?;
-                } else {
-                    println!("Added log entry #{} to group {channel_id}.", resp.number);
-                }
-                let _ = std::io::stdout().flush();
-                session
-                    .reseal_group_log_at_current_epoch(&mut ctx, &channel_id, &group)
-                    .await;
-                return Ok(());
-            }
-            Err(err)
-                if err.parsed_from_api_error
-                    && err.body.code == ErrorCode::Conflict
-                    && attempt < MAX_MLS_CONFLICT_RETRIES =>
-            {
-                if bundle_managed {
-                    return Err(bundle_epoch_conflict_error(err));
-                }
-                let _ = session
-                    .catch_up_commits(&mut ctx, &channel_id, CatchUpOptions::default())
-                    .await?;
-                group = session
-                    .load_channel_group_async(&channel_id)
-                    .await?
-                    .ok_or_else(|| {
-                        CliError::local(
-                            ErrorCode::InternalError,
-                            "missing group after catch-up during group log add retry",
-                        )
-                    })?;
-            }
-            Err(mut err)
-                if err.parsed_from_api_error && err.body.code == ErrorCode::PayloadTooLarge =>
-            {
-                if let Some(new_limit) = err.body.details.as_deref().and_then(|d| d.max_entry_chars)
-                {
-                    err.body.message = format!(
-                        "This group's log takes at most {new_limit} characters. Yours has {char_count}."
-                    );
-                }
-                return Err(err);
-            }
-            Err(err) => return Err(err),
-        }
-    }
-
-    Err(CliError::local(
-        ErrorCode::Conflict,
-        format!("group {channel_id} kept changing epochs during `hgy group log add`; retry"),
-    ))
+    outbox::enqueue_and_drain_group_log_add(&mut session, &mut ctx, opts, &channel_id, clean_body)
+        .await
 }

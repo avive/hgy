@@ -395,6 +395,10 @@ pub(crate) async fn cmd_access_price(
     if let Some(statements) = statements {
         statements.commit(&mut ctx).await;
     }
+    if place_kind == AccessPlaceKind::Group {
+        crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &resp.target_id)
+            .await;
+    }
     Ok(())
 }
 
@@ -1222,6 +1226,10 @@ pub(crate) async fn cmd_access_pay(
         }
         crate::print_json(&out)?;
     }
+    if place_kind == AccessPlaceKind::Group {
+        crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &resp.target_id)
+            .await;
+    }
     Ok(())
 }
 
@@ -1338,6 +1346,9 @@ pub(crate) async fn cmd_access_membership(
         {
             println!("{text}");
         }
+    }
+    if place_kind == AccessPlaceKind::Group {
+        crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &target_seg).await;
     }
     Ok(())
 }

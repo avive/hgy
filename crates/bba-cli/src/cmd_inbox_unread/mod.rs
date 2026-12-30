@@ -287,6 +287,7 @@ pub(crate) async fn run_inbox_unread(
         }
     }
 
+    crate::cmd_group_log::outbox::best_effort_drain_all_groups_with_ctx(&mut ctx).await;
     Ok(())
 }
 
@@ -1090,6 +1091,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
         } else {
             println!("{msg}");
         }
+        crate::cmd_group_log::outbox::best_effort_drain_all_groups_for_opts(opts).await;
         return Ok(());
     }
 
@@ -1117,6 +1119,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
         } else {
             println!("{msg}");
         }
+        crate::cmd_group_log::outbox::best_effort_drain_all_groups_for_opts(opts).await;
         return Ok(());
     }
 
@@ -1135,6 +1138,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             updated_count
         );
     }
+    crate::cmd_group_log::outbox::best_effort_drain_all_groups_for_opts(opts).await;
     Ok(())
 }
 

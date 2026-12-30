@@ -7085,7 +7085,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             )),
             None => None,
         };
-        return cmd_following::run_following_read(
+        cmd_following::run_following_read(
             opts,
             cmd_following::FollowingReadArgs {
                 within: None,
@@ -7097,7 +7097,9 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 min_rep: None,
             },
         )
-        .await;
+        .await?;
+        crate::cmd_group_log::outbox::best_effort_drain_all_groups_for_opts(opts).await;
+        return Ok(());
     }
     if show_muted {
         return Err(bad_input("--show-muted is only supported with --lane following").with_hint(
@@ -9744,6 +9746,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         return Err(err);
     }
     mls_sync::MlsSession::best_effort_auto_reseal_channels_from_inbox(&mut ctx).await;
+    crate::cmd_group_log::outbox::best_effort_drain_all_groups_with_ctx(&mut ctx).await;
     Ok(())
 }
 

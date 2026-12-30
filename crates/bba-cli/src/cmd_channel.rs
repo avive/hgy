@@ -1534,6 +1534,8 @@ async fn cmd_channel_update(
         // The members take joins by the link until the join rule no longer names it.
         keep_up_after(&mut ctx, &canonical_group_id, "the link is taken back").await;
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &canonical_group_id)
+        .await;
     Ok(())
 }
 
@@ -1605,6 +1607,7 @@ async fn cmd_channel_expired_subscribers(
         }
         out.print_always_wrapped("group:expired-subscribers")?;
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &channel).await;
     Ok(())
 }
 
@@ -1824,6 +1827,7 @@ async fn cmd_channel_remove_member(
             resp.active_device_leaves
         );
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &resp.group_id).await;
     Ok(())
 }
 
@@ -1916,6 +1920,7 @@ async fn cmd_channel_audit(
         }
         out.print_always_wrapped(&format!("group:audit:{channel}"))?;
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &channel).await;
     Ok(())
 }
 
@@ -2427,6 +2432,7 @@ async fn cmd_channel_access(
         print_group_access(&resp, opts)?;
     }
 
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &resp.group_id).await;
     Ok(())
 }
 
@@ -2515,6 +2521,7 @@ async fn cmd_channel_access_lapsed(
         }
         out.print_always_wrapped(&format!("group:access-lapsed:{channel}"))?;
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &channel).await;
     Ok(())
 }
 
@@ -2602,6 +2609,7 @@ async fn cmd_channel_pins(
     let pins_path = format!("/v1/groups/{}/pins", percent_encode(&channel));
     let resp: GroupPinsResponseDto = ctx.get_json(&pins_path).await?;
     print_group_pins(&resp, opts)?;
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &channel).await;
     Ok(())
 }
 
@@ -2681,5 +2689,6 @@ async fn cmd_channel_pin(
     )?;
     let resp: GroupPinsResponseDto = ctx.put_json(&pins_path, &req).await?;
     print_group_pins(&resp, opts)?;
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &channel).await;
     Ok(())
 }

@@ -331,6 +331,13 @@ pub(crate) async fn cmd_group_members(
             session
                 .best_effort_reseal_group_log_if_outstanding(&mut ctx, &group_id)
                 .await;
+            crate::cmd_group_log::outbox::best_effort_drain_group_with_session(
+                &mut session,
+                &mut ctx,
+                &group_id,
+                crate::cmd_group_log::outbox::OutboxDrainMode::GroupSubcommand,
+            )
+            .await;
         }
         return Ok(());
     }
@@ -377,6 +384,13 @@ pub(crate) async fn cmd_group_members(
         session
             .best_effort_reseal_group_log_if_outstanding(&mut ctx, &group_id)
             .await;
+        crate::cmd_group_log::outbox::best_effort_drain_group_with_session(
+            &mut session,
+            &mut ctx,
+            &group_id,
+            crate::cmd_group_log::outbox::OutboxDrainMode::GroupSubcommand,
+        )
+        .await;
     }
     Ok(())
 }

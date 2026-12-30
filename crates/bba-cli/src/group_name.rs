@@ -1542,6 +1542,7 @@ pub(crate) async fn cmd_group_rename(
         written.version,
     )?;
     rewrap_after_write(&mut ctx, &group_id).await;
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &group_id).await;
     Ok(())
 }
 

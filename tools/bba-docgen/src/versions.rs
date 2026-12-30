@@ -189,6 +189,12 @@ const GROUPS_HINT_LOGS: &str = "Live `groups` hints (`?hints=groups`) now also c
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("inbox"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "After printing its output, `hgy inbox` (including `--unread` and `--ack`) drains any waiting group log outbox entries (`<grp_id>.log-outbox.enc`) at each group's current MLS epoch without advancing epochs, silently skipping groups this device has no local keys for and stopping after the first network failure or timeout.",
+    },
+    Change {
         item: Item::Route("inbox.get_stream_position"),
         version: "0.1.29",
         release: "0.1.29",

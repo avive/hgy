@@ -41,13 +41,13 @@ use bba_crypto::{
     ScheduleDmContext, ScheduledDmCryptoContext, aes256_gcm_seal,
     canonical_channel_msg_topic_v2_bytes, canonical_dm_schedule_v2_bytes,
     canonical_living_doc_policy_bytes, living_doc_aead_aad, living_doc_policy_aead_aad,
-    mls_group_info_bundle_digest_sha384, mls_welcomes_digest_sha384,
+    mls_group_info_bundle_digest_sha384, mls_welcomes_digest_sha384, open_group_log_entry,
 };
 use bba_proto::{
-    AckMlsWelcomeResponseDto, AgentDeviceKeysDto, AuthChallengeRequestDto,
-    AuthChallengeResponseDto, AuthSessionRequestDto, AuthSessionResponseDto, CipherSuiteId,
-    ClaimKeyPackagesRequestDto, ClaimKeyPackagesResponseDto, ClaimedKeyPackageDto,
-    DeleteLivingDocResponseDto, DmListResponseDto, DmStatus, DmViewDto,
+    AckMlsWelcomeResponseDto, AddGroupLogEntryRequestDto, AddGroupLogEntryResponseDto,
+    AgentDeviceKeysDto, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
+    AuthSessionResponseDto, CipherSuiteId, ClaimKeyPackagesRequestDto, ClaimKeyPackagesResponseDto,
+    ClaimedKeyPackageDto, DeleteLivingDocResponseDto, DmListResponseDto, DmStatus, DmViewDto,
     EncryptedGroupMessageViewDto, ExternalCommitRequestDto, GroupDto, GroupInfoViewDto, IdKind,
     LivingDocEditPolicy, LivingDocPolicyViewDto, LivingDocSummaryDto, LivingDocViewDto,
     MlsCommitRequestDto, MlsCommitViewDto, MlsWelcomeViewDto, PendingStreamEvictionDto,
@@ -158,6 +158,8 @@ struct ChannelMockState {
     mls_commit_post_hits: usize,
     inject_mls_commit_error: Option<(StatusCode, String, String, Option<String>, bool)>,
     verify_external_commit_crypto: bool,
+    log_entries: Vec<AddGroupLogEntryRequestDto>,
+    log_post_hits: usize,
 }
 
 impl ChannelMockState {
@@ -194,6 +196,8 @@ impl ChannelMockState {
             mls_commit_post_hits: 0,
             inject_mls_commit_error: None,
             verify_external_commit_crypto: false,
+            log_entries: Vec::new(),
+            log_post_hits: 0,
         }
     }
 }
@@ -905,6 +909,54 @@ fn handle_mock_http_inner(
                             statements_b64: None,
                             waiting_statements_b64: None,
                             ..Default::default()
+                        },
+                    )
+                }
+                ("POST", "log") => {
+                    let (aid, _did) = caller.ok_or_else(|| "unauthorized".to_string())?;
+                    let ch = st
+                        .channels
+                        .get_mut(&chn_raw)
+                        .ok_or_else(|| "missing chn".to_string())?;
+                    ch.log_post_hits += 1;
+                    if !ch.members.contains(&aid) {
+                        return Ok(err_r(
+                            StatusCode::FORBIDDEN,
+                            "FORBIDDEN",
+                            "not a group member",
+                            None,
+                        ));
+                    }
+                    let req: AddGroupLogEntryRequestDto =
+                        serde_json::from_slice(body).map_err(|e| e.to_string())?;
+                    if req.mls_epoch != ch.epoch {
+                        return Ok(err_r(
+                            StatusCode::CONFLICT,
+                            "CONFLICT",
+                            "group log epoch mismatch",
+                            None,
+                        ));
+                    }
+                    if let Some((idx, _)) = ch
+                        .log_entries
+                        .iter()
+                        .enumerate()
+                        .find(|(_, e)| e.entry_nonce_b64 == req.entry_nonce_b64)
+                    {
+                        return Ok(json_r(
+                            StatusCode::CREATED,
+                            &AddGroupLogEntryResponseDto {
+                                number: (idx + 1) as u64,
+                                created_at_ms: req.signed_at_ms,
+                            },
+                        ));
+                    }
+                    ch.log_entries.push(req.clone());
+                    json_r(
+                        StatusCode::CREATED,
+                        &AddGroupLogEntryResponseDto {
+                            number: ch.log_entries.len() as u64,
+                            created_at_ms: req.signed_at_ms,
                         },
                     )
                 }
@@ -12416,8 +12468,45 @@ async fn r1_unsettled_staged_removal_refuses_sends_preserves_429_and_recovers_cl
         );
     }
 
-    // Verify server received ZERO new messages and ZERO docs. The removal was sent once by
-    // `remove-member`, and once more by each of `group send` and `group react`.
+    // `group log add` while a member removal is staged MUST NOT derive the pre-removal key or
+    // POST anything; it saves the entry in the outbox and exits 0 naming what settles the removal.
+    let log_add_staged = run_bba(
+        &alice.dir,
+        &server_url,
+        &alice.ks_path,
+        &alice.pass_file,
+        &[
+            "--json",
+            "group",
+            "log",
+            "add",
+            &chn_s,
+            "--body",
+            "must-not-leak-log-to-bob",
+        ],
+    )
+    .await?;
+    assert!(
+        log_add_staged.status.success(),
+        "group log add while removal is staged must exit 0 Saved: stderr={}",
+        String::from_utf8_lossy(&log_add_staged.stderr)
+    );
+    let log_staged_json: Value = serde_json::from_slice(&log_add_staged.stdout)?;
+    assert_eq!(log_staged_json["queued"], true, "{log_staged_json}");
+    assert_eq!(
+        log_staged_json["reason"], "unsettled_removal_commit",
+        "{log_staged_json}"
+    );
+    assert!(
+        log_staged_json["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains(&expected_hint),
+        "Saved message must name `{expected_hint}`: {log_staged_json}"
+    );
+
+    // Verify server received ZERO new messages, ZERO docs, and ZERO group log POSTs. The removal
+    // was sent once by `remove-member`, and once more by each of `group send` and `group react`.
     let (tx, rx) = oneshot::channel();
     cmd_tx
         .send(ServerCmd::Inspect {
@@ -12426,6 +12515,7 @@ async fn r1_unsettled_staged_removal_refuses_sends_preserves_429_and_recovers_cl
                 json!({
                     "msgs": c.messages.len(),
                     "docs": c.docs.len(),
+                    "log_post_hits": c.log_post_hits,
                     "commit_hits": c.mls_commit_post_hits,
                 })
             }),
@@ -12444,9 +12534,14 @@ async fn r1_unsettled_staged_removal_refuses_sends_preserves_429_and_recovers_cl
         "refused doc put must post 0 docs"
     );
     assert_eq!(
+        snap["log_post_hits"].as_u64(),
+        Some(0),
+        "group log add while removal is staged must post 0 log entries"
+    );
+    assert_eq!(
         snap["commit_hits"].as_u64(),
         Some(3),
-        "`group send` and `group react` must each send the staged removal again, `doc put` must not"
+        "`group send` and `group react` must each send the staged removal again, `doc put` and `group log add` must not"
     );
 
     // 4. `channel read` MUST remain observe-only, succeed cleanly, and decrypt epoch-1 messages
@@ -12467,6 +12562,19 @@ async fn r1_unsettled_staged_removal_refuses_sends_preserves_429_and_recovers_cl
     assert!(
         String::from_utf8_lossy(&rd.stdout).contains("epoch1-before-removal"),
         "channel read must decrypt epoch-1 message cleanly"
+    );
+    // Background drain after `group read` must ALSO keep 0 log POSTs while removal is staged.
+    let (tx, rx) = oneshot::channel();
+    cmd_tx
+        .send(ServerCmd::Inspect {
+            f: Box::new(move |st| json!({ "log_post_hits": st.channels[&chn_raw].log_post_hits })),
+            reply: tx,
+        })
+        .await?;
+    assert_eq!(
+        rx.await?["log_post_hits"].as_u64(),
+        Some(0),
+        "group read background drain must post 0 log entries while removal is staged"
     );
 
     // 5. Inject `429 RATE_LIMITED` during `sync-mls` replay -> MUST preserve the staged removal
@@ -12637,6 +12745,102 @@ async fn r1_unsettled_staged_removal_refuses_sends_preserves_429_and_recovers_cl
     );
     let post_json: Value = serde_json::from_slice(&post_send.stdout)?;
     assert_eq!(post_json["mls_epoch"].as_u64(), Some(2));
+
+    // Once the removal settled at epoch 2, the queued log entry landed ONCE under epoch 2,
+    // Alice decrypts it with epoch 2's log key, and removed member Bob cannot decrypt it with
+    // his epoch-1 log key.
+    let (tx, rx) = oneshot::channel();
+    cmd_tx
+        .send(ServerCmd::Inspect {
+            f: Box::new(move |st| {
+                let c = &st.channels[&chn_raw];
+                json!({
+                    "log_post_hits": c.log_post_hits,
+                    "log_entries": c.log_entries,
+                })
+            }),
+            reply: tx,
+        })
+        .await?;
+    let log_snap = rx.await?;
+    assert_eq!(
+        log_snap["log_post_hits"].as_u64(),
+        Some(1),
+        "queued log entry must land ONCE after removal settles: {log_snap}"
+    );
+    let posted_entries: Vec<AddGroupLogEntryRequestDto> =
+        serde_json::from_value(log_snap["log_entries"].clone())?;
+    assert_eq!(posted_entries.len(), 1);
+    let posted_log = &posted_entries[0];
+    assert_eq!(posted_log.mls_epoch, 2);
+
+    let entry_nonce: [u8; 16] = b64_decode(&posted_log.entry_nonce_b64)?
+        .try_into()
+        .map_err(|_| "16-byte entry_nonce")?;
+    let aead_nonce: [u8; 12] = b64_decode(&posted_log.nonce_b64)?
+        .try_into()
+        .map_err(|_| "12-byte nonce")?;
+    let ct = b64_decode(&posted_log.ciphertext_b64)?;
+
+    // Derive Alice's post-removal epoch-2 log key and Bob's pre-removal epoch-1 log key.
+    let mut alice_after = load_mls_state_for_test(
+        &alice_mls_path,
+        pass.as_bytes(),
+        &alice.aid_str,
+        &alice_dev_s,
+        &server_url,
+        &alice_signer,
+        now_ms + 30_000,
+    )?;
+    let alice_grp = alice_after
+        .load_channel_group(&chn_s)?
+        .ok_or("alice epoch-2 group missing")?;
+    assert_eq!(alice_grp.epoch().as_u64(), 2);
+    let alice_epoch2_key = alice_after
+        .client
+        .derive_group_log_key(&alice_grp, chn_raw)?;
+    let (_, decrypted_text) = open_group_log_entry(
+        &alice_epoch2_key,
+        chn_raw,
+        alice_aid,
+        &entry_nonce,
+        2,
+        &aead_nonce,
+        &ct,
+    )?;
+    assert_eq!(decrypted_text, "must-not-leak-log-to-bob");
+
+    let bob_mls_path = resolve_mls_state_path(None, &bob.ks_path);
+    let bob_ks = load_keystore(&bob.ks_path, pass.as_bytes())?;
+    let bob_signer = bob_ks.device_signer()?;
+    let bob_dev_s = format_typed_id(IdKind::Device, bob_did);
+    let mut bob_state = load_mls_state_for_test(
+        &bob_mls_path,
+        pass.as_bytes(),
+        &bob.aid_str,
+        &bob_dev_s,
+        &server_url,
+        &bob_signer,
+        now_ms + 30_000,
+    )?;
+    let bob_grp = bob_state
+        .load_channel_group(&chn_s)?
+        .ok_or("bob epoch-1 group missing")?;
+    assert_eq!(bob_grp.epoch().as_u64(), 1);
+    let bob_epoch1_key = bob_state.client.derive_group_log_key(&bob_grp, chn_raw)?;
+    assert!(
+        open_group_log_entry(
+            &bob_epoch1_key,
+            chn_raw,
+            alice_aid,
+            &entry_nonce,
+            2,
+            &aead_nonce,
+            &ct,
+        )
+        .is_err(),
+        "removed member Bob must not be able to decrypt the post-removal epoch-2 log entry"
+    );
 
     let _ = stop_tx.send(());
     tasks.abort_all();

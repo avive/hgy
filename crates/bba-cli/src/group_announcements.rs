@@ -631,7 +631,9 @@ pub(crate) async fn cmd_group_announce(
         let (resp, name) = notify_members(opts, &group_id, &msg_id)
             .await
             .map_err(|err| alert_not_confirmed(err, &group_id, &msg_id, false))?;
-        return print_announce_result(opts, &resp, &name);
+        print_announce_result(opts, &resp, &name)?;
+        crate::cmd_group_log::outbox::best_effort_drain_group_for_opts(opts, &group_id).await;
+        return Ok(());
     }
 
     let body = body.ok_or_else(|| crate::bad_input("--body <text> required"))?;
@@ -702,7 +704,11 @@ pub(crate) async fn cmd_group_announce(
     let notified = notify_members(opts, &group_id, &msg_id).await;
     crate::mls_chat::best_effort_reseal_group_docs(opts, &group_id).await;
     match notified {
-        Ok((resp, name)) => print_announce_result(opts, &resp, &name),
+        Ok((resp, name)) => {
+            print_announce_result(opts, &resp, &name)?;
+            crate::cmd_group_log::outbox::best_effort_drain_group_for_opts(opts, &group_id).await;
+            Ok(())
+        }
         Err(err) => Err(alert_not_confirmed(err, &group_id, &msg_id, true)),
     }
 }

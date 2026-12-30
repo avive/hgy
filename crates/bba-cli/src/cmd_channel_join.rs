@@ -419,7 +419,10 @@ pub(crate) async fn cmd_channel_join_request(
     }
     remember_owner_of_requested(&mut ctx, channel_raw, resp["statements_b64"].as_str()).await;
     let key_check = note.sent(&mut ctx).await;
-    emit_join_request_response(opts, &channel, &canonical_channel, resp, key_check)
+    emit_join_request_response(opts, &channel, &canonical_channel, resp, key_check)?;
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &canonical_channel)
+        .await;
+    Ok(())
 }
 
 /// A join-request note, sealed to the accepted devices of the group owner and the admins.
@@ -982,6 +985,7 @@ pub(crate) async fn cmd_channel_join_requests(
         }
         text_out.print_always_wrapped(&format!("group:join-requests:{}", resp.group_id))?;
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &resp.group_id).await;
     Ok(())
 }
 
@@ -1114,6 +1118,7 @@ pub(crate) async fn cmd_channel_resolve_join(
             added.print_line(applicant);
         }
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &channel).await;
     Ok(())
 }
 

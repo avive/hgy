@@ -117,6 +117,8 @@ async fn cmd_topic_create(
             created.closed
         );
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &created.group_id)
+        .await;
     Ok(())
 }
 
@@ -173,6 +175,7 @@ async fn cmd_topic_list(
         }
         out.print_always_wrapped(&format!("group:topics:{channel_id}"))?;
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &channel_id).await;
     Ok(())
 }
 
@@ -270,5 +273,6 @@ async fn cmd_topic_set_closed(
             updated.closed, updated.message_count
         );
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &channel_id).await;
     Ok(())
 }

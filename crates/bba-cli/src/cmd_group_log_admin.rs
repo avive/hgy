@@ -85,6 +85,21 @@ pub(crate) async fn run_group_log_settings_update(
         Err(err) => return Err(err),
     };
 
+    if let Ok(Some(session)) =
+        MlsSession::open_if_exists_async(ctx.opts, &ctx.ks, ctx.passphrase, None).await
+        && let Ok(existing) = session.read_group_log_cache_async(&group_id).await
+    {
+        let mut cache = existing.unwrap_or_default();
+        if cache.set_max_entry_chars(resp.max_entry_chars)
+            && let Err(save_err) = session.write_group_log_cache_async(&group_id, cache).await
+        {
+            crate::cli_eprintln!(
+                "hgy group update: warning: could not save updated log entry limit for {group_id}: {}",
+                sanitize_single_line_warning(&save_err.body.message)
+            );
+        }
+    }
+
     if opts.json_output {
         print_json(&json!({
             "group_id": group_id,
@@ -96,6 +111,7 @@ pub(crate) async fn run_group_log_settings_update(
             resp.max_entry_chars
         );
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &group_id).await;
     Ok(())
 }
 

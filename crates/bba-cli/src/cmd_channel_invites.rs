@@ -285,6 +285,8 @@ pub(crate) async fn cmd_channel_invite(
             if added.is_in() {
                 keep_up_after(&mut ctx, &channel, "the invite is out").await;
             }
+            crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &channel)
+                .await;
             Ok(())
         }
         Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
@@ -515,6 +517,7 @@ pub(crate) async fn cmd_channel_accept_invite(
             }
         }
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &channel).await;
     Ok(())
 }
 

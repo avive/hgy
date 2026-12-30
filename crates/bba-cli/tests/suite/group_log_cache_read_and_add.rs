@@ -442,6 +442,18 @@ impl MockLogServerState {
                     }),
                 );
             }
+            if req.max_entry_chars > self.max_entry_chars {
+                let details = ErrorDetailsDto::group_log_max_entry_chars(self.max_entry_chars);
+                return (
+                    413,
+                    json!({
+                        "code": "PAYLOAD_TOO_LARGE",
+                        "message": "entry exceeds group log limit",
+                        "retryable": false,
+                        "details": details,
+                    }),
+                );
+            }
             self.received_adds.push(req.clone());
             let next_num = self.log_entries.last().map_or(1, |e| e.number + 1);
             let created_at_ms = now_unix_ms();
@@ -854,7 +866,24 @@ async fn group_log_add_and_read_verify_fence_demotion_and_statuses_end_to_end()
         );
     }
 
-    // 2. Local >500 character check refuses cleanly with the exact message.
+    // 2. Texts above 1,000 characters fail locally with zero HTTP requests (exit 2), while
+    //    505 characters (> known 500, <= 1,000) sends max_entry_chars=1000 so a raised server
+    //    limit works without a preceding GET, and refuses on the server's 413 (exit 4).
+    let over_1000 = "w".repeat(1001);
+    let out_over_1000 = run_hgy_against_mock(
+        &home,
+        &ks_path,
+        &server_url,
+        &["group", "log", "add", &group_id, "--body", &over_1000],
+        &mut mock,
+        &listener,
+    )
+    .await?;
+    assert_eq!(out_over_1000.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out_over_1000.stderr)
+            .contains("This group's log takes at most 1000 characters. Yours has 1001.")
+    );
     let over_500 = "x".repeat(505);
     let out_over = run_hgy_against_mock(
         &home,
@@ -865,7 +894,7 @@ async fn group_log_add_and_read_verify_fence_demotion_and_statuses_end_to_end()
         &listener,
     )
     .await?;
-    assert_eq!(out_over.status.code(), Some(2));
+    assert_eq!(out_over.status.code(), Some(4));
     let over_stderr = String::from_utf8_lossy(&out_over.stderr);
     assert!(
         over_stderr.contains("This group's log takes at most 500 characters. Yours has 505."),
@@ -922,7 +951,7 @@ async fn group_log_add_and_read_verify_fence_demotion_and_statuses_end_to_end()
         &listener,
     )
     .await?;
-    assert_eq!(out_cached_200.status.code(), Some(2));
+    assert_eq!(out_cached_200.status.code(), Some(4));
     assert!(
         String::from_utf8_lossy(&out_cached_200.stderr)
             .contains("This group's log takes at most 200 characters. Yours has 210.")

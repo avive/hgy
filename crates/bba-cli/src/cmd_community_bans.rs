@@ -874,5 +874,6 @@ pub(crate) async fn cmd_group_removals(
         }
         out.print_always_wrapped(&format!("group_removals:{group_id_str}"))?;
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &group_id_str).await;
     Ok(())
 }

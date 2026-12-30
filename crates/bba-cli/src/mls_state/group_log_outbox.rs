@@ -119,6 +119,84 @@ pub fn list_group_log_outbox_ids_fast(
     scan_outbox_group_ids_in_dir(&device_dir)
 }
 
+/// Fast-path check for whether ANY device directory under `<mls-state>.groups/` holds a waiting
+/// `<grp_id>.log-outbox.enc` file, without unlocking `keystore.json` or `mls-state.enc`.
+///
+/// Used by `hgy group <subcommand>` paths that do not already hold an unlocked keystore so the
+/// common empty-outbox case incurs no Argon2id derivation. Callers that observe `Ok(true)` open
+/// `Ctx` and `MlsSession` (acquiring `.bba-mls-state.lock`) and verify strictly under their own
+/// enrolled `device_id`.
+pub fn any_device_has_group_log_outbox_fast(
+    mls_state_path: &Path,
+    group_id: &str,
+) -> Result<bool, MlsStateError> {
+    let canon_grp = canonical_group_id(group_id)?;
+    let groups_root = groups_root_dir(mls_state_path);
+    if !verify_existing_dir_no_symlink(&groups_root, "mls groups root")? {
+        return Ok(false);
+    }
+    let filename = format!("{canon_grp}.log-outbox.enc");
+    let entries = std::fs::read_dir(&groups_root).map_err(|e| {
+        MlsStateError::new(
+            ErrorCode::InternalError,
+            format!("read_dir {}: {e}", groups_root.display()),
+        )
+    })?;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let dev_dir = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&dev_dir) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            continue;
+        }
+        let candidate = dev_dir.join(&filename);
+        if let Ok(cmeta) = std::fs::symlink_metadata(&candidate)
+            && !cmeta.file_type().is_symlink()
+            && cmeta.file_type().is_file()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Fast-path check for whether ANY device directory under `<mls-state>.groups/` holds at least
+/// one waiting `*.log-outbox.enc` file, without unlocking `keystore.json` or `mls-state.enc`.
+pub fn any_device_has_any_group_log_outbox_fast(
+    mls_state_path: &Path,
+) -> Result<bool, MlsStateError> {
+    let groups_root = groups_root_dir(mls_state_path);
+    if !verify_existing_dir_no_symlink(&groups_root, "mls groups root")? {
+        return Ok(false);
+    }
+    let entries = std::fs::read_dir(&groups_root).map_err(|e| {
+        MlsStateError::new(
+            ErrorCode::InternalError,
+            format!("read_dir {}: {e}", groups_root.display()),
+        )
+    })?;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let dev_dir = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&dev_dir) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            continue;
+        }
+        if !scan_outbox_group_ids_in_dir(&dev_dir)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn scan_outbox_group_ids_in_dir(device_dir: &Path) -> Result<Vec<String>, MlsStateError> {
     let entries = std::fs::read_dir(device_dir).map_err(|e| {
         MlsStateError::new(

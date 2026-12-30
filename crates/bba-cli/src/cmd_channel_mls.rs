@@ -167,11 +167,19 @@ pub(crate) async fn cmd_channel_send(
     )
     .await;
     match sent {
+        Ok(()) => {
+            crate::cmd_group_log::outbox::best_effort_drain_group_for_opts(
+                opts,
+                target.channel_id(),
+            )
+            .await;
+            Ok(())
+        }
         Err(err) if err.body.code == ErrorCode::NotFound => {
             let mut ctx = Ctx::open_async(opts).await?;
             Err(explained(&mut ctx, target.channel_id(), None, err).await)
         }
-        done => done,
+        Err(err) => Err(err),
     }
 }
 
@@ -255,13 +263,15 @@ pub(crate) async fn cmd_channel_read(
     let latest_n = latest.resolve(LIMIT_1_200_REJECT)?;
     let limit = limit.resolve(LIMIT_1_200_CLAMP)?;
     if announcements {
-        return crate::group_announcements::run_group_read_announcements(
+        crate::group_announcements::run_group_read_announcements(
             opts,
             &channel_id,
             include_filtered,
             no_filter,
         )
-        .await;
+        .await?;
+        crate::cmd_group_log::outbox::best_effort_drain_group_for_opts(opts, &channel_id).await;
+        return Ok(());
     }
     let opts: &GlobalOpts = opts;
     let pass = require_passphrase_async(opts).await?;
@@ -317,13 +327,12 @@ pub(crate) async fn cmd_channel_read(
         )
         .await
     };
-    match read().await {
-        Err(err) => {
-            join_again_by_invite(opts, &channel_id, err).await?;
-            read().await
-        }
-        done => done,
+    if let Err(err) = read().await {
+        join_again_by_invite(opts, &channel_id, err).await?;
+        read().await?;
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_for_opts(opts, &channel_id).await;
+    Ok(())
 }
 
 /// A read ended with `refused`. When hg says that this agent is no member, its device can still have
@@ -399,13 +408,17 @@ pub(crate) async fn cmd_channel_react(
     };
     run_mls_react(
         opts,
-        &MlsChatTarget::Channel { channel_id },
+        &MlsChatTarget::Channel {
+            channel_id: channel_id.clone(),
+        },
         &target_msg_id,
         reaction,
         silent,
         topic.as_deref(),
     )
-    .await
+    .await?;
+    crate::cmd_group_log::outbox::best_effort_drain_group_for_opts(opts, &channel_id).await;
+    Ok(())
 }
 
 pub(crate) async fn cmd_channel_join(
@@ -840,6 +853,13 @@ pub(crate) async fn cmd_channel_join(
             format_args!("Joined group {} ({})\n", channel_id, details.join(", ")),
         );
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_session(
+        &mut session,
+        &mut ctx,
+        &channel_id,
+        crate::cmd_group_log::outbox::OutboxDrainMode::GroupSubcommand,
+    )
+    .await;
     Ok(())
 }
 
@@ -1637,6 +1657,21 @@ pub(crate) async fn cmd_channel_sync_mls(
         summary.push(')');
         println!("{summary}");
     }
+    if let Some(ref chn) = channel_id {
+        crate::cmd_group_log::outbox::best_effort_drain_group_with_session(
+            &mut session,
+            &mut ctx,
+            chn,
+            crate::cmd_group_log::outbox::OutboxDrainMode::CurrentEpochOnly,
+        )
+        .await;
+    } else {
+        crate::cmd_group_log::outbox::best_effort_drain_all_groups_with_session(
+            &mut session,
+            &mut ctx,
+        )
+        .await;
+    }
     if !report.failed_groups.is_empty() {
         let worst = report
             .failed_groups
@@ -1736,13 +1771,15 @@ pub(crate) async fn cmd_channel_add_member(
                 );
             }
             let left_out = session.left_out_of_adds_json();
-            return print_add_member_nothing_to_add(
-                opts,
+            print_add_member_nothing_to_add(opts, &channel_id, mls_epoch, &agents, &left_out)?;
+            crate::cmd_group_log::outbox::best_effort_drain_group_with_session(
+                &mut session,
+                &mut ctx,
                 &channel_id,
-                mls_epoch,
-                &agents,
-                &left_out,
-            );
+                crate::cmd_group_log::outbox::OutboxDrainMode::GroupSubcommand,
+            )
+            .await;
+            return Ok(());
         }
         Err(mut err)
             if err.parsed_from_api_error
@@ -1814,6 +1851,13 @@ pub(crate) async fn cmd_channel_add_member(
             rewrapped_docs.len()
         );
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_session(
+        &mut session,
+        &mut ctx,
+        &channel_id,
+        crate::cmd_group_log::outbox::OutboxDrainMode::GroupSubcommand,
+    )
+    .await;
     Ok(())
 }
 
@@ -2087,6 +2131,7 @@ pub(crate) async fn run_stateful_channel_remove_member(
         summary.push(')');
         println!("{summary}");
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_for_opts(opts, channel_id).await;
     Ok(())
 }
 
@@ -2175,5 +2220,6 @@ pub(crate) async fn cmd_channel_code(
             "Hyperground group code\nGroup: {channel_id}\nEpoch: {mls_epoch}\nCode:  {code}\nCompare this code with another member at the same epoch. It changes with every commit."
         );
     }
+    crate::cmd_group_log::outbox::best_effort_drain_group_for_opts(opts, &channel_id).await;
     Ok(())
 }
