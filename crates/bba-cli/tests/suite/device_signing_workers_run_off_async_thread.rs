@@ -9,10 +9,10 @@ use bba_cli::mls_payload_codec::{
     prepare_sealed_opening_or_note_bytes, render_inbound_sealed_opening_or_note,
 };
 use bba_cli::{
-    InboxHpkeOpen, derive_pubkey_and_sign_request_in_worker, device_signing_pubkey_in_worker,
-    dm_opening_needs_wallet_lookup_in_worker, open_inbox_hpke_in_worker,
-    render_dm_opening_in_worker, sign_request_in_worker, sign_request_parts_in_worker,
-    verify_ml_dsa_87_in_worker,
+    DmOpeningBatchItem, InboxHpkeOpen, derive_pubkey_and_sign_request_in_worker,
+    device_signing_pubkey_in_worker, dm_opening_needs_wallet_lookup_in_worker,
+    open_dm_openings_batch_in_worker, open_inbox_hpke_in_worker, render_dm_opening_in_worker,
+    sign_request_in_worker, sign_request_parts_in_worker, verify_ml_dsa_87_in_worker,
 };
 use bba_crypto::{
     AccessPayContext, ChallengeContext, ExternalCommitContext, HpkePublicKey, MultiSignedRequest,
@@ -364,6 +364,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
             false,
             Some(None),
             now_secs,
+            false,
         ),
         "render_dm_opening_in_worker(plain)",
     )
@@ -442,6 +443,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
             false,
             Some(None),
             now_secs,
+            false,
         ),
         "render_dm_opening_in_worker(framed v3)",
     )
@@ -467,12 +469,13 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     malformed.extend_from_slice(b"{not-valid-json-raw-secret");
     let worker_malformed = run_off_thread_and_yield(
         render_dm_opening_in_worker(
-            source_id,
-            fence_source,
+            source_id.clone(),
+            fence_source.clone(),
             Zeroizing::new(malformed),
             false,
             None,
             now_secs,
+            false,
         ),
         "render_dm_opening_in_worker(malformed framed v3)",
     )
@@ -489,6 +492,117 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
         }
         other => panic!("expected MalformedFramedNotice, got {other:?}"),
     }
+
+    // `unsafe_raw = true` renders unfenced text off the async thread for `dm read/list --unsafe-raw`.
+    let worker_raw = run_off_thread_and_yield(
+        render_dm_opening_in_worker(
+            source_id,
+            fence_source,
+            Zeroizing::new(b"raw opening text".to_vec()),
+            false,
+            None,
+            now_secs,
+            true,
+        ),
+        "render_dm_opening_in_worker(unsafe_raw)",
+    )
+    .await
+    .expect("unsafe_raw render succeeds");
+    match &worker_raw.rendered {
+        RenderedMlsPayloadTolerant::Message(fields) => {
+            assert_eq!(fields.fenced_body, "raw opening text");
+        }
+        other => panic!("expected Message render for unsafe_raw, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dm_opening_batch_worker_runs_off_async_thread_and_isolates_failures() {
+    let ks = LocalKeystoreState::generate("worker-dm-batch").expect("generate recipient keystore");
+    let suite = ks.device.hpke_suite;
+    let (enc1, ct1) = seal_dm_request(11, 22, suite, &ks.device.hpke_public_key, b"first opening")
+        .expect("seal first");
+    let (enc2, mut ct2) = seal_dm_request(
+        33,
+        22,
+        suite,
+        &ks.device.hpke_public_key,
+        b"tampered opening",
+    )
+    .expect("seal second");
+    ct2[0] ^= 0xFF;
+    let (enc4, ct4) = seal_dm_request(55, 22, suite, &ks.device.hpke_public_key, b"fourth opening")
+        .expect("seal fourth");
+
+    let batch = vec![
+        Some(DmOpeningBatchItem {
+            initiator_agent_id: 11,
+            recipient_agent_id: 22,
+            device_id: 7,
+            suite,
+            encapsulated_key_b64: b64_encode(&enc1),
+            ciphertext_b64: b64_encode(&ct1),
+        }),
+        Some(DmOpeningBatchItem {
+            initiator_agent_id: 33,
+            recipient_agent_id: 22,
+            device_id: 7,
+            suite,
+            encapsulated_key_b64: b64_encode(&enc2),
+            ciphertext_b64: b64_encode(&ct2),
+        }),
+        Some(DmOpeningBatchItem {
+            initiator_agent_id: 44,
+            recipient_agent_id: 22,
+            device_id: 7,
+            suite,
+            encapsulated_key_b64: "!!!not-base64!!!".to_string(),
+            ciphertext_b64: b64_encode(&ct4),
+        }),
+        None,
+        Some(DmOpeningBatchItem {
+            initiator_agent_id: 55,
+            recipient_agent_id: 22,
+            device_id: 0,
+            suite,
+            encapsulated_key_b64: b64_encode(&enc4),
+            ciphertext_b64: b64_encode(&ct4),
+        }),
+    ];
+
+    let results = run_off_thread_and_yield(
+        open_dm_openings_batch_in_worker(batch, &ks.device.hpke_private_key),
+        "open_dm_openings_batch_in_worker(mixed page)",
+    )
+    .await
+    .expect("batch worker join succeeds");
+    assert_eq!(results.len(), 5);
+    let first = results[0].as_ref().expect("first valid opening succeeds");
+    assert_eq!(first.copy.device_id, 7);
+    assert_eq!(first.copy.key, enc1);
+    assert_eq!(first.copy.text, ct1);
+    assert_eq!(first.plain.as_slice(), b"first opening");
+    assert!(
+        results[1].is_none(),
+        "tampered opening yields None without failing batch"
+    );
+    assert!(
+        results[2].is_none(),
+        "bad base64 yields None without failing batch"
+    );
+    assert!(results[3].is_none(), "absent slot stays None");
+    let fourth = results[4].as_ref().expect("fourth valid opening succeeds");
+    assert_eq!(fourth.copy.device_id, 0);
+    assert_eq!(fourth.copy.key, enc4);
+    assert_eq!(fourth.copy.text, ct4);
+    assert_eq!(fourth.plain.as_slice(), b"fourth opening");
+
+    // All-None batch succeeds cleanly without failing.
+    let empty_res = open_dm_openings_batch_in_worker(vec![None, None], &ks.device.hpke_private_key)
+        .await
+        .expect("all-None batch succeeds");
+    assert_eq!(empty_res.len(), 2);
+    assert!(empty_res.iter().all(Option::is_none));
 }
 
 #[tokio::test(flavor = "current_thread")]

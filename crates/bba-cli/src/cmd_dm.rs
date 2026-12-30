@@ -8,9 +8,10 @@ use crate::client::{
     percent_encode,
 };
 use crate::cmd_dm_opening::{
-    DmLookupId, DmOpening, ResolvedDmForRead, decrypt_and_render_dm_opening_with_wallet,
+    DmLookupId, DmOpening, DmOpeningBatchItem, ResolvedDmForRead,
     enrich_dm_already_exists_error_with_commitment, existing_dm_next_step_hint_for_commitment,
-    find_existing_dm_with_agent_checked, parse_dm_or_channel_lookup, render_pending_dm_read,
+    find_existing_dm_with_agent_checked, finish_opened_dm_opening_with_wallet,
+    open_dm_openings_batch_in_worker, parse_dm_or_channel_lookup, render_pending_dm_read,
     resolve_dm_for_read,
 };
 use crate::cmd_inbox_unread::state::{DmUnreadMarkers, explicit_ack_raw, read_dm_unread_markers};
@@ -936,7 +937,6 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     } else {
         None
     };
-    let self_wallet_ref = self_wallet.as_ref().map(|o| o.as_deref());
     let dm_group_ids: std::collections::BTreeSet<String> = all_dms
         .iter()
         .filter_map(|(dm, _, _)| dm.group_id.clone())
@@ -985,19 +985,26 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         let peer = if init_raw == own { recip_raw } else { init_raw };
         Some(set.contains(&peer))
     };
+    let batch_inputs: Vec<Option<DmOpeningBatchItem>> = all_dms
+        .iter()
+        .map(|(dm, _, _)| DmOpeningBatchItem::from_dm(dm, ctx.ks.device_id.as_deref()))
+        .collect();
+    let opened_openings =
+        open_dm_openings_batch_in_worker(batch_inputs, &ctx.ks.device.hpke_private_key).await?;
     let mut signers = Signers::default();
     if opts.json_output {
         let mut out_items: Vec<(Option<u64>, Value)> = Vec::with_capacity(all_dms.len());
-        for (dm, is_archived, is_muted) in all_dms {
+        for ((dm, is_archived, is_muted), opened) in all_dms.into_iter().zip(opened_openings) {
             let is_confirmed = dm_peer_confirmed(&dm);
-            let opening = decrypt_and_render_dm_opening_with_wallet(
+            let opening = finish_opened_dm_opening_with_wallet(
                 &mut ctx,
                 &mut signers,
                 &dm,
+                opened,
                 post_decrypt_cfg.as_ref(),
                 None,
                 false,
-                self_wallet_ref,
+                self_wallet.clone(),
                 now_unix_ms(),
             )
             .await?;
@@ -1134,7 +1141,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 opening: Option<DmOpening>,
             }
             let mut rendered_rows: Vec<RenderedDmListRow<'_>> = Vec::with_capacity(all_dms.len());
-            for (dm, is_archived, is_muted) in &all_dms {
+            for ((dm, is_archived, is_muted), opened) in all_dms.iter().zip(opened_openings) {
                 let latest = if let Some(ref grp_id) = dm.group_id
                     && let Some(cached) = latest_by_group.get(grp_id)
                     && let Some(rendered) = rendered_latest_by_group.remove(grp_id)
@@ -1149,14 +1156,15 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 } else {
                     None
                 };
-                let opening = decrypt_and_render_dm_opening_with_wallet(
+                let opening = finish_opened_dm_opening_with_wallet(
                     &mut ctx,
                     &mut signers,
                     dm,
+                    opened,
                     post_decrypt_cfg.as_ref(),
                     None,
                     false,
-                    self_wallet_ref,
+                    self_wallet.clone(),
                     now_unix_ms(),
                 )
                 .await?;

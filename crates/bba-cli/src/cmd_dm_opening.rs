@@ -6,11 +6,11 @@ use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::dm_places::{NOTHING_SENT, refuse_changed_dm};
 use crate::hooks_config::PostDecryptHookConfig;
+use crate::inbox_decrypt::render_dm_opening_in_worker;
 use crate::inbox_filter::InboxFilterEngine;
 use crate::key_check::signers::Signers;
 use crate::keystore::LocalKeystoreState;
 use crate::mls_chat::MlsChatTarget;
-use crate::mls_payload_codec::{InboundRenderOptions, render_inbound_sealed_opening_or_note};
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
 use crate::sender_statement::{
@@ -94,75 +94,137 @@ pub(crate) struct RenderedDmOpening {
     pub screened: ScreenedMessage,
 }
 
-/// Decrypt, Stage-0 sanitize, discreet-mute filter, prompt-injection scan, `[post_decrypt]` hook,
-/// and `NonceFence`-wrap the opening PQ-HPKE message carried in `DmViewDto` when sealed to this
-/// device and still within TTL, using the signed-in agent's resolved `payable_x402_address` state
-/// so any attached `payment_commitment` populates `to_is_my_address`.
+/// Inputs for opening one DM request off the Tokio async thread.
+pub struct DmOpeningBatchItem {
+    pub initiator_agent_id: u64,
+    pub recipient_agent_id: u64,
+    pub device_id: u64,
+    pub suite: CipherSuiteId,
+    pub encapsulated_key_b64: String,
+    pub ciphertext_b64: String,
+}
+
+impl DmOpeningBatchItem {
+    /// Extract raw seal inputs for one `DmViewDto` without base64-decoding on the async thread.
+    pub(crate) fn from_dm(dm: &DmViewDto, own_device_id: Option<&str>) -> Option<Self> {
+        parse_typed_id(IdKind::Dm, &dm.dm_id).ok()?;
+        let initiator_agent_id = parse_typed_id(IdKind::Agent, &dm.initiator_agent_id).ok()?;
+        let recipient_agent_id = parse_typed_id(IdKind::Agent, &dm.recipient_agent_id).ok()?;
+        let (device_id, suite, enc_b64, ct_b64) = OwnDmCopy::raw_seal_fields(dm, own_device_id)?;
+        Some(Self {
+            initiator_agent_id,
+            recipient_agent_id,
+            device_id,
+            suite,
+            encapsulated_key_b64: enc_b64.to_string(),
+            ciphertext_b64: ct_b64.to_string(),
+        })
+    }
+}
+
+/// Decrypted DM opening returned from [`open_dm_openings_batch_in_worker`], keeping the decoded
+/// [`OwnDmCopy`] so callers can verify the sender's statement without cloning or re-decoding it.
+pub struct OpenedDmBatchItem {
+    pub initiator_agent_id: u64,
+    pub recipient_agent_id: u64,
+    pub copy: OwnDmCopy,
+    pub plain: Zeroizing<Vec<u8>>,
+}
+
+/// Open a page of DM request openings off the Tokio async thread in one blocking worker call
+/// (`cmd_dm_list` caps a page at 200 DMs via `LIMIT_1_200_CLAMP`).
 ///
-/// The sender's statement is checked right after the decryption. A text without a good one is held
+/// An individual opening whose base64 or PQ-HPKE decryption fails becomes `None` so one bad row
+/// never fails the page; a blocking worker join failure returns `Err(CliError)` rather than
+/// looking like an undecryptable message.
+pub async fn open_dm_openings_batch_in_worker(
+    items: Vec<Option<DmOpeningBatchItem>>,
+    hpke_private_key: &[u8],
+) -> Result<Vec<Option<OpenedDmBatchItem>>, CliError> {
+    if items.iter().all(Option::is_none) {
+        return Ok(std::iter::repeat_with(|| None).take(items.len()).collect());
+    }
+    let sk = Zeroizing::new(hpke_private_key.to_vec());
+    crate::blocking_io::run_blocking("open DM list openings batch", move || {
+        Ok(items
+            .into_iter()
+            .map(|entry| {
+                entry.and_then(|item| {
+                    let key = b64_decode(&item.encapsulated_key_b64).ok()?;
+                    let text = b64_decode(&item.ciphertext_b64).ok()?;
+                    let plain = open_dm_request(
+                        item.initiator_agent_id,
+                        item.recipient_agent_id,
+                        item.suite,
+                        &sk,
+                        &key,
+                        &text,
+                    )
+                    .ok()
+                    .map(Zeroizing::new)?;
+                    Some(OpenedDmBatchItem {
+                        initiator_agent_id: item.initiator_agent_id,
+                        recipient_agent_id: item.recipient_agent_id,
+                        copy: OwnDmCopy {
+                            device_id: item.device_id,
+                            suite: item.suite,
+                            key,
+                            text,
+                        },
+                        plain,
+                    })
+                })
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Verify the sender's statement, render off the Tokio async thread, apply discreet mutes, run
+/// `[post_decrypt]`, and frame an already-decrypted DM request opening.
+///
+/// The sender's statement is checked right after decryption. A text without a good one is held
 /// back before anything reads it, the filter and the owner's hook included.
 #[allow(
     clippy::too_many_arguments,
-    reason = "renders encrypted DM opening with keystore, hooks, mute engine, filter flags, self wallet address, and timestamp"
+    reason = "finishes an opened DM request with keystore, hooks, mute engine, filter flags, self wallet address, and timestamp"
 )]
-pub(crate) async fn decrypt_and_render_dm_opening_with_wallet(
+pub(crate) async fn finish_opened_dm_opening_with_wallet(
     ctx: &mut Ctx<'_>,
     signers: &mut Signers,
     dm: &DmViewDto,
+    opened: Option<OpenedDmBatchItem>,
     post_decrypt_cfg: Option<&PostDecryptHookConfig>,
     filter_engine: Option<&InboxFilterEngine>,
     include_filtered: bool,
-    self_payable_x402_address: Option<Option<&str>>,
+    self_payable_x402_address: Option<Option<String>>,
     now_ms: u64,
 ) -> Result<Option<DmOpening>, CliError> {
-    if parse_typed_id(IdKind::Dm, &dm.dm_id).is_err() {
-        return Ok(None);
-    }
-    let (Ok(init_id), Ok(recip_id)) = (
-        parse_typed_id(IdKind::Agent, &dm.initiator_agent_id),
-        parse_typed_id(IdKind::Agent, &dm.recipient_agent_id),
-    ) else {
+    let Some(opened) = opened else {
         return Ok(None);
     };
-    let Some(copy) = OwnDmCopy::of(dm, ctx.ks.device_id.as_deref()) else {
-        return Ok(None);
-    };
-    let Ok(plain) = open_dm_request(
-        init_id,
-        recip_id,
-        copy.suite,
-        &ctx.ks.device.hpke_private_key,
-        &copy.key,
-        &copy.text,
-    )
-    .map(Zeroizing::new) else {
-        return Ok(None);
-    };
-    let check = copy
-        .check_sender(ctx, signers, dm, (init_id, recip_id))
-        .await?;
+    let agents = (opened.initiator_agent_id, opened.recipient_agent_id);
+    let check = opened.copy.check_sender(ctx, signers, dm, agents).await?;
     if !check.is_verified() {
         return Ok(Some(DmOpening::HeldBack(HeldBackDmOpening {
             dm_id: dm.dm_id.clone(),
-            sender: init_id,
+            sender: agents.0,
             created_at_ms: dm.created_at_ms,
             expires_at_ms: dm.expires_at_ms,
             check,
         })));
     }
     let fence_source = format!("{}:request", dm.dm_id);
-    let rendered = render_inbound_sealed_opening_or_note(
-        &dm.dm_id,
-        &fence_source,
-        &plain,
-        InboundRenderOptions {
-            is_group_or_stream: false,
-            self_payable_x402_address,
-            now_secs: now_ms / 1_000,
-            unsafe_raw: ctx.opts.unsafe_raw,
-        },
+    let rendered = render_dm_opening_in_worker(
+        dm.dm_id.clone(),
+        fence_source.clone(),
+        opened.plain,
+        false,
+        self_payable_x402_address,
+        now_ms / 1_000,
+        ctx.opts.unsafe_raw,
     )
-    .map_err(|e| CliError::local(e.code, e.message))?;
+    .await?;
     let mute_parts = rendered.mute_text_parts();
     let filter_reason = filter_engine
         .and_then(|engine| engine.check_discreet_mute(&dm.initiator_agent_id, &mute_parts, now_ms));
@@ -200,35 +262,86 @@ pub(crate) async fn decrypt_and_render_dm_opening_with_wallet(
     }))))
 }
 
+/// Decrypt, Stage-0 sanitize, discreet-mute filter, prompt-injection scan, `[post_decrypt]` hook,
+/// and `NonceFence`-wrap the opening PQ-HPKE message carried in `DmViewDto` when sealed to this
+/// device and still within TTL, using the signed-in agent's resolved `payable_x402_address` state
+/// so any attached `payment_commitment` populates `to_is_my_address`.
+///
+/// The sender's statement is checked right after the decryption. A text without a good one is held
+/// back before anything reads it, the filter and the owner's hook included.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "renders encrypted DM opening with keystore, hooks, mute engine, filter flags, self wallet address, and timestamp"
+)]
+pub(crate) async fn decrypt_and_render_dm_opening_with_wallet(
+    ctx: &mut Ctx<'_>,
+    signers: &mut Signers,
+    dm: &DmViewDto,
+    post_decrypt_cfg: Option<&PostDecryptHookConfig>,
+    filter_engine: Option<&InboxFilterEngine>,
+    include_filtered: bool,
+    self_payable_x402_address: Option<Option<&str>>,
+    now_ms: u64,
+) -> Result<Option<DmOpening>, CliError> {
+    let Some(item) = DmOpeningBatchItem::from_dm(dm, ctx.ks.device_id.as_deref()) else {
+        return Ok(None);
+    };
+    let opened =
+        open_dm_openings_batch_in_worker(vec![Some(item)], &ctx.ks.device.hpke_private_key)
+            .await?
+            .into_iter()
+            .next()
+            .flatten();
+    finish_opened_dm_opening_with_wallet(
+        ctx,
+        signers,
+        dm,
+        opened,
+        post_decrypt_cfg,
+        filter_engine,
+        include_filtered,
+        self_payable_x402_address.map(|opt| opt.map(str::to_string)),
+        now_ms,
+    )
+    .await
+}
+
 /// The sealed copy of an opening text that this device can open.
-pub(crate) struct OwnDmCopy {
+pub struct OwnDmCopy {
     /// 0 when the request had one envelope and no device copies.
-    device_id: u64,
-    pub(crate) suite: CipherSuiteId,
-    pub(crate) key: Vec<u8>,
-    pub(crate) text: Vec<u8>,
+    pub device_id: u64,
+    pub suite: CipherSuiteId,
+    pub key: Vec<u8>,
+    pub text: Vec<u8>,
 }
 
 impl OwnDmCopy {
-    pub(crate) fn of(dm: &DmViewDto, own_device_id: Option<&str>) -> Option<Self> {
+    fn raw_seal_fields<'a>(
+        dm: &'a DmViewDto,
+        own_device_id: Option<&str>,
+    ) -> Option<(u64, CipherSuiteId, &'a str, &'a str)> {
         let sealed_here = dm
             .device_seals
             .iter()
             .find(|seal| Some(seal.device_id.as_str()) == own_device_id);
-        let (device_id, suite, key, text) = match sealed_here {
-            Some(seal) => (
+        match sealed_here {
+            Some(seal) => Some((
                 parse_typed_id(IdKind::Device, &seal.device_id).ok()?,
                 seal.cipher_suite,
-                &seal.encapsulated_key_b64,
-                &seal.ciphertext_b64,
-            ),
-            None => (
+                seal.encapsulated_key_b64.as_str(),
+                seal.ciphertext_b64.as_str(),
+            )),
+            None => Some((
                 0,
                 dm.cipher_suite?,
-                dm.encapsulated_key_b64.as_ref()?,
-                dm.ciphertext_b64.as_ref()?,
-            ),
-        };
+                dm.encapsulated_key_b64.as_deref()?,
+                dm.ciphertext_b64.as_deref()?,
+            )),
+        }
+    }
+
+    pub(crate) fn of(dm: &DmViewDto, own_device_id: Option<&str>) -> Option<Self> {
+        let (device_id, suite, key, text) = Self::raw_seal_fields(dm, own_device_id)?;
         Some(Self {
             device_id,
             suite,

@@ -210,6 +210,9 @@ pub(crate) use client::{CliError, CliResultExt};
 #[cfg(feature = "test-doubles")]
 pub use cmd_commitments::run_commitments_terms_to_with_keychain_for_test;
 pub use cmd_device::{format_device_recover_plain, format_device_revoke_plain};
+pub use cmd_dm_opening::{
+    DmOpeningBatchItem, OpenedDmBatchItem, OwnDmCopy, open_dm_openings_batch_in_worker,
+};
 #[cfg(feature = "test-doubles")]
 pub use cmd_market_trust::run_market_get_with_keychain_for_test;
 pub use cmd_watch::{

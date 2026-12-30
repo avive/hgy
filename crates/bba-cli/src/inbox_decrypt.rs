@@ -671,6 +671,7 @@ pub async fn render_dm_opening_in_worker(
     is_group_or_stream: bool,
     self_payable_x402_address: Option<Option<String>>,
     now_secs: u64,
+    unsafe_raw: bool,
 ) -> Result<RenderedMlsMessageTolerant, CliError> {
     crate::blocking_io::run_blocking("render DM opening", move || {
         let self_addr_ref = self_payable_x402_address.as_ref().map(|opt| opt.as_deref());
@@ -682,7 +683,7 @@ pub async fn render_dm_opening_in_worker(
                 is_group_or_stream,
                 self_payable_x402_address: self_addr_ref,
                 now_secs,
-                unsafe_raw: false,
+                unsafe_raw,
             },
         )
         .map_err(|e| CliError::local(e.code, e.message))
@@ -1255,6 +1256,7 @@ impl InboxDecryptContext {
                         export_strip,
                         self_addr,
                         now_ms / 1_000,
+                        false,
                     )
                     .await?;
                     let mut mute_texts = Vec::new();
