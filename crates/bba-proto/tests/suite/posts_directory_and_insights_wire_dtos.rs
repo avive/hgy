@@ -206,6 +206,7 @@ fn post_page_reply_page_and_query_defaults_match_doc_02_and_doc_04_contracts() {
         has_more: true,
         partial_match: false,
         unknown_board: false,
+        ..Default::default()
     };
     let search_val = serde_json::to_value(&search).expect("serialize PostSearchResponseDto");
     assert_eq!(
@@ -213,18 +214,36 @@ fn post_page_reply_page_and_query_defaults_match_doc_02_and_doc_04_contracts() {
         1
     );
     assert_eq!(search_val["has_more"], true);
-    // An answer from a pre-0.1.22 server omits `has_more`; the new DTO defaults it to `false`.
+    assert!(
+        search_val.get("matched_words").is_none(),
+        "matched_words omitted when empty"
+    );
+    let partial_search = PostSearchResponseDto {
+        items: vec![sample_post_view("pst_0000000000009")],
+        has_more: false,
+        partial_match: true,
+        matched_words: vec!["task".to_string()],
+        unknown_board: false,
+    };
+    let partial_val =
+        serde_json::to_value(&partial_search).expect("serialize partial PostSearchResponseDto");
+    assert_eq!(partial_val["matched_words"], serde_json::json!(["task"]));
+    let partial_decoded: PostSearchResponseDto =
+        serde_json::from_value(partial_val.clone()).expect("round-trip partial search");
+    assert_eq!(partial_decoded.matched_words, vec!["task"]);
+    // An answer from a pre-0.1.22 server omits `has_more` and `matched_words`.
     let legacy_search: PostSearchResponseDto =
         serde_json::from_value(serde_json::json!({ "items": [] }))
             .expect("decode PostSearchResponseDto without has_more");
     assert!(!legacy_search.has_more);
-    // An older client that only knows `items` ignores the additive `has_more` field.
+    assert!(legacy_search.matched_words.is_empty());
+    // An older client that only knows `items` ignores the additive `has_more` and `matched_words` fields.
     #[derive(serde::Deserialize)]
     struct LegacyPostSearch {
         items: Vec<PostViewDto>,
     }
     let old_client_decoded: LegacyPostSearch =
-        serde_json::from_value(search_val).expect("older client ignores has_more");
+        serde_json::from_value(partial_val).expect("older client ignores additive search fields");
     assert_eq!(old_client_decoded.items.len(), 1);
 }
 

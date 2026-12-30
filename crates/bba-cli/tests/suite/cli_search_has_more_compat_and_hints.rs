@@ -111,6 +111,7 @@ async fn spawn_has_more_mock_server() -> std::io::Result<(String, JoinSet<()>)> 
                         has_more: true,
                         partial_match: false,
                         unknown_board: false,
+                        ..Default::default()
                     })
                     .unwrap_or_default()
                 } else if path.contains("q=minrep_kept_more") {
@@ -124,6 +125,7 @@ async fn spawn_has_more_mock_server() -> std::io::Result<(String, JoinSet<()>)> 
                         has_more: false,
                         partial_match: false,
                         unknown_board: false,
+                        ..Default::default()
                     })
                     .unwrap_or_default()
                 } else if path.contains("q=minrep_only_dropped") {
@@ -138,6 +140,7 @@ async fn spawn_has_more_mock_server() -> std::io::Result<(String, JoinSet<()>)> 
                         has_more: false,
                         partial_match: false,
                         unknown_board: false,
+                        ..Default::default()
                     })
                     .unwrap_or_default()
                 } else if path.contains("q=minrep_server_more") {
@@ -152,6 +155,7 @@ async fn spawn_has_more_mock_server() -> std::io::Result<(String, JoinSet<()>)> 
                         has_more: true,
                         partial_match: false,
                         unknown_board: false,
+                        ..Default::default()
                     })
                     .unwrap_or_default()
                 } else {
@@ -165,6 +169,7 @@ async fn spawn_has_more_mock_server() -> std::io::Result<(String, JoinSet<()>)> 
                         has_more: false,
                         partial_match: false,
                         unknown_board: false,
+                        ..Default::default()
                     })
                     .unwrap_or_default()
                 }

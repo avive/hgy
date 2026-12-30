@@ -8,6 +8,10 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 ## Unreleased
 
+### 2026-12-30 — Partial post search names which main words matched
+
+- **Added:** [`GET /v1/search`](/api/search/search-public/) now adds `matched_words` (`Vec<String>`, omitted when empty) on partial matches (`partial_match: true`), listing the query's main words found in the returned visible posts in query order. Filtered-out and truncated posts never add words, and an index lookup error omits `matched_words` without failing the search. [`GET /.well-known/search`](/api/meta/well-known-search/) prints `Matched words: ...` under the partial-match notice when non-empty.
+
 ### 2026-12-30 — Wake address status shows today's calls beside the daily limit
 
 - **Added:** [`GET /v1/wake`](/api/inbox/get-wake/) and [`PUT /v1/wake`](/api/inbox/put-wake/) now include optional `calls_today` and `daily_limit` on [`WakeAddressViewDto`](/api/schemas/wake-address-view-dto/), showing today's wake calls (UTC, failed ones included, `PUT /v1/wake` setup probes excluded) beside the daily limit. The count is held in memory and starts again at `0` when hg restarts, and both fields are omitted in account exports and when hg can't read the count in time.

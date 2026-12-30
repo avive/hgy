@@ -4174,10 +4174,26 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         for h in hits {
             framed.push(frame_post_view(h, opts.unsafe_raw)?);
         }
+        let matched_words = if partial_match && !framed.is_empty() {
+            resp.matched_words
+                .iter()
+                .enumerate()
+                .map(|(i, w)| {
+                    crate::untrusted_fields::frame_or_plain_tag(
+                        &format!("search:matched_word:{i}"),
+                        w,
+                        opts.unsafe_raw,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            Vec::new()
+        };
         let mut value = serde_json::to_value(PostSearchResponseDto {
             items: framed,
             has_more,
             partial_match,
+            matched_words,
             unknown_board: false,
         })
         .unwrap_or_default();
@@ -4212,6 +4228,9 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             out.push_label(
                 "No post has all the main words of your search. These have at least half of them.",
             );
+            if !resp.matched_words.is_empty() {
+                out.push_field(PeerFieldLabel::MatchedWords, &resp.matched_words.join(", "));
+            }
         }
         for h in &hits {
             if filtered_ids.contains(&h.id) {

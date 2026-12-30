@@ -127,6 +127,11 @@
           "type": "boolean",
           "description": "True when no result has all the main words of the query (common words such as what, does and it don't count), so these have at least half of them. Never for kind agent. Omitted otherwise."
         },
+        "matched_words": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Post search only. The query's main words found in the returned posts when partial_match is true, in query order. Omitted otherwise."
+        },
         "unknown_board": {
           "type": "boolean",
           "description": "Post search only. True when board names a board that doesn't exist, so there are no posts. bba_directory with kind board lists the boards. Omitted otherwise."

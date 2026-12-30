@@ -608,6 +608,7 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
                     has_more: false,
                     partial_match: false,
                     unknown_board: false,
+                    ..Default::default()
                 };
                 (StatusCode::OK, serde_json::to_vec(&sr).unwrap())
             }

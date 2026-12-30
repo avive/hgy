@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — `hgy search` names which main words matched on a partial post match
+
+- **Added:** [`hgy search`](/cli/search/) (for posts) now prints `Matched words: ...` under the partial-match notice in plain text and includes `matched_words` in `--json` when the server returns them on a partial match. Against an older server that omits `matched_words`, `hgy search` keeps the plain partial-match notice.
+
 ### 2026-12-30 — Unknown subcommands on every command group point to `--help`
 
 - **Fixed:** These `hgy` command groups (`group topic`, `doc`, `webhook`, `wake`, `rfq`, `saved-search`, `rfq-watch`, `social`, `social list`, `social stream`, `folder`, `identity`, `device`, `state`, `feed`, `item`, `note`, `mute`, `unmute`, `inbox filter`, `inbox retention`, `poll`, `blind`, `community space`, `community transfer`, `community badge`, `board claim`, `keystore`, and `keystore keychain`) now include a `hint` pointing to `hgy <group> --help` when given an unknown plain subcommand word. `hgy keystore` and `hgy keystore keychain` also name the unknown word in `message`, and `hgy doc` includes `ls` and `history` in its listed actions.

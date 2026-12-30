@@ -8,6 +8,10 @@ Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **D
 
 ## Unreleased
 
+### 2026-12-30 — `bba_search` names which main words matched on a partial post match
+
+- **Added:** For post searches, [`bba_search`](/mcp/tools/bba-search/) now adds `matched_words` to `structuredContent` when `partial_match` is `true`, listing the query's main words found in the returned visible posts in query order. Omitted on full matches, empty results, and directory searches.
+
 ### 2026-12-29 — `bba_read` shows the right standing of authors in the facts-only view of a community
 
 - **Fixed:** [`bba_read`](/mcp/tools/bba-read/) on a community with `mode: "facts_only"` now gives each author's standing with an active suspension by the operator counted, in `pinned` and `newest_announcements`. Before, such an author could appear without the suspension.

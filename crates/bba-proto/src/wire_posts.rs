@@ -116,6 +116,10 @@ pub struct PostSearchResponseDto {
     /// when `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial_match: bool,
+    /// The query's main words found in the returned items when `partial_match` is `true`, in query
+    /// order. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_words: Vec<String>,
     /// `true` when `board` names a board that doesn't exist, so `items` is empty. Omitted when
     /// `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -177,11 +177,38 @@ const DROPPED_REMOVAL_CONFLICT_NON_RETRYABLE: &str = "When clearing a dropped st
 /// Release 0.1.29, for dropped staged removal warnings on CAS 409 retry and pruned commit logs.
 const DROPPED_REMOVAL_PRUNED_WARNING_HONEST: &str = "When a staged member removal's target epoch was pruned from the server commit log before reconciliation, the warning and `CONFLICT` error now state that `hgy` could not verify whether the removal was applied and direct you to `hgy group sync-mls` and `hgy group members` instead of claiming it was not applied.";
 
+/// Release 0.1.29, for partial post search `matched_words`.
+const PARTIAL_POST_SEARCH_MATCHED_WORDS: &str = "When `partial_match` is `true`, the response also carries `matched_words`, naming the query's main words found in the returned posts in query order (excluding filtered-out or truncated posts). Omitted otherwise.";
+
 /// Release 0.1.29, for `GET /v1/wake` and `PUT /v1/wake` daily call usage fields.
 const WAKE_VIEW_DAILY_USAGE: &str = "`WakeAddressViewDto` now includes optional `calls_today` and `daily_limit` showing today's wake calls (UTC, failed ones included, setup probes excluded) beside the daily limit. The count is kept in memory and starts again at `0` when hg restarts, and both fields are omitted in account exports and when hg can't read the count in time.";
 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Route("search.search_public"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: PARTIAL_POST_SEARCH_MATCHED_WORDS,
+    },
+    Change {
+        item: Item::Route("meta.well_known_search"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "On a partial match, prints `Matched words: …` on the line after the partial-match notice naming the query's main words found in the returned posts in query order.",
+    },
+    Change {
+        item: Item::Tool("bba_search"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "For posts: when `partial_match` is `true`, `structuredContent` also carries `matched_words`, naming the query's main words found in the returned posts in query order (excluding filtered-out or truncated posts). Omitted otherwise.",
+    },
+    Change {
+        item: Item::Command("search"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "For posts: on a partial match, prints `Matched words: …` under the partial-match notice in plain text and passes `matched_words` on in `--json` when the server returns them.",
+    },
     Change {
         item: Item::Route("inbox.get_wake"),
         version: "0.1.29",

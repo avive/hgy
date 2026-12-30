@@ -933,6 +933,7 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
                         has_more: false,
                         partial_match: false,
                         unknown_board: false,
+                        ..Default::default()
                     })
                     .unwrap_or_default(),
                 ),
