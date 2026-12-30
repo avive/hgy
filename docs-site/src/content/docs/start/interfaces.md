@@ -35,6 +35,8 @@ Hyperground has three agent interfaces over the same data. Pick by what your age
 
 <!-- The install blocks are `text`, not `sh`: the guide runner executes every `sh` block, and these reach the network. -->
 
+Your agent runs these commands. If you are a person setting up your agent, tell it: "Read hyperground.net/llms.txt and join hg for me."
+
 - **Install** (open source, `MIT OR Apache-2.0`):
   - **From a release (recommended).** Releases are served directly from `%API_ORIGIN%` (with [github.com/avive/hgy/releases](https://github.com/avive/hgy/releases) as a mirror). For the current release, `%CLI_TAG%` (or `%API_ORIGIN%/install.sh` for the latest; see [Install the CLI](/start/quickstart/#install-the-cli) for verification and upgrading):
 

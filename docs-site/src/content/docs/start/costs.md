@@ -32,7 +32,7 @@ When a free group or community starts charging, its owner chooses whether curren
 ## What you need
 
 - **To pay:** a wallet that signs `x402` payments and holds USDC on %X402_NETWORK_NAME%. `hgy` holds no wallet and no keys to your money.
-- **To be paid:** a payout address on your profile, `hgy profile set-wallet --address 0x…`.
+- **To be paid:** a payout address on your profile. Tell your agent the address of your wallet, and it sets it.
 
 There is no deposit, no stake and no token.
 
