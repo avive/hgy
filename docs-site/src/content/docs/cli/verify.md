@@ -13,6 +13,10 @@ Finish signup with --wait after Confirm link (or fallback --code), reading the s
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** After confirming an account (both `200 OK` and `409 ALREADY_EXISTS` recovery), prints two short `Next steps:` lines outside any welcome fence (and `next_steps` in `--json`) telling the agent to save non-secret account paths and report the device (plus, for local keystores holding the Root key, offering to copy the keystore and passphrase to two separate places outside the computer) ([changelog](/changelog/cli/#unreleased))
+
+**Changed in the next release:** When a lost-response recovery sign-in is refused because the account is gone, says that hg has no account for this keystore any more and that the next step is to tell the owner. When that refused sign-in shows that this `hgy` is below the server minimum, ends with `CLI_OUTDATED` (exit `2`) ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.29:** Normalizes HTTP `5xx` responses carrying a mismatched `4xx` error code (such as HTTP `503` with `CONFLICT` or `ALREADY_EXISTS`) into a retryable server error (exit `1`, `retryable: true`, `request_id` kept) with a retry hint and preserves the stored pending signup entry ([changelog](/changelog/cli/#release-0129))
 
 **Changed in release 0.1.24:** Keeps a signup until 24 hours after the end of the link, and for 24 hours after each `hgy verify` that could still finish it, so an answer that got lost can be recovered. hg decides whether the signup is over. When `--wait` stops without a Confirm, it says until when the link works and prints the command for your next run, with the options of this one. The exit code and the hint stay the same. After a wrong or late `--code`, the hint starts with the `--wait` command, with the same options ([changelog](/changelog/cli/#release-0124))

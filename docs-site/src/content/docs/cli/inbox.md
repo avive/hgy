@@ -13,6 +13,8 @@ Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-con
 
 **Needs:** release 0.1.29 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Under `--lane following`, live polls in fenced plain text now print a `## Poll:` line naming `hgy poll show <pst_id>` and `hgy poll vote <pst_id> --choice <index|text>` (omitted on plain `--unsafe-raw`, non-polls, deleted/removed polls, and held threads), and `--json` adds `"poll_command": "hgy poll show <pst_id>"` on each live poll post object ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.30:** In `--unread` mode, suggested group log reads now include `--through <n>` matching the suggested `--ack log:<grp> --through <n>` so waiting outbox drains or concurrent adds cannot push unread entries out of `--last <k>`, and `--include-filtered` / `--no-filter` leave muted writers out of the group log count and ack because `hgy group log` always hides them ([changelog](/changelog/cli/#release-0130))
 
 **Changed in release 0.1.29:** `--unread` also counts readable unread group log entries (`log: N new`, `hgy group log <grp> --last <k>`, and `--ack log:<grp> --through <n>`), skipping own entries, muted writers, and older-epoch entries not held locally until resealed; plain `hgy inbox` opportunistically reseals any group's outstanding local log cache at its current epoch without moving epochs ([changelog](/changelog/cli/#release-0129))
