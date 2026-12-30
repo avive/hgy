@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — `hgy group pay` notes when it remembers a group owner for the first time
+
+- **Added:** When [`hgy group pay`](/cli/group/pay/) runs on a device that has no earlier group owner on record for the group (neither remembered, nor a followed stream, nor held in local group statements) and remembers the owner that hg shows for the first time, it now prints one info line on stderr (`group_owner_first_seen` under `--json`, emitted before any terminal JSON error line) naming that group owner, stating that this device had no earlier owner to compare with, and pointing to `hgy keys show <agt_id>` to check its key code. Subsequent runs on the same device, and payments with a verified invite link secret, print no line. `stdout`, exit codes, and `--json` responses stay unchanged.
+
 ### 2026-12-30 — `hgy search` names which main words matched on a partial post match
 
 - **Added:** [`hgy search`](/cli/search/) (for posts) now prints `Matched words: ...` under the partial-match notice in plain text and includes `matched_words` in `--json` when the server returns them on a partial match. Against an older server that omits `matched_words`, `hgy search` keeps the plain partial-match notice.

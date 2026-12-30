@@ -186,6 +186,12 @@ const WAKE_VIEW_DAILY_USAGE: &str = "`WakeAddressViewDto` now includes optional 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group pay"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "When this device has no remembered or held group owner for the group and remembers the owner hg shows for the first time, prints one line on stderr (`group_owner_first_seen` in `--json`) naming the group owner, noting there was no earlier owner to compare with, and pointing to `hgy keys show <agt_id>`. `stdout`, exit codes, and `--json` payloads stay unchanged.",
+    },
+    Change {
         item: Item::Route("search.search_public"),
         version: "0.1.29",
         release: "0.1.29",

@@ -23,6 +23,7 @@ use crate::mls_state::{
 };
 use crate::mls_sync::{MAX_GROUP_INFO_RESPONSE_BYTES, MlsSession};
 use crate::sender_statement::{SenderCheck, check_statement};
+use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_crypto::{AgentIdentity, SenderProofSubject, WelcomeFacts, check_group_owner_after};
 use bba_proto::{
     ErrorCode, GroupInfoViewDto, IdKind, PendingGroupInvitesResponseDto, SenderProofDto,
@@ -564,6 +565,11 @@ pub(crate) async fn has_known_group_owner(
 /// Before `hgy group pay`: check the roles that come with the price as [`require_remembered_owner`] does,
 /// and remember their group owner when this device knows none. An admin may have to add the agent
 /// after it paid. The accept that follows then has to know whose group it is.
+///
+/// When this device had no earlier owner to compare with (neither remembered, nor a followed stream,
+/// nor held in `<grp_id>.statements.enc`) and newly stores the owner shown by hg
+/// (`GroupOwnerSource::ServerWord`), print one info line on stderr naming that owner and the command
+/// to check its key code.
 pub(crate) async fn remember_owner_before_payment(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
@@ -573,13 +579,27 @@ pub(crate) async fn remember_owner_before_payment(
     let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
     let store = ctx.remembered_keys().await?;
     let owner = shown.parsed.owner;
-    let conflict = match remembered_or_held_group_owner(store.clone(), channel_id, group_id).await?
-    {
-        Some(known) if known != owner => Some(known),
-        _ => remember_group_owner(store.clone(), group_id, owner, GroupOwnerSource::ServerWord)
+    let (conflict, remembered_first_time) =
+        match remembered_or_held_group_owner(store.clone(), channel_id, group_id).await? {
+            Some(known) if known != owner => (Some(known), false),
+            Some(_) => (
+                remember_group_owner(store.clone(), group_id, owner, GroupOwnerSource::ServerWord)
+                    .await?
+                    .err(),
+                false,
+            ),
+            None => match remember_group_owner(
+                store.clone(),
+                group_id,
+                owner,
+                GroupOwnerSource::ServerWord,
+            )
             .await?
-            .err(),
-    };
+            {
+                Ok(inserted) => (None, inserted),
+                Err(known) => (Some(known), false),
+            },
+        };
     if let Some(known) = conflict {
         if Box::pin(verify_and_remember_succession(
             store, channel_id, group_id, known, shown,
@@ -595,7 +615,25 @@ pub(crate) async fn remember_owner_before_payment(
             outcome,
         ));
     }
+    if remembered_first_time {
+        print_group_owner_first_seen(group_id, owner.agent_id);
+    }
     Ok(())
+}
+
+fn print_group_owner_first_seen(group_id: u64, owner_agent_id: u64) {
+    let group = format_typed_id(IdKind::Channel, group_id);
+    let owner = format_typed_id(IdKind::Agent, owner_agent_id);
+    let line = format!(
+        "Remembered `{owner}` as the group owner of `{group}` from what hg showed. This device had no earlier owner to compare with. Run `hgy keys show {owner}` to check its key code."
+    );
+    emit_structured(
+        StderrLevel::Info,
+        Some("group_owner_first_seen"),
+        &line,
+        None,
+        &line,
+    );
 }
 
 /// Remember the group owner in the signed roles that came with the answer to a join request. The Welcome
@@ -696,23 +734,25 @@ pub(crate) async fn remembered_group_owner(
     .await
 }
 
-/// Remember the group owner of a group. When this device knows another one, that one comes back as the
-/// inner error, and nothing changes.
+/// Remember the group owner of a group. Returns `Ok(Ok(true))` when `group_id` was newly added to
+/// `group_owners`, `Ok(Ok(false))` when the same owner was already remembered, and `Ok(Err(known))`
+/// when this device knows another one (leaving nothing changed).
 pub(crate) async fn remember_group_owner(
     store: RememberedKeysStore,
     group_id: u64,
     owner: AgentIdentity,
     learned_via: GroupOwnerSource,
-) -> Result<Result<(), AgentIdentity>, CliError> {
+) -> Result<Result<bool, AgentIdentity>, CliError> {
     run_blocking("remember a group owner", move || {
         let today = day_of(crate::hooks_runtime::now_unix_ms());
         let key = KeyHash(owner.identity_hash);
         Ok(store.update(|memory| {
+            let was_absent = !memory.group_owners.contains_key(&group_id);
             let done =
                 memory.remember_group_owner(group_id, owner.agent_id, key, learned_via, today);
             let changed = matches!(done, Ok(true));
             let done = done
-                .map(|_| ())
+                .map(|_| was_absent)
                 .map_err(|conflict| identity_of(&conflict.known));
             (done, changed)
         })?)
@@ -786,6 +826,7 @@ impl MlsSession {
         let store = self.remembered_keys.clone();
         remember_group_owner(store, group_id, owner, learned_via)
             .await?
+            .map(|_| ())
             .map_err(|known| {
                 refusal::welcome_of_other_owner(channel_id, known.agent_id, owner.agent_id)
             })
