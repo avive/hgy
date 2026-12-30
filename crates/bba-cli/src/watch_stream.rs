@@ -2,10 +2,11 @@
 //! and ordered callback acknowledgement tracker for `hgy watch`.
 
 use crate::hooks_runtime::{
-    WatchDlqEntry, append_watch_dlq_entries, normalize_origin_key, now_unix_ms,
-    read_private_regular_file,
+    WatchDlqEntry, normalize_origin_key, now_unix_ms, read_private_regular_file,
 };
-use crate::hooks_state::{with_private_file_lock, write_atomic_private_file_no_dir_sync};
+use crate::hooks_state::{
+    append_watch_dlq_entries_async, with_private_file_lock, write_atomic_private_file_no_dir_sync,
+};
 use crate::mls_state::LocalFileWipeOutcome;
 use bba_proto::{IdKind, InboxLane, parse_typed_id};
 use serde::de::DeserializeOwned;
@@ -904,6 +905,9 @@ pub(crate) struct WatchAckTracker {
     order: VecDeque<(String, Option<u64>)>,
     in_flight: HashMap<u64, WatchDlqEntry>,
     done_jobs: HashSet<u64>,
+    /// Highest contiguous ready cursor popped from `order`; retained separately from
+    /// `acked_cursor` so a failed or interrupted disk save never loses the ready frontier.
+    frontier_cursor: Option<String>,
     acked_cursor: Option<String>,
     pub(crate) dlq_write_failed: bool,
     pub(crate) stdout_write_failed: bool,
@@ -1034,7 +1038,7 @@ impl WatchAckTracker {
     /// returning the set of `job_id`s that were durably persisted to the DLQ so callers retain
     /// pre-dispatch burned-watch spool protection for those jobs and release it for expired or
     /// unpersisted ones.
-    pub(crate) fn dead_letter_remaining_in_flight(
+    pub(crate) async fn dead_letter_remaining_in_flight(
         &mut self,
         dlq_path: &Path,
     ) -> std::collections::HashSet<u64> {
@@ -1043,17 +1047,24 @@ impl WatchAckTracker {
             return persisted_ids;
         }
         let ts = now_unix_ms();
-        let mut batch: Vec<(u64, WatchDlqEntry)> = self.in_flight.drain().collect();
-        batch.sort_by_key(|(id, _)| *id);
-        let mut live_batch: Vec<(u64, WatchDlqEntry)> = Vec::with_capacity(batch.len());
+        let mut ids: Vec<u64> = self.in_flight.keys().copied().collect();
+        ids.sort_unstable();
+        let mut live_batch: Vec<(u64, WatchDlqEntry)> = Vec::with_capacity(ids.len());
         let mut expired_ids: Vec<String> = Vec::new();
-        for (id, entry) in batch {
-            if entry.retain_until_ms.is_some_and(|deadline| ts > deadline) {
-                // Skip persisting disappearing items whose deadline already passed before shutdown.
-                expired_ids.push(entry.event_id);
-                self.done_jobs.insert(id);
-            } else {
-                live_batch.push((id, entry));
+        for id in ids {
+            let expired = self
+                .in_flight
+                .get(&id)
+                .is_some_and(|e| e.retain_until_ms.is_some_and(|deadline| ts > deadline));
+            if expired {
+                if let Some(entry) = self.in_flight.remove(&id) {
+                    // Skip persisting disappearing items whose deadline already passed before
+                    // shutdown.
+                    expired_ids.push(entry.event_id);
+                    self.done_jobs.insert(id);
+                }
+            } else if let Some(entry) = self.in_flight.get(&id) {
+                live_batch.push((id, entry.clone()));
             }
         }
         if !expired_ids.is_empty() {
@@ -1076,7 +1087,9 @@ impl WatchAckTracker {
                 copy
             })
             .collect();
-        match append_watch_dlq_entries(dlq_path, &entries) {
+        // Live rows stay in `self.in_flight` across the off-thread write so a write error (or
+        // cancellation) leaves them unacknowledged and blocks cursor advancement past them.
+        match append_watch_dlq_entries_async(dlq_path, &entries).await {
             Ok(append_out) => {
                 if append_out.skipped_expired > 0 {
                     crate::cli_eprintln!(
@@ -1086,6 +1099,7 @@ impl WatchAckTracker {
                 }
                 let post_ts = now_unix_ms();
                 for (id, entry) in live_batch {
+                    self.in_flight.remove(&id);
                     self.done_jobs.insert(id);
                     if append_out.appended > 0
                         && (append_out.skipped_expired == 0
@@ -1099,31 +1113,16 @@ impl WatchAckTracker {
                 crate::cli_eprintln!(
                     "hgy watch: failed persisting interrupted callbacks to DLQ: {e}"
                 );
-                for (id, entry) in live_batch {
-                    self.in_flight.insert(id, entry);
-                }
                 self.dlq_write_failed = true;
             }
         }
         persisted_ids
     }
 
-    /// Advance the contiguous acknowledged prefix and atomically persist `watch-cursor.json`
-    /// whenever the acknowledged frontier moved forward.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "cursor flush binds path, origin, agent/device ids, canonical lane subset, and silent filter"
-    )]
-    pub(crate) fn flush_cursor(
-        &mut self,
-        cursor_path: &Path,
-        server_url: &str,
-        agent_id: &str,
-        device_id: &str,
-        canonical_lanes: &[String],
-        exclude_silent: bool,
-    ) {
-        let mut latest: Option<String> = None;
+    /// Advance the contiguous acknowledged prefix in memory and return the newest cursor that
+    /// still needs to be persisted to `watch-cursor.json` (when the ready frontier is ahead of
+    /// the last durably saved cursor).
+    pub(crate) fn advance_frontier(&mut self) -> Option<String> {
         while let Some((_, job_opt)) = self.order.front() {
             let ready = match job_opt {
                 None => true,
@@ -1136,25 +1135,23 @@ impl WatchAckTracker {
                 if let Some(jid) = job_opt {
                     self.done_jobs.remove(&jid);
                 }
-                latest = Some(cur);
+                self.frontier_cursor = Some(cur);
             }
         }
-        if let Some(cur) = latest
-            && self.acked_cursor.as_deref() != Some(cur.as_str())
-        {
-            if let Err(e) = save_watch_cursor(
-                cursor_path,
-                server_url,
-                agent_id,
-                device_id,
-                canonical_lanes,
-                exclude_silent,
-                &cur,
-            ) {
-                crate::cli_eprintln!("hgy watch: failed saving cursor: {e}");
-            } else {
-                self.acked_cursor = Some(cur);
-            }
+        self.pending_cursor_to_save()
+    }
+
+    /// Return the newest ready cursor if it has not yet been durably persisted.
+    pub(crate) fn pending_cursor_to_save(&self) -> Option<String> {
+        match (&self.frontier_cursor, &self.acked_cursor) {
+            (Some(frontier), Some(acked)) if frontier == acked => None,
+            (Some(frontier), _) => Some(frontier.clone()),
+            (None, _) => None,
         }
+    }
+
+    /// Record that `cursor` was durably written to `watch-cursor.json`.
+    pub(crate) fn mark_cursor_saved(&mut self, cursor: String) {
+        self.acked_cursor = Some(cursor);
     }
 }

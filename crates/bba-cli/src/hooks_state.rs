@@ -3746,6 +3746,20 @@ pub(crate) async fn append_watch_dlq_entry_async(
     .await
 }
 
+/// Async variant of [`append_watch_dlq_entries`] running lock acquisition, read, prune, and
+/// atomic DLQ rewrite off Tokio worker threads.
+pub(crate) async fn append_watch_dlq_entries_async(
+    path: &Path,
+    entries: &[WatchDlqEntry],
+) -> Result<WatchDlqAppendOutcome, String> {
+    let path = path.to_path_buf();
+    let entries = entries.to_vec();
+    run_dlq_blocking("append watch dlq entries", move || {
+        append_watch_dlq_entries(&path, &entries)
+    })
+    .await
+}
+
 /// Async variant of [`replace_watch_dlq_row_body`] running lock acquisition and atomic rewrite off
 /// Tokio worker threads.
 pub(crate) async fn replace_watch_dlq_row_body_async(

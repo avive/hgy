@@ -3253,6 +3253,7 @@ async fn cmd_watch_inner(
             running: JoinSet::new(),
             workers: hb_set,
             tracker: WatchAckTracker::default(),
+            pending_cursor_save: None,
             group_msgs: HashMap::new(),
             burned_spooled: HashMap::new(),
             rate_limit_fallbacks: HashMap::new(),
@@ -3672,7 +3673,7 @@ async fn cmd_watch_inner(
                             .filter(|s| !s.is_empty())
                     {
                         stream_cursor = Some(resume.to_string());
-                        run.jobs.pass(resume);
+                        run.jobs.pass(resume).await;
                     }
                     resync_immediate = true;
                     break;
@@ -3901,7 +3902,7 @@ async fn cmd_watch_inner(
                 }
             }
         }
-        run.jobs.flush_cursor();
+        run.jobs.flush_cursor().await;
     } else {
         if signaled_shutdown {
             crate::cli_eprintln!("hgy watch: stopping, draining in-flight callbacks");

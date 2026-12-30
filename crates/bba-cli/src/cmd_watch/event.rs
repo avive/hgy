@@ -257,7 +257,7 @@ impl WatchRun<'_> {
             }
         }
         match end {
-            EventEnd::Done => self.jobs.pass(cursor),
+            EventEnd::Done => self.jobs.pass(cursor).await,
             EventEnd::Started => {}
             EventEnd::Blocked | EventEnd::Stop => self.jobs.tracker.record_failed_blocking(cursor),
         }

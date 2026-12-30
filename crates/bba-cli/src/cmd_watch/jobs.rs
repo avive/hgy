@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::watch as tokio_watch;
-use tokio::task::{JoinError, JoinSet};
+use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 /// In-memory context retained ONLY until a coalesced job settles so rate-limited expired
@@ -39,6 +39,10 @@ pub(super) struct WatchJobs {
     /// The heartbeat, the hint pollers and the other work beside the stream.
     pub(super) workers: JoinSet<()>,
     pub(super) tracker: WatchAckTracker,
+    /// At most one in-flight blocking `save_watch_cursor` worker, retained here so a `drain`
+    /// timeout or caller drop never detaches a write or overlaps two saves on
+    /// `watch-cursor.json`.
+    pub(super) pending_cursor_save: Option<(String, JoinHandle<Result<(), String>>)>,
     /// Targeted group copies awaiting the durable `groups_cursor_path` ack: group and message ID.
     pub(super) group_msgs: HashMap<u64, (String, String)>,
     /// Burn-on-read `SealedItem` deliveries protected in `<mls-state>.burned-watch.enc` BEFORE
@@ -70,21 +74,57 @@ impl WatchJobs {
         self.shutdown_rx.borrow().is_some()
     }
 
-    pub(super) fn flush_cursor(&mut self) {
-        self.tracker.flush_cursor(
-            &self.cursor_path,
-            &self.server_url,
-            &self.agent_id,
-            &self.device_id,
-            &self.lanes,
-            self.exclude_silent,
-        );
+    /// Finish any in-flight blocking cursor save without detaching it, publishing `acked_cursor`
+    /// only when the save succeeds. Cancel-safe: `pending_cursor_save` keeps ownership of the
+    /// `JoinHandle` across `handle.await`.
+    async fn finish_pending_cursor_save(&mut self) {
+        let Some((_, handle)) = self.pending_cursor_save.as_mut() else {
+            return;
+        };
+        let result = handle.await;
+        let Some((cursor, _)) = self.pending_cursor_save.take() else {
+            return;
+        };
+        match result {
+            Ok(Ok(())) => self.tracker.mark_cursor_saved(cursor),
+            Ok(Err(e)) => crate::cli_eprintln!("hgy watch: failed saving cursor: {e}"),
+            Err(e) => {
+                crate::cli_eprintln!("hgy watch: failed saving cursor: blocking worker failed: {e}")
+            }
+        }
+    }
+
+    pub(super) async fn flush_cursor(&mut self) {
+        self.finish_pending_cursor_save().await;
+        let Some(cursor) = self.tracker.advance_frontier() else {
+            return;
+        };
+        let cursor_path = self.cursor_path.clone();
+        let server_url = self.server_url.clone();
+        let agent_id = self.agent_id.clone();
+        let device_id = self.device_id.clone();
+        let lanes = self.lanes.clone();
+        let exclude_silent = self.exclude_silent;
+        let cur_for_worker = cursor.clone();
+        let handle = tokio::task::spawn_blocking(move || {
+            crate::watch_stream::save_watch_cursor(
+                &cursor_path,
+                &server_url,
+                &agent_id,
+                &device_id,
+                &lanes,
+                exclude_silent,
+                &cur_for_worker,
+            )
+        });
+        self.pending_cursor_save = Some((cursor, handle));
+        self.finish_pending_cursor_save().await;
     }
 
     /// Move the cursor past an event that needs no callback any more.
-    pub(super) fn pass(&mut self, cursor: &str) {
+    pub(super) async fn pass(&mut self, cursor: &str) {
         self.tracker.record_immediate(cursor);
-        self.flush_cursor();
+        self.flush_cursor().await;
     }
 
     /// Print an event on stdout. After a failed write nothing more is printed, and every later call
@@ -346,7 +386,7 @@ impl WatchJobs {
             return false;
         };
         let fatal_stop = self.complete(job_id, outcome).await;
-        self.flush_cursor();
+        self.flush_cursor().await;
         fatal_stop
     }
 
@@ -425,6 +465,9 @@ impl WatchJobs {
             }
         }
         self.rate_limit_fallbacks.clear();
+        // If `drain_timeout` dropped `settle` mid-`flush_cursor`, finish that retained save before
+        // shutdown dead-lettering, group acknowledgements, or any final cursor save.
+        self.finish_pending_cursor_save().await;
         // Any still-in-flight callback whose task was aborted is durably dead-lettered BEFORE
         // flushing the cursor so no event is ever silently lost across shutdown. Retain
         // burned-watch spool protection for every job durably persisted to DLQ; release it for
@@ -441,7 +484,8 @@ impl WatchJobs {
             .collect();
         let persisted_dlq_jobs = self
             .tracker
-            .dead_letter_remaining_in_flight(self.store.dlq_path());
+            .dead_letter_remaining_in_flight(self.store.dlq_path())
+            .await;
         let mut release_after_shutdown: Vec<BurnedMessage> = Vec::new();
         for (job_id, message) in std::mem::take(&mut self.burned_spooled) {
             if !persisted_dlq_jobs.contains(&job_id) {
@@ -472,6 +516,6 @@ impl WatchJobs {
         .await;
         self.workers.abort_all();
         while self.workers.join_next().await.is_some() {}
-        self.flush_cursor();
+        self.flush_cursor().await;
     }
 }
