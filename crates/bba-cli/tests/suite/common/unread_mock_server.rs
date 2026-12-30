@@ -32,14 +32,15 @@ use bba_proto::{
     DirectoryJoinMode, DmListResponseDto, DmStatus, DmViewDto, DocKind,
     EncryptedGroupMessageViewDto, ErrorCode, ExportGroupMembershipDto, ExportSection,
     GroundingKind, GroupAccessDto, GroupAdminRightsResponseDto, GroupDto, GroupInfoViewDto,
-    GroupJoinRequestViewDto, GroupJoinRequestsResponseDto, GroupMemberKeysPageDto, IdKind,
-    LivingDocEditPolicy, MlsAppPayloadV2, MlsCommitViewDto, PendingGroupInviteDto,
-    PendingGroupInvitesResponseDto, PersonalDmPrefsStateV1, PersonalMutesStateV1, PostPageDto,
-    PostPageItemDto, PostViewDto, PublicRefDto, PutGroupInfoRequestDto, ReadTier, ReplyPolicy,
-    ReputationBreakdownDto, ReputationMetrics, SealedInboxItemDto, SendDmMessageResponseDto,
-    SendEncryptedGroupMsgDto, SendGroupMessageResponseDto, StandingTier, UnreadMetaItemDto,
-    UnreadMetaPageDto, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
-    encode_mls_app_payload_v2, format_typed_id, parse_typed_id,
+    GroupJoinRequestViewDto, GroupJoinRequestsResponseDto, GroupLogUnreadEntryDto,
+    GroupMemberKeysPageDto, IdKind, LivingDocEditPolicy, MlsAppPayloadV2, MlsCommitViewDto,
+    PendingGroupInviteDto, PendingGroupInvitesResponseDto, PersonalDmPrefsStateV1,
+    PersonalMutesStateV1, PostPageDto, PostPageItemDto, PostViewDto, PublicRefDto,
+    PutGroupInfoRequestDto, ReadTier, ReplyPolicy, ReputationBreakdownDto, ReputationMetrics,
+    SealedInboxItemDto, SendDmMessageResponseDto, SendEncryptedGroupMsgDto,
+    SendGroupMessageResponseDto, StandingTier, UnreadMetaItemDto, UnreadMetaPageDto,
+    UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, encode_mls_app_payload_v2,
+    format_typed_id, parse_typed_id,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType,
@@ -198,6 +199,10 @@ pub struct UnreadMockConfig {
     pub device_id: String,
     pub inbox_by_lane: HashMap<String, Vec<SealedInboxItemDto>>,
     pub group_meta_by_group: HashMap<String, Vec<UnreadMetaItemDto>>,
+    pub group_log_entries_by_group: HashMap<String, Vec<GroupLogUnreadEntryDto>>,
+    /// Groups that should advertise `log_newest_number: Some(0)` even when
+    /// `group_log_entries_by_group` is empty (simulating an empty or cleared regular-group log).
+    pub group_log_enabled_groups: HashSet<String>,
     pub active_dms: Vec<DmViewDto>,
     /// Extra active DMs returned on subsequent `GET /v1/dms` calls (call index >= 1), simulating a
     /// DM that became active between the initial `/v1/dms` inventory and `lane=dm` scan.
@@ -226,6 +231,7 @@ pub struct UnreadMockConfig {
     /// `DelayThenSend` script delivers its wakeup frame.
     pub post_sse_inbox_by_lane: HashMap<String, Vec<SealedInboxItemDto>>,
     pub post_sse_group_meta_by_group: HashMap<String, Vec<UnreadMetaItemDto>>,
+    pub post_sse_group_log_entries_by_group: HashMap<String, Vec<GroupLogUnreadEntryDto>>,
     pub post_sse_following_items: Vec<PostPageItemDto>,
     /// One entry per `GET /v1/events/stream` connection (falls back to `HoldSilent` once exhausted).
     pub sse_scripts: Vec<SseScript>,
@@ -666,11 +672,39 @@ fn dispatch_json(
                 } else {
                     None
                 };
+                let log_after = query_param(query, "log_after").and_then(|s| s.parse::<u64>().ok());
+                let (log_newest_number, log_entries) = if let Some(after) = log_after {
+                    let mut logs = cfg
+                        .group_log_entries_by_group
+                        .get(gid)
+                        .cloned()
+                        .unwrap_or_default();
+                    if post_sse
+                        && let Some(extra) = cfg.post_sse_group_log_entries_by_group.get(gid)
+                    {
+                        logs.extend(extra.iter().cloned());
+                    }
+                    if logs.is_empty() && !cfg.group_log_enabled_groups.contains(gid) {
+                        (None, Vec::new())
+                    } else {
+                        logs.sort_by_key(|e| e.number);
+                        let newest = logs.last().map_or(0, |e| e.number);
+                        let page: Vec<GroupLogUnreadEntryDto> = logs
+                            .into_iter()
+                            .filter(|e| e.number > after)
+                            .take(200)
+                            .collect();
+                        (Some(newest), page)
+                    }
+                } else {
+                    (None, Vec::new())
+                };
                 let body = UnreadMetaPageDto {
                     items: filtered,
                     next_cursor,
                     has_more,
-                    ..Default::default()
+                    log_newest_number,
+                    log_entries,
                 };
                 (
                     "200 OK",

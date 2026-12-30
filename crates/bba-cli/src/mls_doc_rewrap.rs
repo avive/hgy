@@ -3271,6 +3271,46 @@ impl MlsSession {
         else {
             return;
         };
+        // Best-effort no-move group log resealing for any active regular group whose verified
+        // `.log-cache.enc` has entries waiting at this device's current local epoch. Runs for
+        // both persistent-disk and bundle-managed devices, never advances any group's MLS epoch,
+        // and defers silently while an unconfirmed locally minted epoch or unsettled removal
+        // commit exists.
+        let log_candidates: Vec<(String, u64)> = session
+            .group_index
+            .groups
+            .iter()
+            .filter(|(chn, entry)| !entry.forgetting && !session.is_dm_or_stream_channel(chn))
+            .map(|(chn, entry)| (chn.clone(), entry.mls_epoch))
+            .collect();
+        if !log_candidates.is_empty() {
+            let store = session.group_store.for_worker();
+            if let Ok(outstanding_log_channels) = crate::blocking_io::run_blocking(
+                "scan groups with outstanding log reseal",
+                move || {
+                    let mut out = Vec::new();
+                    for (chn, epoch) in log_candidates {
+                        if let Ok(Some(cache)) = store.read_group_log_cache(&chn)
+                            && cache.has_outstanding_reseal(epoch)
+                        {
+                            out.push(chn);
+                        }
+                    }
+                    Ok(out)
+                },
+            )
+            .await
+            {
+                for chn in outstanding_log_channels {
+                    session
+                        .best_effort_reseal_group_log_if_outstanding(ctx, &chn)
+                        .await;
+                    if session.ensure_lock_held().is_err() {
+                        return;
+                    }
+                }
+            }
+        }
         // Bundle-managed devices keep `hgy inbox` strictly read-only wrt MLS epochs and Living
         // Doc publishing so cached docs wait for explicit gated writes. A claim that can't be read
         // counts as a bundle.

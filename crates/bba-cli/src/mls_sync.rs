@@ -1069,6 +1069,12 @@ pub(crate) struct ReadOnlyMlsSnapshot {
     /// What this device knew about other devices when the view was opened.
     device_keys: HashMap<(u64, u64), Vec<u8>>,
     leaf_verdicts: HashMap<(u64, u64), LeafVerdict>,
+    /// Current local MLS epoch per non-forgetting indexed group (canonical group ID -> epoch).
+    group_epochs: BTreeMap<String, u64>,
+    /// Verified local group log cache index (`canonical group ID -> { entry number -> writer_agent_raw }`)
+    /// so `hgy inbox --unread` treats older-epoch log entries printable from `.log-cache.enc` as
+    /// readable without reopening `.log-cache.enc` on the async runtime.
+    log_cached_entry_writers: BTreeMap<String, BTreeMap<u64, u64>>,
 }
 
 /// Newest non-expired cached decrypted text message for a group or DM backing group, read from
@@ -1098,6 +1104,53 @@ impl ReadOnlyMlsSnapshot {
     /// [`MlsSession::stream_agent_of`], as this view was opened.
     pub(crate) fn stream_agent_of(&self, channel_id: &str) -> Option<String> {
         crate::stream_places::stream_agent_in(&self.stream_agents, channel_id)
+    }
+
+    /// Current local MLS epoch of `channel_id` in this device's verified `index.enc`, if joined.
+    pub(crate) fn local_group_epoch(&self, channel_id: &str) -> Option<u64> {
+        let canon = MlsSession::canonical_channel_key(channel_id);
+        self.group_epochs.get(&canon).copied()
+    }
+
+    /// Returns `true` when this device holds a digest-verified local `.log-cache.enc` entry for
+    /// `channel_id` matching `(number, writer_agent_raw)`, meaning `hgy group log` can display
+    /// that entry even while the server's row is still sealed under an older epoch.
+    pub(crate) fn has_cached_log_entry(
+        &self,
+        channel_id: &str,
+        number: u64,
+        writer_agent_raw: u64,
+    ) -> bool {
+        let canon = MlsSession::canonical_channel_key(channel_id);
+        self.log_cached_entry_writers
+            .get(&canon)
+            .and_then(|entries| entries.get(&number))
+            .is_some_and(|&w| w == writer_agent_raw)
+    }
+
+    /// Acquire `.bba-mls-state.lock`, load and verify an existing `mls-state.enc` + `index.enc`
+    /// plus local `.log-cache.enc` entry indexes for `hgy inbox --unread` off Tokio worker
+    /// threads (bounded by `max_wait`), and release `.bba-mls-state.lock` strictly before
+    /// returning.
+    pub(crate) async fn open_if_exists_for_unread_scan_async(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+        max_wait: Option<Duration>,
+    ) -> Result<Option<Self>, CliError> {
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        run_blocking("open readonly mls snapshot for unread scan", move || {
+            let empty_groups = std::collections::BTreeSet::new();
+            let empty_cached = std::collections::BTreeSet::new();
+            Self::open_if_exists_with_cached_params(
+                &params,
+                &empty_groups,
+                &empty_cached,
+                true,
+                max_wait,
+            )
+        })
+        .await
     }
 
     /// Acquire `.bba-mls-state.lock`, load and verify an existing `mls-state.enc` + `index.enc`
@@ -1141,7 +1194,13 @@ impl ReadOnlyMlsSnapshot {
         let group_ids = group_ids.clone();
         let cached_refs = cached_refs.clone();
         run_blocking("open readonly mls snapshot", move || {
-            Self::open_if_exists_with_cached_params(&params, &group_ids, &cached_refs, max_wait)
+            Self::open_if_exists_with_cached_params(
+                &params,
+                &group_ids,
+                &cached_refs,
+                false,
+                max_wait,
+            )
         })
         .await
     }
@@ -1150,6 +1209,7 @@ impl ReadOnlyMlsSnapshot {
         params: &MlsOpenParams,
         group_ids: &std::collections::BTreeSet<String>,
         cached_refs: &std::collections::BTreeSet<(String, String)>,
+        load_log_cache_index: bool,
         max_wait: Option<Duration>,
     ) -> Result<Option<Self>, CliError> {
         let Some(mut session) = MlsSession::open_if_exists_from_params(params, max_wait)? else {
@@ -1226,6 +1286,25 @@ impl ReadOnlyMlsSnapshot {
                 )
             })
             .collect();
+        let mut group_epochs: BTreeMap<String, u64> = BTreeMap::new();
+        let mut log_cached_entry_writers: BTreeMap<String, BTreeMap<u64, u64>> = BTreeMap::new();
+        for (chn_id, entry) in &session.group_index.groups {
+            if entry.forgetting {
+                continue;
+            }
+            group_epochs.insert(chn_id.clone(), entry.mls_epoch);
+            if load_log_cache_index
+                && let Ok(Some(cache)) = session.group_store.read_group_log_cache(chn_id)
+                && !cache.entries.is_empty()
+            {
+                let writers: BTreeMap<u64, u64> = cache
+                    .entries
+                    .iter()
+                    .map(|(&num, e)| (num, e.writer_agent_id))
+                    .collect();
+                log_cached_entry_writers.insert(chn_id.clone(), writers);
+            }
+        }
         let MlsSession {
             _lock,
             state,
@@ -1254,6 +1333,8 @@ impl ReadOnlyMlsSnapshot {
             stream_agents,
             device_keys,
             leaf_verdicts,
+            group_epochs,
+            log_cached_entry_writers,
         }))
     }
 

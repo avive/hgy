@@ -7001,8 +7001,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     )
                 }
                 None => (
-                    "`hgy inbox --unread --ack` takes no target argument: run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack all` (or `hgy inbox --ack <following|dm:<id>|group:<id>|lane:<name>>`) without `--unread`".to_string(),
-                    "run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack all` (or `hgy inbox --ack <following|dm:<id>|group:<id>|lane:<name>>`) without `--unread`".to_string(),
+                    "`hgy inbox --unread --ack` takes no target argument: run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack all` (or `hgy inbox --ack <following|dm:<id>|group:<id>|log:<id>|lane:<name>>`) without `--unread`".to_string(),
+                    "run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack all` (or `hgy inbox --ack <following|dm:<id>|group:<id>|log:<id>|lane:<name>>`) without `--unread`".to_string(),
                 ),
             };
             return Err(bad_input(msg).with_hint(hint));
@@ -7033,15 +7033,15 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             || include_silent
         {
             return Err(bad_input(
-                "standalone `--ack <target>` only accepts `--through <evt_id>` (plus global flags)",
+                "standalone `--ack <target>` only accepts `--through <evt_id|n>` (plus global flags)",
             )
             .with_hint(
-                "run `hgy inbox --ack all`, `hgy inbox --ack <following|dm:<id>|group:<id>|lane:<name>> [--through <evt_id>]`, or pass `--unread --ack` to scan and acknowledge together",
+                "run `hgy inbox --ack all`, `hgy inbox --ack <following|dm:<id>|group:<id>|log:<id>|lane:<name>> [--through <evt_id|n>]`, or pass `--unread --ack` to scan and acknowledge together",
             ));
         }
         let target_raw = ack_target.ok_or_else(|| {
             bad_input(
-                "standalone `--ack` requires a target (`all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, or `lane:<admin|dm|social|market|saved>`)",
+                "standalone `--ack` requires a target (`all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, `log:<grp_id>`, or `lane:<admin|dm|social|market|saved>`)",
             )
             .with_hint(
                 "pass a target like `hgy inbox --ack all`, or use `hgy inbox --unread --ack`",
@@ -7063,7 +7063,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     }
     if through.is_some() {
         return Err(bad_input("--through requires `--ack <target>`").with_hint(
-            "run `hgy inbox --ack <dm:<id>|group:<id>|lane:<name>|following> --through <evt_id>`",
+            "run `hgy inbox --ack <dm:<id>|group:<id>|log:<id>|lane:<name>|following> --through <evt_id|n>`",
         ));
     }
     if lane

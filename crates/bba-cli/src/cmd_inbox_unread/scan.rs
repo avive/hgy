@@ -9,9 +9,9 @@
 
 use crate::client::{ApiRequest, AuthedGetSpec, CliError, RawHttpJsonResponse, percent_encode};
 use crate::cmd_inbox_unread::state::{
-    ActiveMuteSnapshot, PendingAckDelta, STORED_INBOX_LANES, StreamAckDelta, StreamCompaction,
-    UnreadStateFile, UnreadStateIdentity, compute_active_mute_snapshot, event_id_raw,
-    pick_higher_event_id,
+    ActiveMuteSnapshot, GroupLogAckDelta, GroupLogScanUpdate, GroupUnreadMarker, PendingAckDelta,
+    STORED_INBOX_LANES, StreamAckDelta, StreamCompaction, UnreadStateFile, UnreadStateIdentity,
+    compute_active_mute_snapshot, event_id_raw, pick_higher_event_id,
 };
 use crate::ctx::Ctx;
 use crate::group_name::{CachedNameHookGate, GroupNameStatus};
@@ -24,9 +24,9 @@ use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::stream_places::learn_streams;
 use bba_proto::{
     AgentExportPageDto, DmListResponseDto, DmStatus, DmViewDto, ExportGroupMembershipDto,
-    GroupJoinRequestsResponseDto, IdKind, MAX_UNREAD_META_LIMIT, PendingGroupInvitesResponseDto,
-    PostPageDto, PostPageItemDto, UnreadMetaItemDto, UnreadMetaPageDto, format_typed_id,
-    parse_typed_id,
+    GROUP_LOG_MAX_ENTRIES, GroupJoinRequestsResponseDto, GroupLogUnreadEntryDto, IdKind,
+    MAX_UNREAD_META_LIMIT, PendingGroupInvitesResponseDto, PostPageDto, PostPageItemDto,
+    UnreadMetaItemDto, UnreadMetaPageDto, format_typed_id, parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -107,6 +107,10 @@ pub(crate) struct GroupUnreadSummary {
     pub(crate) needs_reply: bool,
     pub(crate) needs_reply_reason: Option<NeedsReplyReason>,
     pub(crate) next_command: String,
+    pub(crate) log_unread_count: usize,
+    pub(crate) log_first_unread_number: Option<u64>,
+    pub(crate) log_newest_number: Option<u64>,
+    pub(crate) log_next_command: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -210,6 +214,8 @@ pub(crate) struct AckPlan {
     pub(crate) dm_lane_ack_all: Option<StreamAckDelta>,
     pub(crate) dms: BTreeMap<String, DmAckPlan>,
     pub(crate) groups: BTreeMap<String, StreamAckDelta>,
+    pub(crate) group_logs: BTreeMap<String, GroupLogAckDelta>,
+    pub(crate) group_log_updates: BTreeMap<String, GroupLogScanUpdate>,
     pub(crate) following: Option<StreamAckDelta>,
     pub(crate) scanned_group_ids: BTreeSet<String>,
     pub(crate) pending: PendingAckDelta,
@@ -288,7 +294,12 @@ impl UnreadReport {
     /// report would mark items handled that it never saw.
     fn suggest_unfiltered_reads(&mut self, flag: &str) {
         let reads = (self.dms.iter_mut().map(|dm| &mut dm.next_command))
-            .chain(self.groups.iter_mut().map(|group| &mut group.next_command))
+            .chain(
+                self.groups
+                    .iter_mut()
+                    .filter(|group| group.unread_count > 0)
+                    .map(|group| &mut group.next_command),
+            )
             .chain(self.lanes.iter_mut().map(|lane| &mut lane.next_command));
         for command in reads {
             command.push(' ');
@@ -332,7 +343,9 @@ impl UnreadReport {
                         .as_deref()
                         .and_then(event_id_raw)
                         .unwrap_or(0);
-                    rb.cmp(&ra).then_with(|| a.group_id.cmp(&b.group_id))
+                    rb.cmp(&ra)
+                        .then_with(|| b.log_newest_number.cmp(&a.log_newest_number))
+                        .then_with(|| a.group_id.cmp(&b.group_id))
                 })
         });
         self.lanes.sort_by(|a, b| {
@@ -431,7 +444,11 @@ impl UnreadReport {
         });
 
         let dm_total: usize = self.dms.iter().map(|d| d.unread_count).sum();
-        let grp_total: usize = self.groups.iter().map(|g| g.unread_count).sum();
+        let grp_total: usize = self
+            .groups
+            .iter()
+            .map(|g| g.unread_count + g.log_unread_count)
+            .sum();
         let lane_total: usize = self.lanes.iter().map(|l| l.unread_count).sum();
         let following_total = self.following.as_ref().map_or(0, |f| f.unread_count);
         let pending_total = self
@@ -2030,11 +2047,10 @@ pub(crate) async fn run_unread_scan(
     // store blocks contiguous advances and compaction just like recovery load failures instead of
     // looking like zero kept items.
     let (readonly_mls_snapshot, mls_state_load_failed) =
-        match ReadOnlyMlsSnapshot::open_if_exists_for_groups_async(
+        match ReadOnlyMlsSnapshot::open_if_exists_for_unread_scan_async(
             ctx.opts,
             &ctx.ks,
             ctx.passphrase,
-            BTreeSet::new(),
             remaining_lock_wait(deadline),
         )
         .await
@@ -2431,8 +2447,12 @@ pub(crate) async fn run_unread_scan(
                     now_ms,
                 )
             });
+        let log_after: u64 = state
+            .groups
+            .get(grp_id)
+            .map_or(0, GroupUnreadMarker::effective_log_after);
         let mut path = format!(
-            "/v1/inbox/unread-meta?group_id={}&limit={GROUP_META_LIMIT}",
+            "/v1/inbox/unread-meta?group_id={}&limit={GROUP_META_LIMIT}&log_after={log_after}",
             percent_encode(grp_id)
         );
         if let Some(ref cur) = fetch_since {
@@ -2486,8 +2506,10 @@ pub(crate) async fn run_unread_scan(
         });
         let meta_res = match p1_res {
             Ok(raw) => {
-                let page1: UnreadMetaPageDto = raw.decode_json()?;
-                finish_group_unread_meta_pages(
+                let mut page1: UnreadMetaPageDto = raw.decode_json()?;
+                let p1_log_newest = page1.log_newest_number;
+                let p1_log_entries = std::mem::take(&mut page1.log_entries);
+                let (items, has_more, srv_now) = finish_group_unread_meta_pages(
                     ctx,
                     grp_id,
                     fetch_since.as_deref(),
@@ -2495,11 +2517,31 @@ pub(crate) async fn run_unread_scan(
                     page1,
                     raw.server_clock,
                 )
-                .await
+                .await?;
+                let (log_newest, log_entries, log_has_more) = if let Some(newest) = p1_log_newest {
+                    finish_group_log_unread_meta_pages(ctx, grp_id, newest, p1_log_entries).await?
+                } else {
+                    (None, Vec::new(), false)
+                };
+                Ok((
+                    items,
+                    has_more,
+                    srv_now,
+                    log_newest,
+                    log_entries,
+                    log_has_more,
+                ))
             }
             Err(err) => Err(err),
         };
-        let (group_items, group_has_more, grp_server_now_ms) = match meta_res {
+        let (
+            group_items,
+            group_has_more,
+            grp_server_now_ms,
+            server_log_newest,
+            server_log_entries,
+            log_has_more,
+        ) = match meta_res {
             Ok(p) => p,
             Err(err)
                 if matches!(
@@ -2517,6 +2559,9 @@ pub(crate) async fn run_unread_scan(
         };
         if group_has_more {
             truncated_sources.insert(format!("group:{grp_id}"));
+        }
+        if log_has_more {
+            truncated_sources.insert(format!("log:{grp_id}"));
         }
 
         let max_server_raw: Option<u64> = group_items
@@ -3010,7 +3055,110 @@ pub(crate) async fn run_unread_scan(
                 .insert(grp_id.clone(), compaction);
         }
 
-        if unread_count > 0 {
+        // Evaluate group log entries returned for this group (`log_after` metadata).
+        let mut log_unread_count = 0usize;
+        let mut log_first_unread: Option<u64> = None;
+        let mut log_newest_unread: Option<u64> = None;
+        let mut log_next_command: Option<String> = None;
+        if let Some(srv_log_newest) = server_log_newest {
+            let local_epoch = readonly_mls_snapshot
+                .as_ref()
+                .and_then(|snap| snap.local_group_epoch(grp_id));
+            let readable_epoch = match (local_epoch, first_join_epoch) {
+                (Some(l), Some(f)) => l.max(f),
+                (Some(l), None) => l,
+                (None, Some(f)) => f,
+                (None, None) => m.mls_epoch,
+            };
+            let mut log_lowest_unreadable: Option<u64> = None;
+            let mut log_delta = GroupLogAckDelta::default();
+            let mut log_gap = mls_state_load_failed;
+            let mut log_compact_blocked = mls_state_load_failed;
+            let mut log_compact_through: Option<u64> = None;
+
+            for entry in &server_log_entries {
+                if grp_marker.is_log_acked(entry.number) {
+                    if !log_compact_blocked {
+                        log_compact_through =
+                            Some(log_compact_through.map_or(entry.number, |p| p.max(entry.number)));
+                    }
+                    if !log_gap && log_unread_count > 0 {
+                        log_delta.advance_contiguous_only(entry.number);
+                    }
+                    continue;
+                }
+                if entry.writer_agent_id == identity.agent_id {
+                    if !log_compact_blocked {
+                        log_compact_through =
+                            Some(log_compact_through.map_or(entry.number, |p| p.max(entry.number)));
+                    }
+                    if !log_gap && log_unread_count > 0 {
+                        log_delta.advance_contiguous_only(entry.number);
+                    }
+                    continue;
+                }
+                let readable_from_local_cache =
+                    readonly_mls_snapshot.as_ref().is_some_and(|snap| {
+                        parse_typed_id(IdKind::Agent, &entry.writer_agent_id)
+                            .ok()
+                            .is_some_and(|w| snap.has_cached_log_entry(grp_id, entry.number, w))
+                    });
+                if entry.mls_epoch < readable_epoch && !readable_from_local_cache {
+                    // Entry is still sealed under an older key and not cached locally: leave it
+                    // out of the unread count and never let an ack cover it, holding the lowest
+                    // unreadable number so it resurfaces once resealed.
+                    log_compact_blocked = true;
+                    log_gap = true;
+                    log_lowest_unreadable =
+                        Some(log_lowest_unreadable.map_or(entry.number, |p| p.min(entry.number)));
+                    continue;
+                }
+                if !include_filtered
+                    && !no_filter
+                    && filter_engine.as_ref().is_some_and(|f| {
+                        is_agent_muted(f.mutes_state(), &entry.writer_agent_id, now_ms)
+                    })
+                {
+                    log_compact_blocked = true;
+                    log_gap = true;
+                    continue;
+                }
+                log_compact_blocked = true;
+                log_unread_count += 1;
+                if log_first_unread.is_none() {
+                    log_first_unread = Some(entry.number);
+                }
+                log_newest_unread =
+                    Some(log_newest_unread.map_or(entry.number, |p| p.max(entry.number)));
+                if log_gap {
+                    log_delta.insert_individual(entry.number);
+                } else {
+                    log_delta.record_shown_contiguous(entry.number);
+                }
+            }
+
+            report.ack_plan.group_log_updates.insert(
+                grp_id.clone(),
+                GroupLogScanUpdate {
+                    lowest_unreadable_number: log_lowest_unreadable,
+                    compact_read_through: log_compact_through,
+                },
+            );
+            if log_unread_count > 0 {
+                let first = log_first_unread.unwrap_or(1);
+                let span_top = srv_log_newest.max(log_newest_unread.unwrap_or(first));
+                let last_k = span_top
+                    .saturating_sub(first)
+                    .saturating_add(1)
+                    .clamp(1, GROUP_LOG_MAX_ENTRIES as u64);
+                log_next_command = Some(format!("hgy group log {grp_id} --last {last_k}"));
+                if !log_delta.is_empty() {
+                    report.ack_plan.group_logs.insert(grp_id.clone(), log_delta);
+                }
+            }
+        }
+
+        if unread_count > 0 || log_unread_count > 0 {
             let name_raw = match readonly_mls_snapshot.as_ref() {
                 Some(snap) => match name_gate
                     .screen_async(grp_id, snap.group_name(grp_id))
@@ -3021,19 +3169,25 @@ pub(crate) async fn run_unread_scan(
                 },
                 None => None,
             };
-            let has_mention = mention_alert_group_ids.contains(grp_id);
-            let first_unread_raw = first_unread_id.as_deref().and_then(event_id_raw);
-            let has_prior_unread_marker = grp_marker
-                .read_event_id
-                .as_deref()
-                .and_then(event_id_raw)
-                .is_some_and(|ack_raw| first_unread_raw.is_none_or(|first| ack_raw < first));
-            let next_command = if has_prior_unread_marker {
-                format!("hgy group read {grp_id} --unread")
+            let has_mention = unread_count > 0 && mention_alert_group_ids.contains(grp_id);
+            let next_command = if unread_count > 0 {
+                let first_unread_raw = first_unread_id.as_deref().and_then(event_id_raw);
+                let has_prior_unread_marker = grp_marker
+                    .read_event_id
+                    .as_deref()
+                    .and_then(event_id_raw)
+                    .is_some_and(|ack_raw| first_unread_raw.is_none_or(|first| ack_raw < first));
+                if has_prior_unread_marker {
+                    format!("hgy group read {grp_id} --unread")
+                } else {
+                    format!("hgy group read {grp_id}")
+                }
             } else {
-                format!("hgy group read {grp_id}")
+                log_next_command
+                    .clone()
+                    .unwrap_or_else(|| format!("hgy group log {grp_id}"))
             };
-            if !grp_delta.is_empty() {
+            if unread_count > 0 && !grp_delta.is_empty() {
                 report.ack_plan.groups.insert(grp_id.clone(), grp_delta);
             }
             report.groups.push(GroupUnreadSummary {
@@ -3042,11 +3196,15 @@ pub(crate) async fn run_unread_scan(
                 unread_count,
                 first_unread_id,
                 latest_event_id,
-                has_more: group_has_more,
+                has_more: group_has_more || log_has_more,
                 has_burned_on_read,
                 needs_reply: has_mention,
                 needs_reply_reason: has_mention.then_some(NeedsReplyReason::Mention),
                 next_command,
+                log_unread_count,
+                log_first_unread_number: log_first_unread,
+                log_newest_number: log_newest_unread,
+                log_next_command,
             });
         }
     }
@@ -3376,6 +3534,53 @@ async fn finish_group_unread_meta_pages(
         cursor = next;
     }
     Ok((items, true, latest_server_now_ms))
+}
+
+async fn finish_group_log_unread_meta_pages(
+    ctx: &mut Ctx<'_>,
+    group_id: &str,
+    mut newest: u64,
+    mut entries: Vec<GroupLogUnreadEntryDto>,
+) -> Result<(Option<u64>, Vec<GroupLogUnreadEntryDto>, bool), CliError> {
+    if newest == 0 || entries.is_empty() {
+        return Ok((Some(newest), entries, false));
+    }
+    let mut last_num = entries.last().map_or(0, |e| e.number);
+    if last_num >= newest || entries.len() >= GROUP_LOG_MAX_ENTRIES {
+        return Ok((Some(newest), entries, last_num < newest));
+    }
+    const MAX_LOG_PAGES: usize = 6;
+    let encoded_grp = percent_encode(group_id);
+    for page_idx in 1..MAX_LOG_PAGES {
+        let path =
+            format!("/v1/inbox/unread-meta?group_id={encoded_grp}&limit=1&log_after={last_num}");
+        let res = ctx.send(&ApiRequest::get(&path)).await?;
+        let page: UnreadMetaPageDto = res.decode_json()?;
+        if let Some(p_newest) = page.log_newest_number {
+            newest = newest.max(p_newest);
+        }
+        if page.log_entries.is_empty() {
+            return Ok((Some(newest), entries, false));
+        }
+        let mut progressed = false;
+        for entry in page.log_entries {
+            if entries.len() >= GROUP_LOG_MAX_ENTRIES {
+                break;
+            }
+            if entry.number > last_num {
+                last_num = entry.number;
+                entries.push(entry);
+                progressed = true;
+            }
+        }
+        if !progressed || last_num >= newest || entries.len() >= GROUP_LOG_MAX_ENTRIES {
+            return Ok((Some(newest), entries, last_num < newest));
+        }
+        if page_idx + 1 == MAX_LOG_PAGES {
+            return Ok((Some(newest), entries, true));
+        }
+    }
+    Ok((Some(newest), entries, last_num < newest))
 }
 
 async fn finish_dms_pages(

@@ -198,6 +198,12 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("inbox"),
         version: "0.1.29",
         release: "0.1.29",
+        line: "`--unread` also counts readable unread group log entries (`log: N new`, `hgy group log <grp> --last <k>`, and `--ack log:<grp> --through <n>`), skipping own entries, muted writers, and older-epoch entries not held locally until resealed; plain `hgy inbox` opportunistically reseals any group's outstanding local log cache at its current epoch without moving epochs.",
+    },
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.29",
+        release: "0.1.29",
         line: "After printing its output, `hgy inbox` (including `--unread` and `--ack`) drains any waiting group log outbox entries (`<grp_id>.log-outbox.enc`) at each group's current MLS epoch without advancing epochs, silently skipping groups this device has no local keys for and stopping after the first network failure or timeout.",
     },
     Change {

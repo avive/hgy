@@ -45,6 +45,7 @@ pub(crate) const MAX_UNREAD_STATE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_DMS_TRACKED: usize = 2_048;
 pub(crate) const MAX_GROUPS_TRACKED: usize = 2_048;
 pub(crate) const MAX_SPARSE_ACKED_IDS_PER_STREAM: usize = 2_048;
+pub(crate) const MAX_SPARSE_ACKED_LOG_NUMBERS: usize = bba_proto::GROUP_LOG_MAX_ENTRIES;
 pub(crate) const STORED_INBOX_LANES: [&str; 5] = ["admin", "dm", "social", "market", "saved"];
 
 /// Deterministic digest + earliest temporary-rule expiry of the active client-side mute/silent
@@ -250,6 +251,52 @@ impl StreamAckDelta {
             self.individual_ids.insert(event_id.to_string());
         }
     }
+}
+
+/// Exact set of group log entry numbers covered by one flushed `hgy inbox --unread` report for
+/// one group.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct GroupLogAckDelta {
+    /// Highest entry number with zero unshown, unreadable older-epoch, or muted entries at or
+    /// before it.
+    pub(crate) contiguous_through: Option<u64>,
+    /// Exact shown entry numbers from this flushed scan (both contiguous and post-gap).
+    pub(crate) reported_numbers: BTreeSet<u64>,
+}
+
+impl GroupLogAckDelta {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.contiguous_through.is_none() && self.reported_numbers.is_empty()
+    }
+
+    pub(crate) fn advance_contiguous_only(&mut self, number: u64) {
+        self.contiguous_through = Some(self.contiguous_through.map_or(number, |p| p.max(number)));
+    }
+
+    pub(crate) fn record_shown_contiguous(&mut self, number: u64) {
+        self.contiguous_through = Some(self.contiguous_through.map_or(number, |p| p.max(number)));
+        if self.reported_numbers.len() < MAX_SPARSE_ACKED_LOG_NUMBERS {
+            self.reported_numbers.insert(number);
+        }
+    }
+
+    pub(crate) fn insert_individual(&mut self, number: u64) {
+        if self.contiguous_through.is_some_and(|c| number <= c) {
+            return;
+        }
+        if self.reported_numbers.len() < MAX_SPARSE_ACKED_LOG_NUMBERS {
+            self.reported_numbers.insert(number);
+        }
+    }
+}
+
+/// Non-acknowledging group log cursor update discovered during one scan: updates
+/// `log_lowest_unreadable_number` and compacts `log_read_number` strictly over already-acked / own
+/// prefix entries without ever crossing unreadable older-epoch or muted entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct GroupLogScanUpdate {
+    pub(crate) lowest_unreadable_number: Option<u64>,
+    pub(crate) compact_read_through: Option<u64>,
 }
 
 /// Resolve the effective `since` cursor for fetching a stream without skipping items that should
@@ -1160,6 +1207,27 @@ pub(crate) struct GroupUnreadMarker {
     /// covering this group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) default_skipped_pre_join_epoch: Option<u64>,
+    /// Explicit acknowledged contiguous group log entry number (moves only on `--ack` or
+    /// non-acknowledging prefix compaction over own/acked entries with zero gaps before them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) log_read_number: Option<u64>,
+    /// Individually acknowledged group log entry numbers strictly greater than `log_read_number`
+    /// (populated when an earlier unreadable older-epoch or muted entry prevented contiguous
+    /// advancement).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) log_acked_numbers: BTreeSet<u64>,
+    /// Lowest group log entry number observed sealed under an older epoch that this device cannot
+    /// read yet, keeping `effective_log_after()` strictly below it so the entry resurfaces once
+    /// resealed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) log_lowest_unreadable_number: Option<u64>,
+    /// Highest contiguous group log entry number reported by the last flushed `hgy inbox --unread`
+    /// scan (for standalone `hgy inbox --ack log:<grp>` and `--ack all`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) log_last_reported_number: Option<u64>,
+    /// Exact group log entry numbers reported by the last flushed `hgy inbox --unread` scan.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) log_last_reported_numbers: BTreeSet<u64>,
 }
 
 impl GroupUnreadMarker {
@@ -1360,6 +1428,167 @@ impl GroupUnreadMarker {
             through,
         );
         let _ = self.reconcile_pre_join_default_marker();
+        changed
+    }
+
+    pub(crate) fn is_log_acked(&self, number: u64) -> bool {
+        self.log_read_number.is_some_and(|r| number <= r)
+            || self.log_acked_numbers.contains(&number)
+    }
+
+    pub(crate) fn effective_log_after(&self) -> u64 {
+        let base = self.log_read_number.unwrap_or(0);
+        match self.log_lowest_unreadable_number {
+            Some(unreadable) => base.min(unreadable.saturating_sub(1)),
+            None => base,
+        }
+    }
+
+    fn coalesce_log_acked_numbers(&mut self) -> bool {
+        let mut changed = false;
+        let mut read_num = self.log_read_number.unwrap_or(0);
+        let before = self.log_acked_numbers.len();
+        self.log_acked_numbers.retain(|&n| n > read_num);
+        if self.log_acked_numbers.len() != before {
+            changed = true;
+        }
+        while let Some(next) = read_num.checked_add(1) {
+            if self.log_lowest_unreadable_number.is_some_and(|u| next >= u) {
+                break;
+            }
+            if !self.log_acked_numbers.remove(&next) {
+                break;
+            }
+            read_num = next;
+            self.log_read_number = Some(read_num);
+            changed = true;
+        }
+        while self.log_acked_numbers.len() > MAX_SPARSE_ACKED_LOG_NUMBERS {
+            let Some(&oldest) = self.log_acked_numbers.iter().next() else {
+                break;
+            };
+            self.log_acked_numbers.remove(&oldest);
+            changed = true;
+        }
+        changed
+    }
+
+    pub(crate) fn apply_log_scan_update(&mut self, update: &GroupLogScanUpdate) -> bool {
+        let mut changed = false;
+        if self.log_lowest_unreadable_number != update.lowest_unreadable_number {
+            self.log_lowest_unreadable_number = update.lowest_unreadable_number;
+            changed = true;
+        }
+        if let Some(compact) = update.compact_read_through
+            && self
+                .log_lowest_unreadable_number
+                .is_none_or(|u| compact < u)
+            && self.log_read_number.is_none_or(|prev| compact > prev)
+        {
+            self.log_read_number = Some(compact);
+            changed = true;
+        }
+        changed |= self.coalesce_log_acked_numbers();
+        changed
+    }
+
+    pub(crate) fn has_log_reported(&self) -> bool {
+        self.log_last_reported_number.is_some() || !self.log_last_reported_numbers.is_empty()
+    }
+
+    pub(crate) fn clear_log_reported(&mut self) {
+        self.log_last_reported_number = None;
+        self.log_last_reported_numbers.clear();
+    }
+
+    pub(crate) fn record_log_reported(&mut self, delta: &GroupLogAckDelta) {
+        self.log_last_reported_number = delta.contiguous_through;
+        self.log_last_reported_numbers = delta.reported_numbers.clone();
+    }
+
+    pub(crate) fn apply_log_ack(&mut self, delta: &GroupLogAckDelta) -> bool {
+        let mut changed = false;
+        if let Some(contig) = delta.contiguous_through
+            && self.log_lowest_unreadable_number.is_none_or(|u| contig < u)
+            && self.log_read_number.is_none_or(|prev| contig > prev)
+        {
+            self.log_read_number = Some(contig);
+            changed = true;
+        }
+        let read_num = self.log_read_number.unwrap_or(0);
+        for &num in &delta.reported_numbers {
+            if num > read_num
+                && !self.log_acked_numbers.contains(&num)
+                && self.log_acked_numbers.len() < MAX_SPARSE_ACKED_LOG_NUMBERS
+            {
+                self.log_acked_numbers.insert(num);
+                changed = true;
+            }
+        }
+        changed |= self.coalesce_log_acked_numbers();
+        self.clear_log_reported();
+        changed
+    }
+
+    pub(crate) fn commit_log_last_reported(&mut self) -> (bool, bool) {
+        if !self.has_log_reported() {
+            return (false, false);
+        }
+        let delta = GroupLogAckDelta {
+            contiguous_through: self.log_last_reported_number.take(),
+            reported_numbers: std::mem::take(&mut self.log_last_reported_numbers),
+        };
+        let advanced = self.apply_log_ack(&delta);
+        (true, advanced)
+    }
+
+    pub(crate) fn apply_log_through(&mut self, through: u64) -> bool {
+        let contig_limit = self.log_last_reported_number.unwrap_or(0);
+        let mut best_contig: Option<u64> = None;
+        let mut sparse_to_ack: Vec<u64> = Vec::new();
+        for &num in &self.log_last_reported_numbers {
+            if num > through {
+                continue;
+            }
+            if num <= contig_limit && self.log_lowest_unreadable_number.is_none_or(|u| num < u) {
+                best_contig = Some(best_contig.map_or(num, |b| b.max(num)));
+            } else {
+                sparse_to_ack.push(num);
+            }
+        }
+        if best_contig.is_none() && sparse_to_ack.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        if let Some(next_contig) = best_contig
+            && self.log_read_number.is_none_or(|prev| next_contig > prev)
+        {
+            self.log_read_number = Some(next_contig);
+            changed = true;
+        }
+        let read_num = self.log_read_number.unwrap_or(0);
+        for num in sparse_to_ack {
+            if num > read_num
+                && !self.log_acked_numbers.contains(&num)
+                && self.log_acked_numbers.len() < MAX_SPARSE_ACKED_LOG_NUMBERS
+            {
+                self.log_acked_numbers.insert(num);
+                changed = true;
+            }
+        }
+        changed |= self.coalesce_log_acked_numbers();
+        let final_read = self.log_read_number.unwrap_or(0);
+        self.log_last_reported_numbers
+            .retain(|&n| n > final_read && !self.log_acked_numbers.contains(&n));
+        if contig_limit > 0 {
+            let has_remaining_contig = self
+                .log_last_reported_numbers
+                .iter()
+                .any(|&n| n <= contig_limit);
+            if final_read >= contig_limit || !has_remaining_contig {
+                self.log_last_reported_number = None;
+            }
+        }
         changed
     }
 }
@@ -1780,6 +2009,22 @@ impl UnreadStateFile {
                 self.dms.remove(&key);
             }
         }
+        for marker in self.groups.values_mut() {
+            while marker.log_acked_numbers.len() > MAX_SPARSE_ACKED_LOG_NUMBERS {
+                if let Some(&oldest) = marker.log_acked_numbers.iter().next() {
+                    marker.log_acked_numbers.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+            while marker.log_last_reported_numbers.len() > MAX_SPARSE_ACKED_LOG_NUMBERS {
+                if let Some(&oldest) = marker.log_last_reported_numbers.iter().next() {
+                    marker.log_last_reported_numbers.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
         if self.groups.len() > MAX_GROUPS_TRACKED {
             let mut candidates: Vec<(u64, String)> = self
                 .groups
@@ -1933,6 +2178,31 @@ impl UnreadStateFile {
                 m.last_reported_mute_fingerprint.as_deref(),
                 "group.last_reported_mute_fingerprint",
             )?;
+            if m.log_read_number == Some(0) {
+                return Err("group.log_read_number must be >= 1".to_string());
+            }
+            if m.log_lowest_unreadable_number == Some(0) {
+                return Err("group.log_lowest_unreadable_number must be >= 1".to_string());
+            }
+            if m.log_last_reported_number == Some(0) {
+                return Err("group.log_last_reported_number must be >= 1".to_string());
+            }
+            if m.log_acked_numbers.len() > MAX_SPARSE_ACKED_LOG_NUMBERS {
+                return Err(format!(
+                    "group.log_acked_numbers exceeds bound ({MAX_SPARSE_ACKED_LOG_NUMBERS})"
+                ));
+            }
+            if m.log_acked_numbers.contains(&0) {
+                return Err("group.log_acked_numbers contains 0".to_string());
+            }
+            if m.log_last_reported_numbers.len() > MAX_SPARSE_ACKED_LOG_NUMBERS {
+                return Err(format!(
+                    "group.log_last_reported_numbers exceeds bound ({MAX_SPARSE_ACKED_LOG_NUMBERS})"
+                ));
+            }
+            if m.log_last_reported_numbers.contains(&0) {
+                return Err("group.log_last_reported_numbers contains 0".to_string());
+            }
         }
         validate_opt_evt(
             self.following.read_event_id.as_deref(),

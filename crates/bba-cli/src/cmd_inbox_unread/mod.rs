@@ -51,6 +51,7 @@ pub(crate) enum InboxAckTarget {
     All,
     Dm(String),
     Group(String),
+    Log(String),
     Lane(String),
     Following,
 }
@@ -76,6 +77,12 @@ impl InboxAckTarget {
             })?;
             return Ok(Self::Group(grp.to_string()));
         }
+        if let Some(grp) = trimmed.strip_prefix("log:") {
+            let raw_id = parse_typed_id(IdKind::Channel, grp).map_err(|e| {
+                CliError::local(ErrorCode::InvalidIdPrefix, format!("log target: {e}"))
+            })?;
+            return Ok(Self::Log(format_typed_id(IdKind::Channel, raw_id)));
+        }
         if let Some(lane) = trimmed
             .strip_prefix("lane:")
             .or_else(|| trimmed.strip_prefix("inbox/"))
@@ -89,7 +96,7 @@ impl InboxAckTarget {
             )));
         }
         Err(bad_input(format!(
-            "invalid --ack target `{trimmed}` (expected all, following, dm:<dm_id>, group:<grp_id>, lane:<admin|dm|social|market|saved>, or inbox/<lane>)"
+            "invalid --ack target `{trimmed}` (expected all, following, dm:<dm_id>, group:<grp_id>, log:<grp_id>, lane:<admin|dm|social|market|saved>, or inbox/<lane>)"
         )))
     }
 
@@ -99,6 +106,7 @@ impl InboxAckTarget {
             Self::Following => "following".to_string(),
             Self::Dm(id) => format!("dm:{id}"),
             Self::Group(id) => format!("group:{id}"),
+            Self::Log(id) => format!("log:{id}"),
             Self::Lane(l) => format!("lane:{l}"),
         }
     }
@@ -678,6 +686,11 @@ fn apply_unread_scan_persistence(
         let _ = slot.apply_compaction(compaction, &plan.mute_snapshot);
         slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
     }
+    for (grp_id, log_update) in &plan.group_log_updates {
+        let slot = disk.groups.entry(grp_id.clone()).or_default();
+        let _ = slot.apply_log_scan_update(log_update);
+        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+    }
     if let Some(ref f_comp) = plan.following_compaction {
         let _ = disk.following.apply_compaction(f_comp, &plan.mute_snapshot);
     }
@@ -746,6 +759,9 @@ fn apply_unread_scan_persistence(
             if !plan.groups.contains_key(grp_id) {
                 slot.clear_reported();
             }
+            if !plan.group_logs.contains_key(grp_id) {
+                slot.clear_log_reported();
+            }
         }
         for grp_id in &plan.scanned_group_ids {
             if let Some(delta) = plan.groups.get(grp_id) {
@@ -756,6 +772,15 @@ fn apply_unread_scan_persistence(
                 slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
             } else if let Some(slot) = disk.groups.get_mut(grp_id) {
                 slot.clear_reported();
+            }
+            if let Some(log_delta) = plan.group_logs.get(grp_id) {
+                let slot = disk.groups.entry(grp_id.clone()).or_default();
+                if slot.apply_log_ack(log_delta) {
+                    markers_updated += 1;
+                }
+                slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+            } else if let Some(slot) = disk.groups.get_mut(grp_id) {
+                slot.clear_log_reported();
             }
         }
         if let Some(ref f_delta) = plan.following {
@@ -804,6 +829,9 @@ fn apply_unread_scan_persistence(
             if !plan.groups.contains_key(grp_id) {
                 slot.clear_reported();
             }
+            if !plan.group_logs.contains_key(grp_id) {
+                slot.clear_log_reported();
+            }
         }
         for grp_id in &plan.scanned_group_ids {
             if let Some(delta) = plan.groups.get(grp_id) {
@@ -812,6 +840,13 @@ fn apply_unread_scan_persistence(
                 slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
             } else if let Some(slot) = disk.groups.get_mut(grp_id) {
                 slot.clear_reported();
+            }
+            if let Some(log_delta) = plan.group_logs.get(grp_id) {
+                let slot = disk.groups.entry(grp_id.clone()).or_default();
+                slot.record_log_reported(log_delta);
+                slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+            } else if let Some(slot) = disk.groups.get_mut(grp_id) {
+                slot.clear_log_reported();
             }
         }
         if let Some(ref f_delta) = plan.following {
@@ -825,21 +860,33 @@ fn apply_unread_scan_persistence(
     }
 }
 
-/// Execute standalone `hgy inbox --ack <target> [--through <evt_id>]`.
+/// Execute standalone `hgy inbox --ack <target> [--through <evt_id|n>]`.
 pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Result<(), CliError> {
     if matches!(args.target, InboxAckTarget::All) && args.through.is_some() {
         return Err(bad_input(
-            "--through cannot be combined with `--ack all`; specify a single dm:, group:, lane:, or following target",
+            "--through cannot be combined with `--ack all`; specify a single dm:, group:, log:, lane:, or following target",
         ));
     }
-    if let Some(ref evt) = args.through {
-        parse_typed_id(IdKind::Event, evt).map_err(|e| {
-            CliError::local(
-                ErrorCode::InvalidIdPrefix,
-                format!("--through event id: {e}"),
-            )
-        })?;
-    }
+    let through_log_number: Option<u64> = match (&args.target, &args.through) {
+        (InboxAckTarget::Log(grp_id), Some(raw)) => {
+            let num: u64 = raw.trim().parse().ok().filter(|&n| n >= 1).ok_or_else(|| {
+                bad_input(format!(
+                    "--through for `log:{grp_id}` must be a positive log entry number (got `{raw}`)"
+                ))
+            })?;
+            Some(num)
+        }
+        (_, Some(evt)) => {
+            parse_typed_id(IdKind::Event, evt).map_err(|e| {
+                CliError::local(
+                    ErrorCode::InvalidIdPrefix,
+                    format!("--through event id: {e}"),
+                )
+            })?;
+            None
+        }
+        (_, None) => None,
+    };
     let pass = require_passphrase_async(opts).await?;
     let ks = load_keystore_async(&opts.keystore_path, pass).await?;
     let identity = UnreadStateIdentity::from_opts_and_keystore(opts, &ks).ok_or_else(|| {
@@ -910,10 +957,16 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                 }
                 for (grp_id, grp) in disk.groups.iter_mut() {
                     let (had, adv) = grp.commit_last_reported();
-                    dirty |= had;
+                    let (log_had, log_adv) = grp.commit_log_last_reported();
+                    dirty |= had || log_had;
                     if adv {
-                        grp.updated_at_ms = grp.updated_at_ms.max(now_ms);
                         updated_count += 1;
+                    }
+                    if log_adv {
+                        updated_count += 1;
+                    }
+                    if adv || log_adv {
+                        grp.updated_at_ms = grp.updated_at_ms.max(now_ms);
                     }
                     acked_group_markers.insert(
                         grp_id.clone(),
@@ -1003,6 +1056,30 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                     } else {
                         missing_frontier = true;
                     }
+                }
+            }
+            InboxAckTarget::Log(grp_id) => {
+                if let Some(num) = through_log_number {
+                    if let Some(slot) = disk.groups.get_mut(grp_id)
+                        && slot.apply_log_through(num)
+                    {
+                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                        updated_count = 1;
+                        dirty = true;
+                    }
+                } else if let Some(slot) = disk.groups.get_mut(grp_id) {
+                    let (had, adv) = slot.commit_log_last_reported();
+                    if had {
+                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                        dirty = true;
+                        if adv {
+                            updated_count = 1;
+                        }
+                    } else {
+                        missing_frontier = true;
+                    }
+                } else {
+                    missing_frontier = true;
                 }
             }
             InboxAckTarget::Lane(lane) => {
@@ -1329,6 +1406,29 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
         }
         obj.insert("next_command".into(), json!(g.next_command));
         AckTargetRef::Group(&g.group_id).insert_json_fields(&mut obj, g.latest_event_id.as_deref());
+        if g.log_unread_count > 0 {
+            obj.insert("log_unread_count".into(), json!(g.log_unread_count));
+            if let Some(first) = g.log_first_unread_number {
+                obj.insert("log_first_unread_number".into(), json!(first));
+            }
+            if let Some(newest) = g.log_newest_number {
+                obj.insert("log_newest_number".into(), json!(newest));
+                obj.insert(
+                    "log_ack_target".into(),
+                    json!(format!("log:{}", g.group_id)),
+                );
+                obj.insert(
+                    "log_ack_command".into(),
+                    json!(format!(
+                        "hgy inbox --ack log:{} --through {newest}",
+                        g.group_id
+                    )),
+                );
+            }
+            if let Some(ref log_cmd) = g.log_next_command {
+                obj.insert("log_next_command".into(), json!(log_cmd));
+            }
+        }
         groups.push(Value::Object(obj));
     }
 
@@ -1539,6 +1639,8 @@ fn push_page_limit_note(out: &mut TextOutputBuilder, scan: &scan::UnreadScanStat
         }
         if let Some(gid) = src.strip_prefix("group:") {
             h.lit("group:").id(IdKind::Channel, PeerFieldLabel::Id, gid);
+        } else if let Some(gid) = src.strip_prefix("log:") {
+            h.lit("log:").id(IdKind::Channel, PeerFieldLabel::Id, gid);
         } else if let Some(lane) = src.strip_prefix("lane:") {
             h.lit("lane:").ident(PeerFieldLabel::Kind, lane);
         } else {
@@ -1718,7 +1820,11 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
         }
     }
 
-    let other_groups: Vec<_> = report.groups.iter().filter(|g| !g.needs_reply).collect();
+    let other_groups: Vec<_> = report
+        .groups
+        .iter()
+        .filter(|g| !g.needs_reply || g.log_unread_count > 0)
+        .collect();
     let other_lanes: Vec<_> = report.lanes.iter().filter(|l| !l.needs_reply).collect();
     let unacked_invites: Vec<_> = report
         .pending
@@ -1745,27 +1851,56 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             .lit(")")
             .finish();
         for g in other_groups {
-            let mut h = out.header();
-            h.lit("group ")
-                .id(IdKind::Channel, PeerFieldLabel::Id, &g.group_id)
-                .lit(" | ")
-                .usize(g.unread_count)
-                .lit(" unread");
-            if let Some(ref latest) = g.latest_event_id {
-                h.lit(" (latest ")
-                    .id(IdKind::Event, PeerFieldLabel::Id, latest)
-                    .lit(")");
+            let show_msgs = !g.needs_reply && g.unread_count > 0;
+            if show_msgs {
+                let mut h = out.header();
+                h.lit("group ")
+                    .id(IdKind::Channel, PeerFieldLabel::Id, &g.group_id)
+                    .lit(" | ")
+                    .usize(g.unread_count)
+                    .lit(" unread");
+                if let Some(ref latest) = g.latest_event_id {
+                    h.lit(" (latest ")
+                        .id(IdKind::Event, PeerFieldLabel::Id, latest)
+                        .lit(")");
+                }
+                h.lit(" -> ");
+                push_next_command(&mut h, &g.next_command);
+                h.finish();
+                drop(h);
+                if let Some(ref name) = g.name_raw {
+                    out.push_field(PeerFieldLabel::GroupName, name);
+                }
+                if !report.acked {
+                    AckTargetRef::Group(&g.group_id)
+                        .push_text_line(&mut out, g.latest_event_id.as_deref());
+                }
             }
-            h.lit(" -> ");
-            push_next_command(&mut h, &g.next_command);
-            h.finish();
-            drop(h);
-            if let Some(ref name) = g.name_raw {
-                out.push_field(PeerFieldLabel::GroupName, name);
-            }
-            if !report.acked {
-                AckTargetRef::Group(&g.group_id)
-                    .push_text_line(&mut out, g.latest_event_id.as_deref());
+            if g.log_unread_count > 0 {
+                let mut h = out.header();
+                if !show_msgs {
+                    h.lit("group ")
+                        .id(IdKind::Channel, PeerFieldLabel::Id, &g.group_id)
+                        .lit(" | ");
+                }
+                h.lit("log: ").usize(g.log_unread_count).lit(" new");
+                if let Some(ref log_cmd) = g.log_next_command {
+                    h.lit(" -> ");
+                    push_next_command(&mut h, log_cmd);
+                }
+                h.finish();
+                drop(h);
+                if !show_msgs
+                    && !g.needs_reply
+                    && let Some(ref name) = g.name_raw
+                {
+                    out.push_field(PeerFieldLabel::GroupName, name);
+                }
+                if !report.acked
+                    && let Some(newest) = g.log_newest_number
+                {
+                    push_log_ack_text_line(&mut out, &g.group_id, newest);
+                }
             }
         }
         for inv in unacked_invites {
@@ -1874,8 +2009,18 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
     out.finish_always_wrapped("inbox_unread")
 }
 
+fn push_log_ack_text_line(out: &mut TextOutputBuilder, group_id: &str, through: u64) {
+    let mut h = out.header();
+    h.lit("ack: hgy inbox --ack log:")
+        .id(IdKind::Channel, PeerFieldLabel::Id, group_id)
+        .lit(" --through ")
+        .u64(through);
+    h.finish();
+}
+
 fn push_next_command(h: &mut crate::text_fence::HeaderLine<'_>, cmd: &str) {
-    // `next_command` is constructed solely from trusted CLI verbs and validated typed IDs.
+    // `next_command` is constructed solely from trusted CLI verbs, numeric limits, and validated
+    // typed IDs.
     for (idx, tok) in cmd.split(' ').enumerate() {
         if idx > 0 {
             h.lit(" ");
@@ -1889,6 +2034,9 @@ fn push_next_command(h: &mut crate::text_fence::HeaderLine<'_>, cmd: &str) {
             }
             "group" => {
                 h.lit("group");
+            }
+            "log" => {
+                h.lit("log");
             }
             "inbox" => {
                 h.lit("inbox");
@@ -1910,6 +2058,9 @@ fn push_next_command(h: &mut crate::text_fence::HeaderLine<'_>, cmd: &str) {
             }
             "--unread" => {
                 h.lit("--unread");
+            }
+            "--last" => {
+                h.lit("--last");
             }
             "--lane" => {
                 h.lit("--lane");
@@ -1948,7 +2099,11 @@ fn push_next_command(h: &mut crate::text_fence::HeaderLine<'_>, cmd: &str) {
                 h.lit("saved");
             }
             other => {
-                h.any_id(PeerFieldLabel::Id, other);
+                if let Ok(n) = other.parse::<u64>() {
+                    h.u64(n);
+                } else {
+                    h.any_id(PeerFieldLabel::Id, other);
+                }
             }
         }
     }
