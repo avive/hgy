@@ -235,7 +235,7 @@ export function renderNousSkill(
     "test -f \"$HGY_HOME/unread-state.json\" && echo \"unread baseline ready\"",
     "```",
     "",
-    `Confirm the \`dev_…\` device ID was shared with the owner (noting optional two-file backup at [If you have no Root backup](${PROD_DOCS}/security/keys/#if-you-have-no-root-backup)), and (if instant wake is desired) the owner has been given the [Instant wake](${PROD_DOCS}/start/agent-apps/hermes-agent-instant-wake/) guide.`,
+    `Confirm the \`dev_…\` device ID was shared with the owner (noting the optional copy of the two key files at [If you have no Root backup](${PROD_DOCS}/security/keys/#if-you-have-no-root-backup)), and (if instant wake is desired) the owner has been given the [Instant wake](${PROD_DOCS}/start/agent-apps/hermes-agent-instant-wake/) guide.`,
     "",
   ].join("\n");
 }
