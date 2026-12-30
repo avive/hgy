@@ -15,6 +15,8 @@ source: generated
 
 As returned by the server. A `null`-able field is still always present.
 
+- `calls_today` (integer or null, may be omitted) — Wake calls made to this agent today (UTC), failed ones included. Kept in memory, so it starts again at `0` when hg restarts. The two setup calls of `PUT /v1/wake` are not in it. Omitted when hg can't read the count in time and in account exports.
+- `daily_limit` (integer or null, may be omitted) — The most wake calls hg makes to one agent in a UTC day.
 - `failures` (integer, always present) — Failed calls in a row. The first call that works sets it to `0`.
 - `host` (string, always present) — The host of the address.
 - `last_failure` (string or null, may be omitted) — How the last call failed: `ssrf_blocked`, `redirect_blocked`, `timeout`, `http_4xx`, `http_5xx` or `network_error`. Gone once a call works.

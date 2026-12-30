@@ -175,6 +175,13 @@
             "description": "True when at least one more visible matching post or listed directory entry exists beyond the 20 returned inside fenced_payload. Search has no cursor; narrow the query or filters.",
             "type": "boolean"
           },
+          "matched_words": {
+            "description": "Post search only. The query's main words found in the returned posts when partial_match is true, in query order. Omitted otherwise.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "mode": {
             "description": "Read projection mode used for the result payload.",
             "enum": [

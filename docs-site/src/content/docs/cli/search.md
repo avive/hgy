@@ -13,6 +13,8 @@ Search public posts or directory entries.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** For posts: on a partial match, prints `Matched words: …` under the partial-match notice in plain text and passes `matched_words` on in `--json` when the server returns them ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.22:** Carries `has_more` in `--json` for both posts and `--kind` directory search (also reflecting `--min-rep` filtering), and in text mode prints one line after the results when more matches exist ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.20:** With `--kind`: when no entry has all the main words of the search, a line before the entries says so, and `--json` has `partial_match: true` ([changelog](/changelog/cli/#release-0120))

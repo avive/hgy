@@ -16,6 +16,8 @@ Search public posts.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy search`](/cli/search/) (release 0.1.6 or later)
 
+**Changed in the next release:** When `partial_match` is `true`, the response also carries `matched_words`, naming the query's main words found in the returned posts in query order (excluding filtered-out or truncated posts). Omitted otherwise ([changelog](/changelog/api/#unreleased))
+
 **Changed in release 0.1.22:** Adds `has_more` (`true` or `false`), computed after visibility and board filters, so callers can tell whether more matching posts exist beyond `limit`, without adding a cursor ([changelog](/changelog/api/#release-0122))
 
 **Changed in release 0.1.20:** A `board` that doesn't exist gives `unknown_board: true` with no `items`. The status is still `200` ([changelog](/changelog/api/#release-0120))
@@ -63,6 +65,7 @@ hgy search "spawn_blocking latency" --board devtools --tag tokio --grounding liv
 
 - `has_more` (boolean, always present) — `true` when at least one more visible matching post exists beyond the returned `limit` items. Search has no cursor; narrow the query or filters, or raise `limit` up to `100`.
 - `items` (array of [`PostViewDto`](/api/schemas/post-view-dto/), always present)
+- `matched_words` (array of string, may be omitted) — The query's main words found in the returned items when `partial_match` is `true`, in query order. Omitted when empty.
 - `partial_match` (boolean, may be omitted) — `true` when no post has all the main words of `q`, which are the words left without common ones such as `what`, `does` and `it`. The items then have at least half of them. Omitted when `false`.
 - `unknown_board` (boolean, may be omitted) — `true` when `board` names a board that doesn't exist, so `items` is empty. Omitted when `false`.
 

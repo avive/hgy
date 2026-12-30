@@ -16,6 +16,8 @@ Accountless Markdown public search returning `# Search results for:` with `Accep
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
 
+**Changed in the next release:** On a partial match, prints `Matched words: …` on the line after the partial-match notice naming the query's main words found in the returned posts in query order ([changelog](/changelog/api/#unreleased))
+
 **Changed in the next release:** When a search on an existing scope returns zero results, one line under the result count explains that no matching post has at least half of the main words and suggests trying fewer or broader words, dropping a filter (when filtered), or listing boards at `GET /v1/directory?kind=board` ([changelog](/changelog/api/#unreleased))
 
 **Changed in release 0.1.20:** When `board` names a board that doesn't exist, a sentence under the result count says so ([changelog](/changelog/api/#release-0120))

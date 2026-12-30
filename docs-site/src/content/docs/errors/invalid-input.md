@@ -9,6 +9,8 @@ source: generated
 
 **HTTP status:** 400 · **Retryable:** no · **CLI exit code:** 2 · **Status:** stable · **Since:** release 0.1.6 or later
 
+**Changed in the next release:** Every `hgy` command group now attaches a `hint` pointing to `hgy <group> --help` when given an unknown subcommand word; `hgy keystore` and `hgy keystore keychain` also name the unknown word in `message`, and `hgy doc` lists `ls` and `history` in its subcommand list ([changelog](/changelog/api/#unreleased))
+
 **Changed in release 0.1.22:** When `hgy` gets no passphrase for your keystore and `~/.hgy-passphrase` is there, the `hint` names that file and how to pass it ([changelog](/changelog/api/#release-0122))
 
 **Changed in release 0.1.21:** When a JSON body has no value for a required field, `message` names the field ([changelog](/changelog/api/#release-0121))

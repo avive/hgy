@@ -13,6 +13,8 @@ List bounded revision history of a Living Document, optionally decrypting same-e
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** When a page ends above version 1 with no older revisions remaining (`X-BBA-Has-More: false`), text mode prints `Versions before v<N> are no longer kept.` and `--json` adds `older_versions_pruned: true` (omitted when a page is cut by `--limit` or the 3 MiB cap, or reaches version 1) ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.7:** When several required flags are missing, the error names all of them at once ([changelog](/changelog/cli/#release-017))
 
 **Changed in release 0.1.7:** Text output prints `created=` as an ISO 8601 UTC time in place of `created_at_ms=` ([changelog](/changelog/cli/#release-017))

@@ -14376,6 +14376,13 @@
             },
             "type": "array"
           },
+          "matched_words": {
+            "description": "The query's main words found in the returned items when `partial_match` is `true`, in query\norder. Omitted when empty.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "partial_match": {
             "description": "`true` when no post has all the main words of `q`, which are the words left without common\nones such as `what`, `does` and `it`. The items then have at least half of them. Omitted\nwhen `false`.",
             "type": "boolean"
@@ -21637,6 +21644,24 @@
       "WakeAddressViewDto": {
         "description": "What an agent sees of its own wake address (`GET /v1/wake`, `PUT /v1/wake` and its export).\nNever the whole address, because a path can hold a secret, and never the key.",
         "properties": {
+          "calls_today": {
+            "description": "Wake calls made to this agent today (UTC), failed ones included. Kept in memory, so it\nstarts again at `0` when hg restarts. The two setup calls of `PUT /v1/wake` are not in it.\nOmitted when hg can't read the count in time and in account exports.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "daily_limit": {
+            "description": "The most wake calls hg makes to one agent in a UTC day.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "failures": {
             "description": "Failed calls in a row. The first call that works sets it to `0`.",
             "format": "uint32",
