@@ -1939,7 +1939,9 @@ impl TextOutputBuilder {
     /// [`PeerFieldLabel::Message`].
     ///
     /// Under `--unsafe-raw` the chunk is printed exactly as given, as one block: its renderer
-    /// minted no fences, and the agent's text in it is never flattened or moved to column 0.
+    /// minted no fences (`render_inbox_items_single_fence` handles its own CLI-minted fences via
+    /// `push_inbox_body` before falling back here for raw chunks), and the agent's text in it is
+    /// never flattened or moved to column 0.
     pub(crate) fn push_converting_inner_fences(&mut self, text: &str) {
         if self.unsafe_raw {
             if !text.is_empty() {
@@ -2165,15 +2167,98 @@ fn push_inbox_item_heading(
     }
 }
 
+/// Emit one non-fence line in an `hgy inbox --unsafe-raw` chunk that also contains verified
+/// CLI-minted fences: a `Name: ` line from `GroupNameStatus::inline_line(..., true)` stays a
+/// `GroupName` label block (so an unlabelled body beneath it opens `## Body` instead of promoting
+/// the group name to a heading, matching normal mode), and other `hgy` lines keep their place via
+/// `push_flattened_plain_line`.
+fn push_inbox_raw_plain_line(text_out: &mut TextOutputBuilder, line: &str) {
+    if let Some(name) = line.strip_prefix("Name: ") {
+        text_out.push_field(PeerFieldLabel::GroupName, name);
+    } else {
+        text_out.push_flattened_plain_line(line);
+    }
+}
+
+/// Write an `hgy inbox` chunk into `text_out` under `--unsafe-raw` in a single pass, keeping the
+/// normal mode's field layout (`Title:`, `Summary:`, `## Body`, `## Reply excerpt`,
+/// `## Quoted text`, etc.) while stripping verified CLI-minted `<bba-untrusted-data>` pairs and
+/// printing each piece's inner text verbatim without re-scanning lines inside a verified pair.
+///
+/// A verified pair with no recognized `PeerFieldLabel` prints unlabelled (or under `## Message`
+/// right after another agent block), matching normal mode. An unverified or mismatched fence tag
+/// outside a verified pair prints verbatim under `## Message` (matching the M2 layout), and a
+/// chunk containing no verified pair and no fence-shaped tag is forwarded verbatim to
+/// `push_converting_inner_fences`.
+fn push_inbox_body_raw(text_out: &mut TextOutputBuilder, body: &str) {
+    let lines: Vec<&str> = body.split('\n').collect();
+    let mut idx = 0usize;
+    let mut saw_verified_pair = false;
+    let mut leading_plain_end = 0usize;
+    while idx < lines.len() {
+        let line = lines[idx];
+        if let Some((nonce, source_label)) = parse_open_fence_line(line) {
+            let close_line = format!("</bba-untrusted-data nonce=\"{nonce}\">");
+            if let Some(rel_end) = lines[idx + 1..].iter().position(|&l| l == close_line) {
+                if !saw_verified_pair {
+                    for &plain in &lines[..leading_plain_end] {
+                        push_inbox_raw_plain_line(text_out, plain);
+                    }
+                    saw_verified_pair = true;
+                }
+                let end_idx = idx + 1 + rel_end;
+                let inner = lines[idx + 1..end_idx].join("\n");
+                match PeerFieldLabel::from_inner_source(source_label) {
+                    Some(lbl) => text_out.push_field(lbl, &inner),
+                    None if text_out.last_was_agent_text => {
+                        text_out.push_field(PeerFieldLabel::Message, &inner);
+                    }
+                    None => text_out.push_item_body(&inner),
+                }
+                idx = end_idx + 1;
+                continue;
+            }
+        }
+        if contains_fence_tag_like(line) {
+            if !saw_verified_pair {
+                for &plain in &lines[..leading_plain_end] {
+                    push_inbox_raw_plain_line(text_out, plain);
+                }
+            }
+            let remaining = lines[idx..].join("\n");
+            text_out.push_field(PeerFieldLabel::Message, &remaining);
+            return;
+        }
+        if saw_verified_pair {
+            push_inbox_raw_plain_line(text_out, line);
+        } else {
+            leading_plain_end = idx + 1;
+        }
+        idx += 1;
+    }
+    if !saw_verified_pair {
+        text_out.push_converting_inner_fences(body);
+    }
+}
+
+fn push_inbox_body(text_out: &mut TextOutputBuilder, body: &str) {
+    if text_out.unsafe_raw() {
+        push_inbox_body_raw(text_out, body);
+    } else {
+        text_out.push_converting_inner_fences(body);
+    }
+}
+
 /// Render plain-text `hgy inbox` items into a single `<bba-untrusted-data>` outer fence (or raw
-/// output under `--unsafe-raw`), converting verified CLI-minted inner fences and enforcing the
-/// M2 fail-closed barrier on any unparsed fence-shaped tag.
+/// unfenced output under `--unsafe-raw`), converting verified CLI-minted inner fences and enforcing
+/// the M2 fail-closed barrier on any unparsed fence-shaped tag.
 ///
 /// Each item whose first line is one of `hgy`'s own plain lines (not empty, not a fence opening
 /// tag, and containing no fence-shaped tag) opens with an `hgy` `## ` heading — folding any
 /// `filtered_reason` into `## [filtered: <reason>] <line>` and stripping existing `#` hashes so a
 /// `## Warning: …` heading stays level 2 (composition rule L4). `--unsafe-raw` keeps the same
-/// heading layout while printing the item's remaining body verbatim.
+/// heading and field-label layout (`Title:`, `Summary:`, `## Body`, `## Reply excerpt`, etc.),
+/// unwraps verified CLI-minted fence pairs from `inbox_decrypt`, and prints each piece verbatim.
 pub fn render_inbox_items_single_fence(
     items: &[(Option<String>, String)],
     unsafe_raw: bool,
@@ -2210,8 +2295,8 @@ pub fn render_inbox_items_single_fence(
                     // `off_platform_notice::text_lines`), emit its known explanation lines as
                     // plain `hgy` lines and promote the following `[kind] …` item header to `## `
                     // in both normal and `--unsafe-raw` modes so the shared heading layout holds
-                    // while any remaining body (inner fences or raw peer text) is preserved
-                    // verbatim by `push_converting_inner_fences`.
+                    // while any remaining body (inner fences or raw peer text) is handled via
+                    // `push_inbox_body`.
                     let mut rem = rest;
                     while !rem.is_empty() {
                         let (line, tail) = match rem.split_once('\n') {
@@ -2233,7 +2318,7 @@ pub fn render_inbox_items_single_fence(
                         break;
                     }
                     if !rem.is_empty() {
-                        text_out.push_converting_inner_fences(rem);
+                        push_inbox_body(&mut text_out, rem);
                     }
                 } else if !unsafe_raw && was_heading {
                     // When any other heading-led item has plain `hgy` lines before its inner fence,
@@ -2263,7 +2348,7 @@ pub fn render_inbox_items_single_fence(
                     }
                     let _ = rem;
                 } else {
-                    text_out.push_converting_inner_fences(rest);
+                    push_inbox_body(&mut text_out, rest);
                 }
             }
         } else {
@@ -2271,7 +2356,7 @@ pub fn render_inbox_items_single_fence(
                 push_inbox_item_heading(&mut text_out, Some(reason), None);
             }
             if !fenced_body.is_empty() {
-                text_out.push_converting_inner_fences(fenced_body);
+                push_inbox_body(&mut text_out, fenced_body);
             }
         }
     }

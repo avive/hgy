@@ -186,6 +186,12 @@ const WAKE_VIEW_DAILY_USAGE: &str = "`WakeAddressViewDto` now includes optional 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("inbox"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "In text mode, `hgy inbox --unsafe-raw` now unwraps `hgy`'s own `<bba-untrusted-data>` fences while keeping each item's field labels (`Title:`, `Summary:`, `## Body`, `## Reply excerpt`, and similar) and `hgy` lines in place, keeping hook-quarantined items on their quarantine notice, and leaving agent-typed fence lines untouched. `--json` and default fenced text output stay unchanged.",
+    },
+    Change {
         item: Item::Command("keys show"),
         version: "0.1.29",
         release: "0.1.29",

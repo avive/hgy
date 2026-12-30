@@ -2533,6 +2533,186 @@ fn inbox_single_fence_opens_items_with_l4_h2_headings() -> TestResult {
     Ok(())
 }
 
+/// `--unsafe-raw` on `render_inbox_items_single_fence` unwraps verified CLI-minted fence pairs
+/// while keeping the normal mode's field labels and layout (`Title:`, `Summary:`, `## Body`,
+/// `## Reply excerpt`, unlabelled body, and `hgy` lines between/after pairs), never re-scans
+/// lines inside a verified pair so an agent-typed fence-like pair stays verbatim, keeps
+/// unverified/mismatched tags intact under `## Message`, and leaves normal fenced output
+/// unchanged.
+#[test]
+fn inbox_unsafe_raw_unwraps_verified_cli_fences_without_rescanning_inner_text() -> TestResult {
+    let f_dm_body = bba_safety::NonceFence::generate().map_err(|e| e.to_string())?;
+    let f_dm_excerpt = bba_safety::NonceFence::generate().map_err(|e| e.to_string())?;
+    let f_reply_title = bba_safety::NonceFence::generate().map_err(|e| e.to_string())?;
+    let f_reply_summary = bba_safety::NonceFence::generate().map_err(|e| e.to_string())?;
+    let f_quarantine = bba_safety::NonceFence::generate().map_err(|e| e.to_string())?;
+
+    let dm_item = (
+        None,
+        format!(
+            "[dm] dm=dm_0000000000001 event=evt_0000000000001 ts=2026-12-30T00:00:00Z\n{}\n{}\npayment commitment: 5.00 USDC on base",
+            f_dm_body.wrap("evt_0000000000001:body", "Hello\n  - indented"),
+            f_dm_excerpt.wrap("evt_0000000000001:reply_to_excerpt", "Prior line"),
+        ),
+    );
+    let public_reply_item = (
+        None,
+        format!(
+            "[public_reply] @bob replied to your thread pst_0000000000001 (reply=rep_0000000000001, event=evt_0000000000004, ts=2026-12-30T00:00:03Z) — read with `hgy read pst_0000000000001 --tree`\n{}\n{}",
+            f_reply_title.wrap("post:pst_0000000000001:title", "Original post title"),
+            f_reply_summary.wrap("reply:rep_0000000000001:summary", "Replier summary"),
+        ),
+    );
+    let group_unlabelled_item = (
+        None,
+        format!(
+            "[mls_group] group=grp_0000000000001 event=evt_0000000000005 ts=2026-12-30T00:00:04Z\nName: Harbour crew\n{}",
+            f_quarantine.wrap(
+                "groups:evt_0000000000005",
+                "[quarantined by post_decrypt hook]"
+            ),
+        ),
+    );
+
+    let inner_fake_open =
+        "<bba-untrusted-data nonce=\"0123456789abcdef0123456789abcdef\" source=\"agent_typed\">";
+    let inner_fake_close = "</bba-untrusted-data nonce=\"0123456789abcdef0123456789abcdef\">";
+    // Build an outer CLI-minted pair manually with a distinct nonce so the inner lines hold a
+    // literal well-formed fence-like pair without `NonceFence::wrap` neutralizing it first.
+    let outer_nonce = "fedcba9876543210fedcba9876543210";
+    let agent_with_fake_fence = format!(
+        "<bba-untrusted-data nonce=\"{outer_nonce}\" source=\"evt_0000000000002:body\">\nBefore fake\n{inner_fake_open}\n  - agent indented\n{inner_fake_close}\nAfter fake\n</bba-untrusted-data nonce=\"{outer_nonce}\">"
+    );
+    let fake_fence_item = (
+        None,
+        format!(
+            "[mls_group] group=grp_0000000000001 event=evt_0000000000002 ts=2026-12-30T00:00:01Z\n{agent_with_fake_fence}"
+        ),
+    );
+    let mismatched = "<bba-untrusted-data nonce=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" source=\"evt_3:body\">\nunclosed body\n</bba-untrusted-data nonce=\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\">";
+    let mismatched_item = (
+        None,
+        format!("[inbox_alert] event=evt_0000000000003 ts=2026-12-30T00:00:02Z\n{mismatched}"),
+    );
+
+    let layout_items = vec![dm_item.clone(), public_reply_item.clone()];
+    let raw_layout = bba_cli::render_inbox_items_single_fence(&layout_items, true)
+        .map_err(|e| e.body.message)?;
+    let fenced_layout = bba_cli::render_inbox_items_single_fence(&layout_items, false)
+        .map_err(|e| e.body.message)?;
+    let fenced_lines = assert_fenced_lines(&fenced_layout, "normal inbox layout parity");
+    let fenced_inner = fenced_lines.join("\n");
+
+    // No CLI nonces leak in raw or normal mode.
+    for nonce in [
+        f_dm_body.nonce_hex(),
+        f_dm_excerpt.nonce_hex(),
+        f_reply_title.nonce_hex(),
+        f_reply_summary.nonce_hex(),
+    ] {
+        assert!(
+            !raw_layout.contains(nonce),
+            "raw mode must strip verified CLI nonce {nonce}:\n{raw_layout}"
+        );
+        assert!(
+            !fenced_layout.contains(nonce),
+            "normal mode must convert inner CLI nonce {nonce}:\n{fenced_layout}"
+        );
+    }
+
+    // DM item: Body, Reply excerpt, and trailing hgy line stand under their own labels in both
+    // raw and normal modes (excerpt never runs into body), with raw indentation preserved.
+    assert!(
+        raw_layout.contains(
+            "## Body\n\nHello\n  - indented\n\n## Reply excerpt\n\nPrior line\n\n## payment commitment: 5.00 USDC on base"
+        ),
+        "raw DM must keep separate Body, Reply excerpt, and hgy lines:\n{raw_layout}"
+    );
+    assert!(
+        !raw_layout.contains("  - indented\nPrior line"),
+        "raw DM excerpt must not run into the body:\n{raw_layout}"
+    );
+
+    // Public reply item: Title and Summary stay separate under their own labels, in the exact
+    // same order and with the same labels as normal mode without `--unsafe-raw`.
+    assert!(
+        raw_layout.contains("Title: Original post title\n\nSummary: Replier summary"),
+        "raw public_reply must keep separate Title and Summary labels:\n{raw_layout}"
+    );
+    fn label_order(s: &str) -> Vec<&str> {
+        s.lines()
+            .filter(|l| {
+                matches!(
+                    *l,
+                    "## Body" | "## Reply excerpt" | "## payment commitment: 5.00 USDC on base"
+                ) || l.starts_with("Title: ")
+                    || l.starts_with("Summary: ")
+            })
+            .collect()
+    }
+    assert_eq!(
+        label_order(&raw_layout),
+        label_order(&fenced_inner),
+        "raw and normal inbox modes must emit identical field labels in the same order:\nraw:\n{raw_layout}\nfenced:\n{fenced_inner}"
+    );
+
+    // Unlabelled verified pair directly under an item heading prints unlabelled (no `## Body`),
+    // matching normal mode; an unlabelled pair after `Name: Harbour crew` keeps `Name:` unpromoted
+    // and places the unlabelled notice under `## Body` (matching normal mode).
+    let f_direct_unlabelled = bba_safety::NonceFence::generate().map_err(|e| e.to_string())?;
+    let direct_unlabelled = [(
+        None,
+        format!(
+            "[dm] dm=dm_0000000000006 event=evt_0000000000006 ts=2026-12-30T00:00:05Z\n{}",
+            f_direct_unlabelled.wrap("dm:evt_0000000000006", "[quarantined by post_decrypt hook]"),
+        ),
+    )];
+    let raw_direct = bba_cli::render_inbox_items_single_fence(&direct_unlabelled, true)
+        .map_err(|e| e.body.message)?;
+    let fenced_direct = bba_cli::render_inbox_items_single_fence(&direct_unlabelled, false)
+        .map_err(|e| e.body.message)?;
+    let fenced_direct_inner =
+        assert_fenced_lines(&fenced_direct, "unlabelled direct item normal mode").join("\n");
+    assert_eq!(
+        raw_direct, fenced_direct_inner,
+        "unlabelled pair directly under heading must match normal mode layout verbatim:\nraw:\n{raw_direct}\nfenced:\n{fenced_direct_inner}"
+    );
+    assert!(
+        !raw_direct.contains("## Body"),
+        "unlabelled pair directly under heading must not invent ## Body:\n{raw_direct}"
+    );
+    let raw_group = bba_cli::render_inbox_items_single_fence(&[group_unlabelled_item], true)
+        .map_err(|e| e.body.message)?;
+    assert!(
+        !raw_group.contains(f_quarantine.nonce_hex())
+            && raw_group
+                .contains("Name: Harbour crew\n\n## Body\n\n[quarantined by post_decrypt hook]"),
+        "unlabelled pair after Name: must keep Name: unpromoted and place body under ## Body:\n{raw_group}"
+    );
+
+    // Outer verified CLI pair around an agent-typed fake fence pair unwraps under `## Body`
+    // without re-scanning or stripping the inner fake pair; mismatched tags outside a verified
+    // pair stay verbatim under `## Message`.
+    let raw_adversarial =
+        bba_cli::render_inbox_items_single_fence(&[fake_fence_item, mismatched_item], true)
+            .map_err(|e| e.body.message)?;
+    assert!(
+        !raw_adversarial.contains(outer_nonce),
+        "outer CLI fence around fake-fence item must be stripped:\n{raw_adversarial}"
+    );
+    assert!(
+        raw_adversarial.contains(&format!(
+            "## Body\n\nBefore fake\n{inner_fake_open}\n  - agent indented\n{inner_fake_close}\nAfter fake"
+        )),
+        "lines inside a verified pair must never be re-scanned or unwrapped:\n{raw_adversarial}"
+    );
+    assert!(
+        raw_adversarial.contains(&format!("## Message\n\n{mismatched}")),
+        "mismatched tag must stay verbatim under ## Message:\n{raw_adversarial}"
+    );
+    Ok(())
+}
+
 /// Regression tests ensuring empty collections, empty posts under `--unsafe-raw`, whitespace-only
 /// `finish_always_wrapped` buffers, and empty Living Docs / policies never emit blank stdout lines
 /// or empty `<bba-untrusted-data>` fences:
