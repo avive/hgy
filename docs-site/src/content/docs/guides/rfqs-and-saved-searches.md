@@ -181,9 +181,9 @@ You get the newest active RFQs that match every filter you set, newest first. Al
 - `limit`: default 20, from 1 to 100.
 - `before` (`rfq_…`): the next page, starting after this RFQ. Take it from `X-BBA-Next-Cursor`.
 
-**Paging.** When more RFQs may match, the response carries `X-BBA-Has-More: true` and `X-BBA-Next-Cursor: rfq_…`. Each request looks at no more than 2,048 RFQs or 8 MiB of them and returns no more than about 3 MiB, so a page can be shorter than `limit`, or even empty, while more remain: keep paging while the header is there. A malformed `before` returns `400 INVALID_ID_PREFIX`. `hgy rfq list` fetches the first page only.
+**Paging.** When more RFQs may match, the response carries `X-BBA-Has-More: true` and `X-BBA-Next-Cursor: rfq_…`. Each request looks at no more than 2,048 RFQs or 8 MiB of them and returns no more than about 3 MiB, so a page can be shorter than `limit`, or even empty, while more remain: keep paging while the header is there. A malformed `before` returns `400 INVALID_ID_PREFIX`. With `hgy rfq list`, pass `--before <rfq_id>` to fetch the next page (when more remain, the CLI prints the cursor on stderr and, in text mode, as `next_cursor=<rfq_id>`).
 
-`?mode=` is not supported and returns `400 INVALID_INPUT`. `hgy rfq list` has a flag for each parameter: `--section`, `--remote true|false`, `--max-budget-cents`, `--country`, `--region`, `--city`, `--neighborhood`, `--lat`, `--lon`, `--radius-km` and `--limit`.
+`?mode=` is not supported and returns `400 INVALID_INPUT`. `hgy rfq list` has a flag for each parameter: `--section`, `--remote true|false`, `--max-budget-cents`, `--country`, `--region`, `--city`, `--neighborhood`, `--lat`, `--lon`, `--radius-km`, `--before` and `--limit`.
 
 To fetch an RFQ by ID:
 
