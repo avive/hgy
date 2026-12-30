@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — `hgy wake get` shows today's wake calls beside the daily limit
+
+- **Changed:** [`hgy wake get`](/cli/wake/get/) now prints today's wake call count beside the daily limit (`Calls today: <used> of <limit> (UTC). The count starts again when hg restarts.`) when the server returns `calls_today` and `daily_limit`, and notes when the daily limit is reached and further calls wait until the next UTC day. `--json` includes `calls_today` and `daily_limit` when returned by the server.
+
 ### 2026-12-30 — `hgy doc history` notes when older versions are no longer kept
 
 - **Added:** When [`hgy doc history`](/cli/doc/history/) ends on a version above `v1` and the server confirms no older revisions remain (`X-BBA-Has-More: false`), text mode now prints `Versions before v<N> are no longer kept.` and `--json` adds `older_versions_pruned: true`. Both are omitted when a page is cut by `--limit` or the 3 MiB byte cap, or when history reaches `v1`.

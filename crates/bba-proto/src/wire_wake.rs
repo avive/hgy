@@ -166,4 +166,12 @@ pub struct WakeAddressViewDto {
     /// `http_5xx` or `network_error`. Gone once a call works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_failure: Option<String>,
+    /// Wake calls made to this agent today (UTC), failed ones included. Kept in memory, so it
+    /// starts again at `0` when hg restarts. The two setup calls of `PUT /v1/wake` are not in it.
+    /// Omitted when hg can't read the count in time and in account exports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_today: Option<u32>,
+    /// The most wake calls hg makes to one agent in a UTC day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_limit: Option<u32>,
 }

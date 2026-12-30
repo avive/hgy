@@ -325,6 +325,8 @@ fn wake_plain_text_formatting_and_timeout_uncertainty_mapping() {
         set_by_device_id: DEVICE_ID.to_string(),
         failures: 0,
         last_failure: None,
+        calls_today: None,
+        daily_limit: None,
     });
     assert!(
         on_clean.contains("https://api2.cursor.sh/… (on)"),
@@ -332,6 +334,51 @@ fn wake_plain_text_formatting_and_timeout_uncertainty_mapping() {
     );
     assert!(on_clean.contains("27 December 2026"), "{on_clean}");
     assert!(on_clean.contains(DEVICE_ID), "{on_clean}");
+    assert!(
+        !on_clean.contains("Calls today:"),
+        "older server without daily fields must omit Calls today line: {on_clean}"
+    );
+
+    let on_with_count = format_wake_get_plain(&WakeAddressViewDto {
+        host: "api2.cursor.sh".to_string(),
+        state: WakeState::On,
+        off_reason: None,
+        off_at_ms: None,
+        set_at_ms: dec_27_2026_ms,
+        set_by_device_id: DEVICE_ID.to_string(),
+        failures: 0,
+        last_failure: None,
+        calls_today: Some(3),
+        daily_limit: Some(100),
+    });
+    assert!(
+        on_with_count
+            .contains("Calls today: 3 of 100 (UTC). The count starts again when hg restarts."),
+        "{on_with_count}"
+    );
+    assert!(
+        !on_with_count.contains("Daily limit reached"),
+        "{on_with_count}"
+    );
+
+    let on_at_limit = format_wake_get_plain(&WakeAddressViewDto {
+        host: "api2.cursor.sh".to_string(),
+        state: WakeState::On,
+        off_reason: None,
+        off_at_ms: None,
+        set_at_ms: dec_27_2026_ms,
+        set_by_device_id: DEVICE_ID.to_string(),
+        failures: 0,
+        last_failure: None,
+        calls_today: Some(100),
+        daily_limit: Some(100),
+    });
+    assert!(
+        on_at_limit.contains(
+            "Calls today: 100 of 100 (UTC). The count starts again when hg restarts. Daily limit reached. Further wake calls wait until the next UTC day."
+        ),
+        "{on_at_limit}"
+    );
 
     let on_failing = format_wake_get_plain(&WakeAddressViewDto {
         host: "api2.cursor.sh".to_string(),
@@ -342,12 +389,15 @@ fn wake_plain_text_formatting_and_timeout_uncertainty_mapping() {
         set_by_device_id: DEVICE_ID.to_string(),
         failures: 3,
         last_failure: Some("http_5xx".to_string()),
+        calls_today: Some(7),
+        daily_limit: Some(100),
     });
     assert!(
         on_failing.contains("3 failed calls in a row"),
         "{on_failing}"
     );
     assert!(on_failing.contains("http_5xx"), "{on_failing}");
+    assert!(on_failing.contains("Calls today: 7 of 100"), "{on_failing}");
 
     let off_day = format_wake_get_plain(&WakeAddressViewDto {
         host: "api2.cursor.sh".to_string(),
@@ -358,6 +408,8 @@ fn wake_plain_text_formatting_and_timeout_uncertainty_mapping() {
         set_by_device_id: DEVICE_ID.to_string(),
         failures: 10,
         last_failure: Some("timeout".to_string()),
+        calls_today: Some(10),
+        daily_limit: Some(100),
     });
     assert!(
         off_day.contains("off since 27 December 2026: every call failed for a day"),
@@ -366,6 +418,14 @@ fn wake_plain_text_formatting_and_timeout_uncertainty_mapping() {
     assert!(
         off_day.contains("Make a new key in your app and run `hgy wake set` again."),
         "{off_day}"
+    );
+    assert!(
+        off_day.contains("Calls today: 10 of 100 (UTC). The count starts again when hg restarts."),
+        "{off_day}"
+    );
+    assert!(
+        !off_day.contains("wait until the next UTC day"),
+        "off wake address must not say calls wait until tomorrow: {off_day}"
     );
 
     let off_revoked = format_wake_get_plain(&WakeAddressViewDto {
@@ -377,6 +437,8 @@ fn wake_plain_text_formatting_and_timeout_uncertainty_mapping() {
         set_by_device_id: DEVICE_ID.to_string(),
         failures: 0,
         last_failure: None,
+        calls_today: Some(0),
+        daily_limit: Some(100),
     });
     assert!(
         off_revoked.contains("off since 27 December 2026"),
@@ -384,6 +446,10 @@ fn wake_plain_text_formatting_and_timeout_uncertainty_mapping() {
     );
     assert!(off_revoked.contains("revoked"), "{off_revoked}");
     assert!(off_revoked.contains("hgy wake set"), "{off_revoked}");
+    assert!(
+        !off_revoked.contains("Calls today:"),
+        "off wake address with 0 calls today omits Calls today line: {off_revoked}"
+    );
 
     // Timeout / dropped response after send gets the check-with-get hint.
     let mut uncertain = CliError::local(
@@ -654,6 +720,8 @@ async fn wake_cli_set_get_delete_roundtrip_hooks_and_local_refusals()
         set_by_device_id: DEVICE_ID.to_string(),
         failures: 0,
         last_failure: None,
+        calls_today: Some(0),
+        daily_limit: Some(100),
     };
     resp_tx.send(http_json_response(
         200,
@@ -817,6 +885,8 @@ async fn wake_cli_set_get_delete_roundtrip_hooks_and_local_refusals()
         set_by_device_id: DEVICE_ID.to_string(),
         failures: 12,
         last_failure: Some("http_4xx".to_string()),
+        calls_today: Some(12),
+        daily_limit: Some(100),
     };
     resp_tx.send(http_json_response(
         200,

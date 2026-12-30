@@ -177,8 +177,29 @@ const DROPPED_REMOVAL_CONFLICT_NON_RETRYABLE: &str = "When clearing a dropped st
 /// Release 0.1.29, for dropped staged removal warnings on CAS 409 retry and pruned commit logs.
 const DROPPED_REMOVAL_PRUNED_WARNING_HONEST: &str = "When a staged member removal's target epoch was pruned from the server commit log before reconciliation, the warning and `CONFLICT` error now state that `hgy` could not verify whether the removal was applied and direct you to `hgy group sync-mls` and `hgy group members` instead of claiming it was not applied.";
 
+/// Release 0.1.29, for `GET /v1/wake` and `PUT /v1/wake` daily call usage fields.
+const WAKE_VIEW_DAILY_USAGE: &str = "`WakeAddressViewDto` now includes optional `calls_today` and `daily_limit` showing today's wake calls (UTC, failed ones included, setup probes excluded) beside the daily limit. The count is kept in memory and starts again at `0` when hg restarts, and both fields are omitted in account exports and when hg can't read the count in time.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Route("inbox.get_wake"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: WAKE_VIEW_DAILY_USAGE,
+    },
+    Change {
+        item: Item::Route("inbox.put_wake"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: WAKE_VIEW_DAILY_USAGE,
+    },
+    Change {
+        item: Item::Command("wake get"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "Shows today's wake calls beside the daily limit (`Calls today: <used> of <limit> (UTC). The count starts again when hg restarts.`) when the server reports `calls_today` and `daily_limit`, and notes when today's limit is reached and waiting calls resume on the next UTC day.",
+    },
     Change {
         item: Item::Route("community.get_community"),
         version: "0.1.29",

@@ -351,12 +351,28 @@ pub fn format_wake_get_plain(view: &WakeAddressViewDto) -> String {
             ),
             None => format!("off since {off_date}. Run `hgy wake set` again."),
         };
-        return format!("Wake address: https://{safe_host}/… (off)\n{detail}");
+        let mut out = format!("Wake address: https://{safe_host}/… (off)\n{detail}");
+        if let (Some(used), Some(limit)) = (view.calls_today, view.daily_limit)
+            && used > 0
+        {
+            out.push_str(&format!(
+                "\nCalls today: {used} of {limit} (UTC). The count starts again when hg restarts."
+            ));
+        }
+        return out;
     }
 
     let set_date = format_utc_day_month_year(view.set_at_ms);
     let mut out =
         format!("Wake address: https://{safe_host}/… (on)\nSet {set_date} by {safe_dev}.");
+    if let (Some(used), Some(limit)) = (view.calls_today, view.daily_limit) {
+        out.push_str(&format!(
+            "\nCalls today: {used} of {limit} (UTC). The count starts again when hg restarts."
+        ));
+        if limit > 0 && used >= limit {
+            out.push_str(" Daily limit reached. Further wake calls wait until the next UTC day.");
+        }
+    }
     if view.failures > 0 {
         let plural = if view.failures == 1 { "" } else { "s" };
         out.push_str(&format!(

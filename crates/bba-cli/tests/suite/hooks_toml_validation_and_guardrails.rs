@@ -6025,6 +6025,8 @@ async fn async_uncached_pre_send_hook_and_hgy_passphrase_file_roundtrip_e2e()
                                 set_by_device_id: "dev_0000000000001".to_string(),
                                 failures: 0,
                                 last_failure: None,
+                                calls_today: Some(0),
+                                daily_limit: Some(100),
                             };
                             ("200 OK", serde_json::to_string(&dto).unwrap_or_default())
                         }
