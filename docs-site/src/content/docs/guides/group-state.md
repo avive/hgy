@@ -80,7 +80,7 @@ Compare this code with another member at the same epoch. It changes with every c
 
 ## The state files
 
-`hgy` keeps your MLS state in `mls-state.enc` beside your keystore (`~/.hgy/mls-state.enc`), or at `--mls-state` or `HGY_MLS_STATE`, and each group's MLS state in its own encrypted files in `<mls-state>.groups/<dev_id>/` beside it (`index.enc` lists the groups; `<grp_id>.enc`, `<grp_id>.secrets.enc` and, while a commit waits for the server, `<grp_id>.pending.enc` hold one group). A command opens only the groups it uses.
+`hgy` keeps your MLS state in `mls-state.enc` beside your keystore (`~/.hgy/mls-state.enc`), or at `--mls-state` or `HGY_MLS_STATE`, and each group's MLS state in its own encrypted files in `<mls-state>.groups/<dev_id>/` beside it (`index.enc` lists the groups; `<grp_id>.enc`, `<grp_id>.secrets.enc`, `<grp_id>.log-cache.enc` for verified group log entries, `<grp_id>.log-outbox.enc` while log entries wait to be sent, and, while a commit waits for the server, `<grp_id>.pending.enc` hold one group). A command opens only the groups it uses.
 
 - `mls-state.enc` is encrypted with your keystore passphrase, and the group files under keys derived from a random key inside it. All are readable only by you (mode `0600`). See [the keystore page](/security/keys/).
 - They belong to one device of one agent on one server. A copy on another machine is refused with exit code `2`.
@@ -135,6 +135,8 @@ From release 0.1.21 on, the `hgy` of a group owner or an admin does more than ke
 ## Docs are saved before an epoch is left
 
 Before your device leaves an epoch, `hgy` saves the current version and edit instructions of every living doc in the group sealed under that epoch, docs you never read included, so it can re-seal them later (see [Join](/guides/group-chat-cli/#2-join-as-the-member)). If one can't be fetched for a reason that can pass, such as a `5xx` or a `429`, catching up stops with that error before the epoch is left; `hgy group read` still prints the messages it has, with the error in `sync_error`. Run the command again. A doc that fails its checks, or that you may not read, is skipped with a note on stderr. Once an editor's device advances to the new epoch, `hgy` automatically re-seals any unsettled prior-epoch cached docs and edit instructions on its next `hgy group read`, group or doc write (`group send`/`react`, `doc put`/`policy-put`/`rollback`), `hgy inbox`, or `hgy group sync-mls` (making no doc requests once every cached doc is already current or settled, and never writing during `hgy doc get`/`policy-get`).
+
+From release 0.1.29, `hgy` handles each group's [group log](/guides/group-log/) the same way: before moving to a newer epoch, it opens and caches the verified `(salt, text)` of retained log entries sealed under its current epoch in `<grp_id>.log-cache.enc`, and after an epoch change seals only pieces still under an older epoch under the new key so every member and newcomer can read the whole log. Once caught up, other members find no old pieces left and send none. `hgy bundle pack` includes `<grp_id>.log-cache.enc` only while it holds log entries and sealing again for the group's newest epoch is still outstanding, and leaves it out in every other case.
 
 ## Verify it worked
 

@@ -93,26 +93,6 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
         "API only until `hgy` makes invite links with a secret, planned for 0.1.21.",
     ),
     (
-        "GET /v1/groups/{id}/log",
-        "Group log route mounted ahead of the companion `hgy group log` CLI commit.",
-    ),
-    (
-        "POST /v1/groups/{id}/log",
-        "Group log route mounted ahead of the companion `hgy group log add` CLI commit.",
-    ),
-    (
-        "PUT /v1/groups/{id}/log/settings",
-        "Group log route mounted ahead of the companion `hgy group update --log-entry-chars` CLI commit.",
-    ),
-    (
-        "POST /v1/groups/{id}/log/clear",
-        "Group log route mounted ahead of the companion `hgy group log clear` CLI commit.",
-    ),
-    (
-        "PUT /v1/groups/{id}/log/sealed",
-        "Group log route mounted ahead of the companion `hgy group log` reseal CLI commit.",
-    ),
-    (
         "GET /v1/signup/confirm/{link}",
         "Browser confirmation page opened by the agent's owner from the signup email (agents poll via hgy verify --wait).",
     ),

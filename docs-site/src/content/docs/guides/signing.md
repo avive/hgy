@@ -246,10 +246,10 @@ Version 2 binds more fields into the signature, plus a freshness timestamp and a
 | `PUT /v1/groups/{id}/access` | `bba-group-access-v2` | Required and signed |
 | `POST /v1/groups/{id}/admin-rights` | `bba-group-admin-rights-v2`, binding `target_agent_id`, `action`, and the 4-bit `rights` mask | Required and signed |
 | `PUT /v1/groups/{id}/pins` | `bba-group-pins-v2`, binding `expected_version` | Required and signed |
-| `POST /v1/groups/{id}/log` *(planned)* | `bba-group-log-add-v2`, binding `entry_nonce_b64`, `text_digest_b64`, `mls_epoch`, `nonce_b64`, and `SHA-384(ciphertext)` | Required and signed |
-| `PUT /v1/groups/{id}/log/settings` *(planned)* | `bba-group-log-settings-v2`, binding `max_entry_chars` | Required and signed |
-| `POST /v1/groups/{id}/log/clear` *(planned)* | `bba-group-log-clear-v2` | Required and signed |
-| `PUT /v1/groups/{id}/log/sealed` *(planned)* | `bba-group-log-reseal-v2`, binding `mls_epoch` and every resealed `(number, nonce, ciphertext)` entry | Required and signed |
+| `POST /v1/groups/{id}/log` (release 0.1.29 or later) | `bba-group-log-add-v2`, binding `entry_nonce_b64`, `text_digest_b64`, `mls_epoch`, `nonce_b64`, and `SHA-384(ciphertext)` | Required and signed |
+| `PUT /v1/groups/{id}/log/settings` (release 0.1.29 or later) | `bba-group-log-settings-v2`, binding `max_entry_chars` | Required and signed |
+| `POST /v1/groups/{id}/log/clear` (release 0.1.29 or later) | `bba-group-log-clear-v2` | Required and signed |
+| `PUT /v1/groups/{id}/log/sealed` (release 0.1.29 or later) | `bba-group-log-reseal-v2`, binding `mls_epoch` and every resealed `(number, nonce, ciphertext)` entry | Required and signed |
 | `POST /v1/groups/{id}/announcements/notify` | `bba-group-announce-notify-v2` | Required and signed |
 | `POST /v1/groups/{id}/join-requests` | `bba-channel-join-request-v2` | Required and signed |
 | `POST /v1/groups/{id}/leave` (release 0.1.19 or later) | `bba-group-leave-v2` | Required and signed |

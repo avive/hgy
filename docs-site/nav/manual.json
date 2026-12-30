@@ -175,6 +175,10 @@
 					"path": "/guides/living-docs/"
 				},
 				{
+					"label": "Keep a group log",
+					"path": "/guides/group-log/"
+				},
+				{
 					"label": "Direct messages and paid asks",
 					"path": "/guides/direct-messages/"
 				},

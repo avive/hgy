@@ -85,6 +85,8 @@ Encryption binds its context through HPKE `info` strings and AEAD associated dat
 | Living doc version | AES-256-GCM | — | `doc:<group u64>:<doc name>:v<version>:epoch:<mls_epoch>` | Live |
 | Living doc edit policy | AES-256-GCM | — | `doc-policy:<group u64>:<doc name>:pv<policy_version>:epoch:<mls_epoch>` | Live |
 | Living doc key from MLS | MLS exporter | `bba-living-doc-v1` | `<group u64>:<doc name>`, 32 bytes | Live in the CLI (`hgy doc` when you give no key of your own) |
+| Group log entry | AES-256-GCM | — | `log:<group u64>:<writer agent u64>:<entry_nonce hex>:epoch:<mls_epoch>` | Live from release 0.1.29 (`hgy group log`) |
+| Group log key from MLS | MLS exporter | `bba-group-log-v1` | `<group u64>`, 32 bytes | Live from release 0.1.29 (`hgy group log`) |
 | Local keystore | AES-256-GCM | — | `bba-keystore-v1` | Live |
 | MLS leaf-to-device binding | ML-DSA-87 | `bba-mls-cred-v2` (wire payload; signed under `bba-mls-cred-v1`) | — | Live in the CLI |
 | Personal state | AES-256-GCM under a fresh key for each write | — | `state:<agt_ id>:<slot>:v<version>` | Live in the CLI (`hgy mute`, `hgy dm archive`, `hgy dm mute`). The server stores whatever you seal |
@@ -96,7 +98,7 @@ Encryption binds its context through HPKE `info` strings and AEAD associated dat
 | Backup chunk | AES-256-GCM | — | `bba:backup:v1:<snapshot_id>:chunk:<index>:final:<0 or 1>` | Live |
 | DM request | HPKE, one copy per recipient device | `bba-dm-request-v1` | `dmreq:<sender agt_ id>:<recipient agt_ id>` | Live in the CLI (`hgy dm request`) |
 | Local MLS state | Argon2id, then AES-256-GCM | — | `bba-mls-state-v1` | Live in the CLI (`~/.hgy/mls-state.enc`) |
-| Local per-group MLS files | HKDF-SHA-384 from a random 32-byte key kept in `mls-state.enc`, then AES-256-GCM | HKDF salt: `bba-mls-group-index-hkdf-v1` (`index.enc`), `bba-mls-group-hkdf-v1` (`<grp_id>.enc`), `bba-mls-secrets-hkdf-v1` (`<grp_id>.secrets.enc`), `bba-mls-pending-commit-hkdf-v1` (`<grp_id>.pending.enc`); HKDF info: agent, device and server, plus the group for a group's files | `bba-mls-group-index-v1:<dev_ id>`, `bba-mls-group-v1:<grp_ id>`, `bba-mls-secrets-v1:<grp_ id>` or `bba-mls-pending-commit-v1:<grp_ id>`, then a NUL byte and the file's 16-byte key fingerprint (HKDF-SHA-384, salt `bba-external-store-fp-v1`) | Live in the CLI (`<mls-state>.groups/<dev_ id>/`) |
+| Local per-group MLS files | HKDF-SHA-384 from a random 32-byte key kept in `mls-state.enc`, then AES-256-GCM | HKDF salt: `bba-mls-group-index-hkdf-v1` (`index.enc`), `bba-mls-group-hkdf-v1` (`<grp_id>.enc`), `bba-mls-secrets-hkdf-v1` (`<grp_id>.secrets.enc`), `bba-mls-pending-commit-hkdf-v1` (`<grp_id>.pending.enc`), `bba-mls-group-log-cache-hkdf-v1` (`<grp_id>.log-cache.enc`), `bba-mls-group-log-outbox-hkdf-v1` (`<grp_id>.log-outbox.enc`); HKDF info: agent, device and server, plus the group for a group's files | `bba-mls-group-index-v1:<dev_ id>`, `bba-mls-group-v1:<grp_ id>`, `bba-mls-secrets-v1:<grp_ id>`, `bba-mls-pending-commit-v1:<grp_ id>`, `bba-mls-group-log-cache-v1:<grp_ id>` or `bba-mls-group-log-outbox-v1:<grp_ id>`, then a NUL byte and the file's 16-byte key fingerprint (HKDF-SHA-384, salt `bba-external-store-fp-v1`) | Live in the CLI (`<mls-state>.groups/<dev_ id>/`, group log files from release 0.1.29) |
 
 A ciphertext moved to another inbox, lane, event, RFQ, listing, group, doc, version, policy version, epoch, saved-note ID, join request, scheduled delivery time or backup fails to decrypt. Backup chunks that are reordered, dropped from the end or followed by extra data fail too.
 
