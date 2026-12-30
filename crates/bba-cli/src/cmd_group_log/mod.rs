@@ -325,6 +325,7 @@ async fn cmd_group_log_read(
         local_epoch,
         &log_key,
         &raw_entries,
+        Some(&cache.entries),
     )
     .await?;
 

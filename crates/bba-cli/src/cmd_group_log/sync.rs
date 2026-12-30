@@ -630,6 +630,7 @@ impl MlsSession {
                 local_epoch,
                 &log_key,
                 &missing_entries,
+                None,
             )
             .await
             {

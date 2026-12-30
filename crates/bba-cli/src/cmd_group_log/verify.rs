@@ -12,7 +12,7 @@ use crate::hooks_runtime::civil_from_days;
 use crate::key_check::judge::LeafVerdict;
 use crate::key_check::signers::{SignerCheck, SignerRefusal, Signers};
 use crate::message_sender::leaves_in;
-use crate::mls_state::LeftOutReason;
+use crate::mls_state::{GroupLogCacheEntryV1, LeftOutReason};
 use crate::mls_sync::MlsSession;
 use bba_crypto::{
     GroupLogAddV2SignInput, MlsGroup, canonical_group_log_add_v2_bytes, constant_time_eq_bytes,
@@ -23,7 +23,7 @@ use bba_proto::{
     GROUP_LOG_TEXT_DIGEST_BYTES, GroupLogEntryDto, IdKind, WIRE_PROTOCOL_VERSION_V2, b64_decode,
     parse_typed_id,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use zeroize::Zeroizing;
 
 /// Maximum permitted clock drift between the server's `created_at_ms` and the writer's
@@ -208,76 +208,119 @@ fn decode_and_open_one(
     channel_raw: u64,
     local_epoch: u64,
     log_key: &[u8; 32],
+    cached_entries: Option<&BTreeMap<u64, GroupLogCacheEntryV1>>,
 ) -> Pass1Entry {
-    if entry.mls_epoch < local_epoch {
-        return Pass1Entry::Done(LogEntryVerifyOutcome::OlderEpoch);
-    }
     if entry.mls_epoch > local_epoch {
         return Pass1Entry::Done(LogEntryVerifyOutcome::FutureEpoch(entry.mls_epoch));
     }
 
+    let is_older_epoch = entry.mls_epoch < local_epoch;
     let Ok(writer_agent_raw) = parse_typed_id(IdKind::Agent, &entry.writer_agent_id) else {
-        return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified {
-            broken_piece: false,
+        return Pass1Entry::Done(if is_older_epoch {
+            LogEntryVerifyOutcome::OlderEpoch
+        } else {
+            LogEntryVerifyOutcome::NotVerified {
+                broken_piece: false,
+            }
         });
     };
     let Ok(writer_device_raw) = parse_typed_id(IdKind::Device, &entry.writer_device_id) else {
-        return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified {
-            broken_piece: false,
+        return Pass1Entry::Done(if is_older_epoch {
+            LogEntryVerifyOutcome::OlderEpoch
+        } else {
+            LogEntryVerifyOutcome::NotVerified {
+                broken_piece: false,
+            }
         });
     };
 
     let Ok(entry_nonce_vec) = b64_decode(&entry.entry_nonce_b64) else {
-        return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified {
-            broken_piece: false,
+        return Pass1Entry::Done(if is_older_epoch {
+            LogEntryVerifyOutcome::OlderEpoch
+        } else {
+            LogEntryVerifyOutcome::NotVerified {
+                broken_piece: false,
+            }
         });
     };
     let Ok(entry_nonce): Result<[u8; GROUP_LOG_ENTRY_NONCE_BYTES], _> = entry_nonce_vec.try_into()
     else {
-        return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified {
-            broken_piece: false,
+        return Pass1Entry::Done(if is_older_epoch {
+            LogEntryVerifyOutcome::OlderEpoch
+        } else {
+            LogEntryVerifyOutcome::NotVerified {
+                broken_piece: false,
+            }
         });
     };
 
     let Ok(text_digest_vec) = b64_decode(&entry.text_digest_b64) else {
-        return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified {
-            broken_piece: false,
+        return Pass1Entry::Done(if is_older_epoch {
+            LogEntryVerifyOutcome::OlderEpoch
+        } else {
+            LogEntryVerifyOutcome::NotVerified {
+                broken_piece: false,
+            }
         });
     };
     let Ok(text_digest): Result<[u8; GROUP_LOG_TEXT_DIGEST_BYTES], _> = text_digest_vec.try_into()
     else {
-        return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified {
-            broken_piece: false,
+        return Pass1Entry::Done(if is_older_epoch {
+            LogEntryVerifyOutcome::OlderEpoch
+        } else {
+            LogEntryVerifyOutcome::NotVerified {
+                broken_piece: false,
+            }
         });
     };
 
-    let Ok(aead_nonce_vec) = b64_decode(&entry.nonce_b64) else {
-        return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified { broken_piece: true });
-    };
-    let Ok(aead_nonce): Result<[u8; GROUP_LOG_AEAD_NONCE_BYTES], _> = aead_nonce_vec.try_into()
-    else {
-        return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified { broken_piece: true });
-    };
+    let (salt, raw_text) = if is_older_epoch {
+        // Older-epoch rows cannot be opened with the current epoch key, so only a matching local
+        // verified copy (same number, writer, entry_nonce, text_digest, and valid digest) stands
+        // in for opening the piece; signature and certificate checks still run in Pass 2 so the
+        // entry gets its real status (`verified`, `writer_unchecked`, or `not_verified`).
+        let Some(cached) = cached_entries.and_then(|map| map.get(&entry.number)) else {
+            return Pass1Entry::Done(LogEntryVerifyOutcome::OlderEpoch);
+        };
+        if cached.number != entry.number
+            || cached.writer_agent_id != writer_agent_raw
+            || cached.entry_nonce != entry_nonce
+            || !constant_time_eq_bytes(&cached.text_digest, &text_digest)
+            || !cached.matches_text_digest()
+        {
+            return Pass1Entry::Done(LogEntryVerifyOutcome::OlderEpoch);
+        }
+        (cached.salt, cached.raw_text.clone())
+    } else {
+        let Ok(aead_nonce_vec) = b64_decode(&entry.nonce_b64) else {
+            return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified { broken_piece: true });
+        };
+        let Ok(aead_nonce): Result<[u8; GROUP_LOG_AEAD_NONCE_BYTES], _> = aead_nonce_vec.try_into()
+        else {
+            return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified { broken_piece: true });
+        };
 
-    let Ok(ciphertext) = b64_decode(&entry.ciphertext_b64) else {
-        return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified { broken_piece: true });
-    };
+        let Ok(ciphertext) = b64_decode(&entry.ciphertext_b64) else {
+            return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified { broken_piece: true });
+        };
 
-    let Ok((salt, raw_text)) = open_group_log_entry(
-        log_key,
-        channel_raw,
-        writer_agent_raw,
-        &entry_nonce,
-        entry.mls_epoch,
-        &aead_nonce,
-        &ciphertext,
-    ) else {
-        return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified { broken_piece: true });
+        let Ok((salt, raw_text)) = open_group_log_entry(
+            log_key,
+            channel_raw,
+            writer_agent_raw,
+            &entry_nonce,
+            entry.mls_epoch,
+            &aead_nonce,
+            &ciphertext,
+        ) else {
+            return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified { broken_piece: true });
+        };
+        let computed = group_log_text_digest_sha384(&salt, &raw_text);
+        if !constant_time_eq_bytes(&computed, &text_digest) {
+            return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified { broken_piece: true });
+        }
+        (salt, raw_text)
     };
-    let computed = group_log_text_digest_sha384(&salt, &raw_text);
-    if !constant_time_eq_bytes(&computed, &text_digest) {
-        return Pass1Entry::Done(LogEntryVerifyOutcome::NotVerified { broken_piece: true });
-    }
 
     if entry.signed.protocol_version != WIRE_PROTOCOL_VERSION_V2
         || entry.signed.signature_suite != CipherSuiteId::MlDsa87
@@ -361,20 +404,32 @@ pub(crate) async fn verify_log_entries_batch(
     local_epoch: u64,
     log_key: &[u8; 32],
     entries: &[GroupLogEntryDto],
+    cached_entries: Option<&BTreeMap<u64, GroupLogCacheEntryV1>>,
 ) -> Result<Vec<LogEntryVerifyOutcome>, CliError> {
     if entries.is_empty() {
         return Ok(Vec::new());
     }
 
-    // Pass 1: decode, open AEAD, and verify `SHA-384(salt || raw_text)` for all entries in one
-    // blocking worker call.
+    // Pass 1: decode, open AEAD (or substitute a matching local verified copy for older-epoch
+    // rows), and verify `SHA-384(salt || raw_text)` for all entries in one blocking worker call.
     let key_copy = Zeroizing::new(*log_key);
     let owned_entries = entries.to_vec();
+    let older_cache: Option<BTreeMap<u64, GroupLogCacheEntryV1>> = cached_entries
+        .filter(|map| !map.is_empty() && owned_entries.iter().any(|e| e.mls_epoch < local_epoch))
+        .cloned();
     let pass1: Vec<Pass1Entry> =
         run_blocking("open and digest-check group log entries", move || {
             Ok(owned_entries
                 .iter()
-                .map(|entry| decode_and_open_one(entry, channel_raw, local_epoch, &key_copy))
+                .map(|entry| {
+                    decode_and_open_one(
+                        entry,
+                        channel_raw,
+                        local_epoch,
+                        &key_copy,
+                        older_cache.as_ref(),
+                    )
+                })
                 .collect())
         })
         .await?;

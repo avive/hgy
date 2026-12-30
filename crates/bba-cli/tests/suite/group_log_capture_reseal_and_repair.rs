@@ -2861,6 +2861,339 @@ async fn bundle_unconfirmed_epoch_defers_reseal_and_repair_across_add_and_remove
 }
 
 #[tokio::test]
+async fn older_epoch_log_entries_display_from_verified_local_copy_preserving_sig_status()
+-> Result<(), Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server_url = format!("http://127.0.0.1:{port}");
+
+    let group_raw = 8106u64;
+    let group_id = format_typed_id(IdKind::Channel, group_raw);
+
+    let (alice_dir, alice_ks_path, alice) = make_agent(2501, 3501, "alice", &server_url)?;
+    let (bob_dir, bob_ks_path, bob) = make_agent(2502, 3502, "bob", &server_url)?;
+
+    let alice_mls_path = resolve_mls_state_path(None, &alice_ks_path);
+    let open_infos = make_open_groups(
+        &alice_mls_path,
+        PASS,
+        &server_url,
+        &alice.ks,
+        &[],
+        std::slice::from_ref(&group_id),
+    )?;
+    let epoch0_gi = open_infos.into_iter().next().expect("epoch 0 group info");
+
+    let alice_aid = alice.aid.clone();
+    let bob_aid = bob.aid.clone();
+
+    let mut agents = HashMap::new();
+    agents.insert(alice.aid.clone(), alice);
+    agents.insert(bob.aid.clone(), bob);
+
+    let mut server = MockResealServer {
+        group_id: group_id.clone(),
+        group_raw,
+        owner_aid: alice_aid.clone(),
+        agents,
+        challenges: HashMap::new(),
+        sessions: HashMap::new(),
+        members: vec![alice_aid.clone()],
+        mls_epoch: 0,
+        group_info: epoch0_gi,
+        commits: Vec::new(),
+        log_entries: Vec::new(),
+        max_entry_chars: 500,
+        fail_next_unread_meta_503: false,
+        fail_next_commit_503: false,
+        accept_and_return_503_next_commit: false,
+        fail_get_commits_503: false,
+        fail_reseal_503: false,
+        device_state_gens: HashMap::new(),
+        key_packages: HashMap::new(),
+        welcomes: HashMap::new(),
+        next_welcome_seq: 0,
+        unread_meta_hits: 0,
+        get_log_hits: 0,
+        get_log_queries: Vec::new(),
+        reseal_requests: Vec::new(),
+        event_trace: Vec::new(),
+    };
+
+    let bundles_dir = temp_dir("gl-local-copy-bundles")?;
+
+    // Bob uploads KeyPackages; Alice enrolls in bundle mode and writes 3 entries at epoch 0.
+    let out = run_hgy(
+        &bob_dir,
+        &bob_ks_path,
+        &server_url,
+        &["group", "sync-mls"],
+        &mut server,
+        &listener,
+    )
+    .await?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let b0 = bundles_dir.join("alice-0.hgbundle");
+    for args in [
+        vec!["bundle", "pack", "--first", "--out", b0.to_str().unwrap()],
+        vec!["bundle", "unpack", "--in", b0.to_str().unwrap()],
+        vec!["group", "sync-mls", "--bookkeeping-only"],
+        vec!["group", "read", &group_id, "--unread"],
+    ] {
+        let out = run_hgy(
+            &alice_dir,
+            &alice_ks_path,
+            &server_url,
+            &args,
+            &mut server,
+            &listener,
+        )
+        .await?;
+        assert!(
+            out.status.success(),
+            "setup {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    for body in [
+        "DECISION: local copy one",
+        "FOUND: local copy two",
+        "TASK: local copy three",
+    ] {
+        let out = run_hgy(
+            &alice_dir,
+            &alice_ks_path,
+            &server_url,
+            &["group", "log", "add", &group_id, "--body", body],
+            &mut server,
+            &listener,
+        )
+        .await?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert_eq!(server.log_entries.len(), 3);
+
+    // Alice adds Bob (`0 -> 1`). Epoch 1 is unconfirmed on Alice's bundle home, so all 3 entries
+    // stay sealed under epoch 0 on the server.
+    let reseals_before = server.reseal_requests.len();
+    let out = run_hgy(
+        &alice_dir,
+        &alice_ks_path,
+        &server_url,
+        &["group", "add-member", &group_id, "--agent", &bob_aid],
+        &mut server,
+        &listener,
+    )
+    .await?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(server.mls_epoch, 1);
+    assert_eq!(server.reseal_requests.len(), reseals_before);
+    assert!(server.log_entries.iter().all(|e| e.mls_epoch == 0));
+
+    // 1. Before pack: Alice's own `hgy group log` (text and `--json`) prints all 3 entries from
+    //    her verified local copy with status `verified` and sends ZERO `PUT /log/sealed`.
+    let alice_text = run_hgy(
+        &alice_dir,
+        &alice_ks_path,
+        &server_url,
+        &["group", "log", &group_id],
+        &mut server,
+        &listener,
+    )
+    .await?;
+    assert!(
+        alice_text.status.success(),
+        "{}",
+        String::from_utf8_lossy(&alice_text.stderr)
+    );
+    let alice_text_out = String::from_utf8_lossy(&alice_text.stdout);
+    assert!(
+        alice_text_out.contains("DECISION: local copy one"),
+        "{alice_text_out}"
+    );
+    assert!(
+        alice_text_out.contains("FOUND: local copy two"),
+        "{alice_text_out}"
+    );
+    assert!(
+        alice_text_out.contains("TASK: local copy three"),
+        "{alice_text_out}"
+    );
+    assert!(
+        !alice_text_out.contains("not readable yet"),
+        "{alice_text_out}"
+    );
+    assert_eq!(server.reseal_requests.len(), reseals_before);
+
+    let alice_json = run_hgy(
+        &alice_dir,
+        &alice_ks_path,
+        &server_url,
+        &["group", "log", &group_id, "--json"],
+        &mut server,
+        &listener,
+    )
+    .await?;
+    assert!(
+        alice_json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&alice_json.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&alice_json.stdout)?;
+    let entries = parsed["entries"].as_array().expect("entries array");
+    assert_eq!(entries.len(), 3);
+    for (i, expected_sub) in [
+        "DECISION: local copy one",
+        "FOUND: local copy two",
+        "TASK: local copy three",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(entries[i]["status"], "verified", "entry {}", i + 1);
+        assert!(
+            entries[i]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains(expected_sub) && t.contains("<bba-untrusted-data")),
+            "entry {} text must be fenced: {}",
+            i + 1,
+            entries[i]
+        );
+    }
+
+    // 2. Server-row checks still apply when reading from local copy:
+    //    - Drifted `created_at_ms` on #1 surfaces `time_not_confirmed: true`.
+    //    - Altered `entry_nonce_b64` on #2 fails identity match -> stays `not_readable_yet`!
+    //    - Corrupt signature on #3 fails Pass 2 -> `not_verified` with `broken_piece: false` (no repair)!
+    let saved_entries = server.log_entries.clone();
+    server.log_entries[0].created_at_ms = server.log_entries[0].signed.signed_at_ms + 600_000;
+    {
+        let mut bad_nonce = b64_decode(&server.log_entries[1].entry_nonce_b64)?;
+        bad_nonce[0] ^= 0x01;
+        server.log_entries[1].entry_nonce_b64 = b64_encode(&bad_nonce);
+    }
+    {
+        let mut bad_sig = b64_decode(&server.log_entries[2].signed.signature_b64)?;
+        bad_sig[0] ^= 0xFF;
+        server.log_entries[2].signed.signature_b64 = b64_encode(&bad_sig);
+    }
+    let alice_edge = run_hgy(
+        &alice_dir,
+        &alice_ks_path,
+        &server_url,
+        &["group", "log", &group_id, "--json"],
+        &mut server,
+        &listener,
+    )
+    .await?;
+    assert!(alice_edge.status.success());
+    let edge_json: Value = serde_json::from_slice(&alice_edge.stdout)?;
+    let edge_entries = edge_json["entries"].as_array().expect("entries");
+    assert_eq!(edge_entries[0]["status"], "verified");
+    assert_eq!(edge_entries[0]["time_not_confirmed"], true);
+    assert_eq!(edge_entries[1]["status"], "not_readable_yet");
+    assert!(edge_entries[1].get("text").is_none());
+    assert_eq!(edge_entries[2]["status"], "not_verified");
+    assert_eq!(edge_entries[2]["broken_piece"], false);
+    assert_eq!(server.reseal_requests.len(), reseals_before);
+    server.log_entries = saved_entries;
+
+    // 3. Newcomer Bob (no local copy) sees all 3 as `not readable yet` before Alice packs/unpacks.
+    let bob_before = run_hgy(
+        &bob_dir,
+        &bob_ks_path,
+        &server_url,
+        &["group", "log", &group_id],
+        &mut server,
+        &listener,
+    )
+    .await?;
+    assert!(bob_before.status.success());
+    let bob_before_out = String::from_utf8_lossy(&bob_before.stdout);
+    assert_eq!(
+        bob_before_out
+            .matches("· not readable yet: waiting for a member to seal it again")
+            .count(),
+        3,
+        "{bob_before_out}"
+    );
+
+    // 4. Alice packs, unpacks into a clean home, and reads the group -> reseals all 3 to epoch 1;
+    //    both Alice and Bob now read all 3 as `verified`.
+    let b1 = bundles_dir.join("alice-1.hgbundle");
+    let out = run_hgy(
+        &alice_dir,
+        &alice_ks_path,
+        &server_url,
+        &["bundle", "pack", "--out", b1.to_str().unwrap()],
+        &mut server,
+        &listener,
+    )
+    .await?;
+    assert!(out.status.success());
+    assert!(bundle_contains_log_cache(&b1, &group_id));
+
+    let alice_fresh = temp_dir("gl-local-copy-alice-fresh")?;
+    let alice_fresh_ks = alice_fresh.join("keystore.json");
+    copy_keystore_0600(&alice_ks_path, &alice_fresh_ks)?;
+    let out = run_hgy(
+        &alice_fresh,
+        &alice_fresh_ks,
+        &server_url,
+        &["bundle", "unpack", "--in", b1.to_str().unwrap()],
+        &mut server,
+        &listener,
+    )
+    .await?;
+    assert!(out.status.success());
+    let out = run_hgy(
+        &alice_fresh,
+        &alice_fresh_ks,
+        &server_url,
+        &["group", "read", &group_id, "--unread"],
+        &mut server,
+        &listener,
+    )
+    .await?;
+    assert!(out.status.success());
+    assert!(server.log_entries.iter().all(|e| e.mls_epoch == 1));
+
+    for (dir, ks) in [(&alice_fresh, &alice_fresh_ks), (&bob_dir, &bob_ks_path)] {
+        let out = run_hgy(
+            dir,
+            ks,
+            &server_url,
+            &["group", "log", &group_id, "--json"],
+            &mut server,
+            &listener,
+        )
+        .await?;
+        assert!(out.status.success());
+        let v: Value = serde_json::from_slice(&out.stdout)?;
+        let items = v["entries"].as_array().expect("entries");
+        assert_eq!(items.len(), 3);
+        assert!(items.iter().all(|e| e["status"] == "verified"));
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn multi_commit_catch_up_page_scans_unread_meta_at_most_once()
 -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
