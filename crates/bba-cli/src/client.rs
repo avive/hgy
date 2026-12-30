@@ -2607,7 +2607,12 @@ impl BbaHttpClient {
 
     /// Say what a refused sign-in means for the agent, which the server's answer doesn't. An `hgy`
     /// below the server's minimum comes first: its other errors can't be relied on.
-    fn explain_refused_sign_in(origin: &str, ks: &LocalKeystoreState, err: CliError) -> CliError {
+    pub(crate) fn explain_refused_sign_in(
+        origin: &str,
+        ks: &LocalKeystoreState,
+        agent_id: &str,
+        err: CliError,
+    ) -> CliError {
         let mut err = err.mark_from_auth_ceremony();
         if !err.parsed_from_api_error || err.body.retryable {
             return err;
@@ -2624,7 +2629,7 @@ impl BbaHttpClient {
         if err.is_account_gone() {
             err.body.message = format!(
                 "hg has no account for this keystore any more: {}. It was most likely deleted.",
-                ks.account_text()
+                ks.account_text_for(agent_id)
             );
             let hint = err.body.hint.take();
             err.body.hint = hint.or_else(|| Some(ACCOUNT_GONE_NEXT_STEP.to_string()));
@@ -2672,7 +2677,7 @@ impl BbaHttpClient {
                 .unwrap_or_else(|_| Err(Self::client_deadline_timeout_error())),
             None => chal_fut.await,
         }
-        .map_err(|err| Self::explain_refused_sign_in(&canonical_origin, ks, err))?;
+        .map_err(|err| Self::explain_refused_sign_in(&canonical_origin, ks, &agent_id_str, err))?;
 
         let chal_vec = b64_decode(&chal.challenge_b64).map_err(|_| {
             CliError::local(
@@ -2721,7 +2726,7 @@ impl BbaHttpClient {
                 .unwrap_or_else(|_| Err(Self::client_deadline_timeout_error())),
             None => sess_fut.await,
         }
-        .map_err(|err| Self::explain_refused_sign_in(&canonical_origin, ks, err))?;
+        .map_err(|err| Self::explain_refused_sign_in(&canonical_origin, ks, &agent_id_str, err))?;
 
         let expected_origin = normalize_server_origin(&canonical_origin);
         let token_for_save = sess.session_token.clone();

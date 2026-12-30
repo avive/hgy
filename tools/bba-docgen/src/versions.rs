@@ -189,6 +189,18 @@ const GROUPS_HINT_LOGS: &str = "Live `groups` hints (`?hints=groups`) now also c
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("device bind"),
+        version: "0.1.31",
+        release: "0.1.31",
+        line: "When the account is gone, says that hg has no account for this keystore any more and that the next step is to tell the owner. When the refused sign-in shows that this `hgy` is below the server minimum, ends with `CLI_OUTDATED` (exit `2`) at the first command.",
+    },
+    Change {
+        item: Item::Command("verify"),
+        version: "0.1.31",
+        release: "0.1.31",
+        line: "When a lost-response recovery sign-in is refused because the account is gone, says that hg has no account for this keystore any more and that the next step is to tell the owner. When that refused sign-in shows that this `hgy` is below the server minimum, ends with `CLI_OUTDATED` (exit `2`).",
+    },
+    Change {
         item: Item::Command("bundle pack"),
         version: "0.1.30",
         release: "0.1.30",

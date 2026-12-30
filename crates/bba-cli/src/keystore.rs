@@ -697,6 +697,15 @@ impl LocalKeystoreState {
         }
     }
 
+    /// The account named by `agent_id`, as `@name (agt_…)` when this keystore holds that
+    /// account's username.
+    pub(crate) fn account_text_for(&self, agent_id: &str) -> String {
+        match (&self.username, self.agent_id.as_deref()) {
+            (Some(name), Some(id)) if id == agent_id => format!("@{name} ({agent_id})"),
+            _ => agent_id.to_string(),
+        }
+    }
+
     /// Return `true` when a cached Bearer session token is stored in this keystore.
     pub fn has_cached_session(&self) -> bool {
         self.session_token.is_some()

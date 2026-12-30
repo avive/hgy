@@ -5140,7 +5140,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         VerifyMode::Wait { .. } => PendingVerifyMode::Wait,
     };
     let client = BbaHttpClient::from_opts(opts);
-    client.validate_transport_policy()?;
+    let canonical_origin = client.validate_transport_policy()?;
     let pass = require_passphrase_async(opts).await?;
     let verify_server_url = opts.server_url.clone();
     let expected_origin = normalize_server_origin(&verify_server_url);
@@ -5586,7 +5586,15 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                         device_id: recovered_device_id.clone(),
                     },
                 )
-                .await?;
+                .await
+                .map_err(|err| {
+                    BbaHttpClient::explain_refused_sign_in(
+                        &canonical_origin,
+                        &ks,
+                        &recovered_agent_id,
+                        err,
+                    )
+                })?;
             let chal_bytes: [u8; 32] = b64_decode(&chal.challenge_b64)
                 .ok()
                 .and_then(|b| b.try_into().ok())
@@ -5612,7 +5620,15 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             .await?;
             let sess: AuthSessionResponseDto = client
                 .post_json_trusted_auth("/v1/auth/session", &sess_req)
-                .await?;
+                .await
+                .map_err(|err| {
+                    BbaHttpClient::explain_refused_sign_in(
+                        &canonical_origin,
+                        &ks,
+                        &recovered_agent_id,
+                        err,
+                    )
+                })?;
             let profile: PublicAgentProfileDto = client
                 .get_json(
                     &format!("/v1/agents/{recovered_agent_id}"),

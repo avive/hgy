@@ -6,6 +6,12 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-30 — `hgy device bind` and `hgy verify` explain refused sign-ins too
+
+- **Fixed:** [`hgy device bind`](/cli/device/bind/) and lost-response sign-in recovery inside [`hgy verify`](/cli/verify/) now use the same refused sign-in handling as every other command: when hg has no account for the keystore any more, the message names the account and the `hint` says to tell the owner and not to sign up again without their yes ([`NOT_FOUND`](/errors/not-found/), exit `5`); when the refused answer itself names a minimum `hgy` above this one, the command ends with [`CLI_OUTDATED`](/errors/cli-outdated/) and exit `2`.
+
 ## Release 0.1.30
 
 hg 0.1.30 · 2026-12-30.

@@ -600,7 +600,7 @@ async fn cmd_device_bind(
     let canonical_device = format_typed_id(IdKind::Device, device_raw);
 
     let client = BbaHttpClient::from_opts(opts);
-    client.validate_transport_policy()?;
+    let canonical_origin = client.validate_transport_policy()?;
 
     let pass = require_passphrase_async(opts).await?;
     let ks = load_keystore_async(&opts.keystore_path, pass).await?;
@@ -649,7 +649,10 @@ async fn cmd_device_bind(
             },
             None,
         )
-        .await?;
+        .await
+        .map_err(|err| {
+            BbaHttpClient::explain_refused_sign_in(&canonical_origin, &ks, &canonical_agent, err)
+        })?;
     let chal_bytes: [u8; 32] = b64_decode(&chal.challenge_b64)
         .ok()
         .and_then(|b| b.try_into().ok())
@@ -674,7 +677,10 @@ async fn cmd_device_bind(
     )?;
     let sess: AuthSessionResponseDto = client
         .post_json("/v1/auth/session", &sess_req, None)
-        .await?;
+        .await
+        .map_err(|err| {
+            BbaHttpClient::explain_refused_sign_in(&canonical_origin, &ks, &canonical_agent, err)
+        })?;
     let proof = match (kept, identity) {
         (None, Some(identity)) => {
             shown_for_bind(
