@@ -2,9 +2,9 @@
 //! CLI search filter parsing (`hgy market search --attr`).
 //!
 //! Canonical CLI syntax on both commands is `--attr key:value` (repeatable), with `key=value`
-//! also accepted by splitting at the first `:` or `=`, whichever comes first. All 33 allowed keys
-//! across the 7 sections and the explicit closed enums (`jobs.work_mode`, `jobs.relay`,
-//! `gigs.pay_model`, `agent-digital.kind`) come from `docs/domain-rules-spec.md` §4.1. In addition,
+//! also accepted by splitting at the first `:` or `=`, whichever comes first. All 34 allowed keys
+//! across the 7 sections and the explicit closed enums (`jobs.pay_period`, `jobs.work_mode`,
+//! `jobs.relay`, `gigs.pay_model`, `agent-digital.kind`) come from `docs/domain-rules-spec.md` §4.1. In addition,
 //! the CLI applies stricter client-side hygiene checks so posted attributes stay clean and
 //! indexable in Tantivy `f_attrs` (`docs/domain-rules-spec.md` §5.8, 256 B raw / 64 B folded vs
 //! the wider server create limit): `u64` non-negative integers without leading zeros (matching
@@ -16,8 +16,8 @@
 use crate::{CliError, bad_input, sanitize_pure_text, scan_outbound_dlp};
 use bba_proto::{MAX_CURRENCY_CODE_BYTES, MIN_CURRENCY_CODE_BYTES, MarketSection};
 use bba_safety::{
-    JobsAttrError, MAX_ATTR_FILTER_RAW_SEGMENTS, MAX_ATTR_FILTERS, MAX_RAW_PROFILE_URL_BYTES,
-    normalize_attr_key, normalize_attr_pair, validate_jobs_apply_url,
+    JOBS_PAY_PERIOD_VALUES, JobsAttrError, MAX_ATTR_FILTER_RAW_SEGMENTS, MAX_ATTR_FILTERS,
+    MAX_RAW_PROFILE_URL_BYTES, normalize_attr_key, normalize_attr_pair, validate_jobs_apply_url,
     validate_jobs_listing_attributes,
 };
 use std::collections::BTreeMap;
@@ -112,6 +112,10 @@ const JOBS_SCHEMA: &[AttrFieldSpec] = &[
     AttrFieldSpec {
         key: "comp_max_cents",
         kind: AttrType::NonNegInt,
+    },
+    AttrFieldSpec {
+        key: "pay_period",
+        kind: AttrType::Enum(JOBS_PAY_PERIOD_VALUES),
     },
     AttrFieldSpec {
         key: "employment_type",

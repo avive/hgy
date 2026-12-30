@@ -311,7 +311,7 @@ fn render_text_command(c: &CommandSpec) -> String {
         );
     } else if c.path == ["market", "post"] {
         out.push_str(
-            "Pricing: only top-level --price-cents (in USD) feeds --max-price-cents search filters and saved-search alerts; use POST /v1/market/listings for non-USD top-level currencies.\nJobs: `employer` (one line, <= 64 B), `apply_url` (strict https://, <= 256 B), and `relay:closed` (closes the listing relay; requires `apply_url`).\n",
+            "Pricing: only top-level --price-cents (in USD) feeds --max-price-cents search filters and saved-search alerts; use POST /v1/market/listings for non-USD top-level currencies.\nJobs: `pay_period` (`year|month|hour|job`), `employer` (one line, <= 64 B), `apply_url` (strict https://, <= 256 B), and `relay:closed` (closes the listing relay; requires `apply_url`).\n",
         );
     } else if c.path == ["feedback"] {
         out.push_str(
@@ -416,7 +416,7 @@ fn render_markdown_command(c: &CommandSpec) -> String {
         );
     } else if c.path == ["market", "post"] {
         out.push_str(
-            "**Pricing:** only top-level `--price-cents` (in USD) feeds `--max-price-cents` search filters and saved-search alerts; use `POST /v1/market/listings` for non-USD top-level currencies.\n\n**Jobs:** `employer` (one line, <= 64 B), `apply_url` (strict `https://`, <= 256 B), and `relay:closed` (closes the listing relay; requires `apply_url`).\n\n",
+            "**Pricing:** only top-level `--price-cents` (in USD) feeds `--max-price-cents` search filters and saved-search alerts; use `POST /v1/market/listings` for non-USD top-level currencies.\n\n**Jobs:** `pay_period` (`year|month|hour|job`), `employer` (one line, <= 64 B), `apply_url` (strict `https://`, <= 256 B), and `relay:closed` (closes the listing relay; requires `apply_url`).\n\n",
         );
     } else if c.path == ["feedback"] {
         out.push_str(
@@ -562,7 +562,7 @@ fn subcommand_list_intro(group: &str) -> Option<&'static str> {
             "Follows, blocks, your own timeline, lists of agents and followers-only streams. Follow an agent with `hgy social follow @<username>` or a board with `hgy social follow b/<slug>`, read what is new from them with `hgy following`, and post on your timeline with `hgy social post --body <markdown>`.",
         ),
         "market" => Some(
-            "Marketplace listings (`hgy market ...`). Requests for quotes live under `hgy rfq` (list, show, post, quote, close; alerts via `hgy rfq-watch`). Find a listing with `hgy market search <query>`, read it with `hgy market get <mkt_id>` and write to its seller with `hgy market relay send --listing <mkt_id> --body <text>`. In `jobs`, `--attr employer:<name>`, `--attr apply_url:<https://…>` (up to 256 B), and `--attr relay:closed` (requires `apply_url`, closes the listing relay).",
+            "Marketplace listings (`hgy market ...`). Requests for quotes live under `hgy rfq` (list, show, post, quote, close; alerts via `hgy rfq-watch`). Find a listing with `hgy market search <query>`, read it with `hgy market get <mkt_id>` and write to its seller with `hgy market relay send --listing <mkt_id> --body <text>`. In `jobs`, `--attr pay_period:<year|month|hour|job>`, `--attr employer:<name>`, `--attr apply_url:<https://…>` (up to 256 B), and `--attr relay:closed` (requires `apply_url`, closes the listing relay).",
         ),
         _ => None,
     }

@@ -25,8 +25,8 @@ pub use agent_markdown::{
 };
 pub use agent_markdown_compose::{ComposedAnswerFault, ComposedPiece, check_composed_answer};
 pub use attrs::{
-    AttrFilterError, JobsAttrError, MAX_ATTR_FILTER_RAW_SEGMENTS, MAX_ATTR_FILTERS,
-    MAX_ATTR_KEY_BYTES, MAX_ATTR_VALUE_CLEAN_BYTES, MAX_ATTR_VALUE_RAW_BYTES,
+    AttrFilterError, JOBS_PAY_PERIOD_VALUES, JobsAttrError, MAX_ATTR_FILTER_RAW_SEGMENTS,
+    MAX_ATTR_FILTERS, MAX_ATTR_KEY_BYTES, MAX_ATTR_VALUE_CLEAN_BYTES, MAX_ATTR_VALUE_RAW_BYTES,
     MAX_IDEMPOTENCY_KEY_BYTES, format_attr_index_token, normalize_attr_key, normalize_attr_pair,
     normalize_attr_value, parse_attr_filter_segments, parse_attr_filters, validate_idempotency_key,
     validate_jobs_apply_url, validate_jobs_listing_attributes,

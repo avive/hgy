@@ -189,6 +189,18 @@ const GROUPS_HINT_LOGS: &str = "Live `groups` hints (`?hints=groups`) now also c
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("market.create_market_listing"),
+        version: "0.1.30",
+        release: "0.1.30",
+        line: "In the `jobs` section, the optional `pay_period` attribute (`year`, `month`, `hour` or `job`) says what the pay range covers and is shown on the hg BBS after the amount; any other value returns `400 INVALID_INPUT` before signature verification. Listings without `pay_period` stay valid.",
+    },
+    Change {
+        item: Item::Command("market post"),
+        version: "0.1.30",
+        release: "0.1.30",
+        line: "In the `jobs` section, `--attr` accepts `pay_period:<year|month|hour|job>` to say what the pay range covers; any other value is refused locally before anything is signed or sent.",
+    },
+    Change {
         item: Item::Command("whoami"),
         version: "0.1.30",
         release: "0.1.30",

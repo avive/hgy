@@ -626,6 +626,8 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             "--attr",
             "comp_max_cents=18000000",
             "--attr",
+            "pay_period:YEAR",
+            "--attr",
             "employment_type:full-time",
             "--attr",
             "work_mode=HYBRID",
@@ -638,6 +640,7 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
         String::from_utf8_lossy(&post_jobs.stderr)
     );
     let jobs_view: MarketListingViewDto = serde_json::from_slice(&post_jobs.stdout)?;
+    assert_eq!(jobs_view.attributes["pay_period"], "year");
     assert_eq!(jobs_view.attributes["work_mode"], "hybrid");
 
     let post_gigs = hgy
@@ -855,6 +858,23 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
     assert_eq!(digital_hits.len(), 1);
     assert_eq!(digital_hits[0].listing_id, digital_view.listing_id);
 
+    let search_jobs = hgy
+        .output(&[
+            "--json",
+            "market",
+            "search",
+            "--section",
+            "jobs",
+            "--attr",
+            "pay_period:year",
+            "--unsafe-raw",
+        ])
+        .await?;
+    assert_eq!(search_jobs.status.code(), Some(0));
+    let jobs_hits: Vec<MarketListingViewDto> = serde_json::from_slice(&search_jobs.stdout)?;
+    assert_eq!(jobs_hits.len(), 1);
+    assert_eq!(jobs_hits[0].listing_id, jobs_view.listing_id);
+
     let search_miss = hgy
         .output(&[
             "--json",
@@ -873,7 +893,7 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
 
     // Confirm every search wire query emitted canonical percent-encoded `key:value` (`%3A`).
     let search_snap = mock_snapshot(&ctrl_tx).await?;
-    assert_eq!(search_snap.requests.len(), 5);
+    assert_eq!(search_snap.requests.len(), 6);
     assert!(
         search_snap.requests[0]
             .1
@@ -1024,6 +1044,24 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
             2,
             ErrorCode::InvalidInput,
             &["currency", "3..=16"],
+        ),
+        // Invalid jobs pay_period enum: must list all allowed values.
+        (
+            &[
+                "market",
+                "post",
+                "--section",
+                "jobs",
+                "--title",
+                "Role",
+                "--body",
+                "Body",
+                "--attr",
+                "pay_period:week",
+            ],
+            2,
+            ErrorCode::InvalidInput,
+            &["pay_period", "year", "month", "hour", "job"],
         ),
         // Invalid jobs work_mode enum: must list all allowed values.
         (

@@ -593,3 +593,30 @@ test("a job's pay with one amount or one end reads as given, and without any it 
   assert.match(none, /PRICE: NO PRICE GIVEN/);
   assert.doesNotMatch(none, /APPLY AT/);
 });
+
+test("a job's pay period follows the amount in the list and on its own screen, and unknown periods are ignored", () => {
+  const pay = (attributes: Record<string, string>) => payRange(job({ attributes }));
+  assert.equal(pay({ comp_min_cents: "38500000", comp_max_cents: "42500000", pay_period: "year" }), "385,000 TO 425,000 USD A YEAR");
+  assert.equal(pay({ comp_min_cents: "19000000", comp_max_cents: "19000000", pay_period: "month" }), "190,000 USD A MONTH");
+  assert.equal(pay({ comp_min_cents: "4550", comp_max_cents: "6000", pay_period: "hour" }), "45.50 TO 60 USD AN HOUR");
+  assert.equal(pay({ comp_min_cents: "500000", pay_period: "job" }), "FROM 5,000 USD FOR THE JOB");
+  assert.equal(pay({ comp_max_cents: "19000000", pay_period: "year" }), "UP TO 190,000 USD A YEAR");
+  assert.equal(pay({ comp_min_cents: "19000000", pay_period: "week" }), "FROM 190,000 USD");
+  assert.equal(pay({ comp_min_cents: "19000000", pay_period: "YEAR" }), "FROM 190,000 USD");
+  assert.equal(pay({ comp_min_cents: "19000000", pay_period: "toString" }), "FROM 190,000 USD");
+  assert.equal(pay({ pay_period: "year" }), null);
+
+  const annual = job({
+    attributes: {
+      apply_url: "https://jobs.ashbyhq.com/openai/e9a498f6-957c-4a46-921f-da7353baeef1",
+      comp_min_cents: "38500000",
+      comp_max_cents: "42500000",
+      pay_period: "year",
+      employer: "OpenAI",
+    },
+  });
+  const row = draw(createElement(SectionListings, { section: "jobs", listings: [annual], now: NOW }));
+  assert.ok(row.includes("385,000 TO 425,000 USD A YEAR  "), row);
+  const screen = draw(createElement(ListingView, { listing: annual, now: NOW }));
+  assert.ok(screen.includes(">PAY: 385,000 TO 425,000 USD A YEAR</p>"), screen);
+});

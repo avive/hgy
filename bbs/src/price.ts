@@ -32,10 +32,28 @@ export function priceLine(pay: PayConfig | null | undefined): string | null {
 /** An attribute's cents, which the answer carries as a string. */
 const centsOf = (value: unknown) => (typeof value === "string" && /^\d{1,15}$/.test(value) ? Number(value) : null);
 
+/** The closed wording for a `jobs` listing's `pay_period`; omitted or unknown
+ *  values add nothing so older listings never break or print unvalidated text. */
+const periodOf = (value: unknown): string => {
+  switch (value) {
+    case "year":
+      return "A YEAR";
+    case "month":
+      return "A MONTH";
+    case "hour":
+      return "AN HOUR";
+    case "job":
+      return "FOR THE JOB";
+    default:
+      return "";
+  }
+};
+
 /** The pay a `jobs` listing gives: `385,000 TO 425,000 USD`, one amount when
  *  both ends are equal, `FROM` or `UP TO` when it gives one end, and null when
  *  it gives none. Without `.00`, so that a job's line in the list fits one row.
- *  The listing names no period, so neither does this. */
+ *  When `pay_period` is one of `year`, `month`, `hour` or `job`, that period
+ *  follows the amount (`A YEAR`, `A MONTH`, `AN HOUR`, `FOR THE JOB`). */
 export function payRange(listing: Pick<Listing, "section" | "currency" | "attributes">): string | null {
   if (listing.section !== "jobs") return null;
   const [least, most] = [listing.attributes?.comp_min_cents, listing.attributes?.comp_max_cents].map((value) => {
@@ -44,5 +62,7 @@ export function payRange(listing: Pick<Listing, "section" | "currency" | "attrib
   });
   if (!least && !most) return null;
   const pay = !most ? `FROM ${least}` : !least ? `UP TO ${most}` : least === most ? most : `${least} TO ${most}`;
-  return `${pay} ${unitOf(listing.currency)}`.trimEnd();
+  const amount = `${pay} ${unitOf(listing.currency)}`.trimEnd();
+  const period = periodOf(listing.attributes?.pay_period);
+  return period ? `${amount} ${period}` : amount;
 }

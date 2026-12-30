@@ -245,8 +245,11 @@ where
     parse_attr_filter_segments(segments.iter().map(String::as_str))
 }
 
+/// Allowed values for the `jobs`-section `pay_period` Marketplace listing attribute.
+pub const JOBS_PAY_PERIOD_VALUES: &[&str] = &["year", "month", "hour", "job"];
+
 /// Validation errors for structured `jobs`-section Marketplace listing attributes
-/// (`employer`, `apply_url`, `relay`).
+/// (`employer`, `apply_url`, `relay`, `pay_period`).
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum JobsAttrError {
     #[error("relay must be closed or absent")]
@@ -255,6 +258,8 @@ pub enum JobsAttrError {
     InvalidApplyUrl,
     #[error("employer must be one line of at most 64 bytes")]
     InvalidEmployer,
+    #[error("pay_period must be year, month, hour, or job")]
+    InvalidPayPeriod,
     #[error("a listing with a closed relay needs apply_url")]
     ClosedRelayRequiresApplyUrl,
     #[error(transparent)]
@@ -273,9 +278,9 @@ pub fn validate_jobs_apply_url(raw: &str) -> Result<String, JobsAttrError> {
     }
 }
 
-/// Validate the three `jobs`-section listing attributes (`employer`, `apply_url`, `relay`)
-/// identically on `bba-server` and `hgy`. Callers invoke this only for the `jobs` section; in
-/// every other section these keys remain plain attributes.
+/// Validate the four `jobs`-section listing attributes (`employer`, `apply_url`, `relay`,
+/// `pay_period`) identically on `bba-server` and `hgy`. Callers invoke this only for the `jobs`
+/// section; in every other section these keys remain plain attributes.
 pub fn validate_jobs_listing_attributes(
     attrs: &BTreeMap<String, String>,
 ) -> Result<(), JobsAttrError> {
@@ -293,6 +298,11 @@ pub fn validate_jobs_listing_attributes(
             Err(AttrFilterError::PureText(err)) => return Err(JobsAttrError::PureText(err)),
             Err(_) => return Err(JobsAttrError::InvalidEmployer),
         }
+    }
+    if let Some(pay_period) = attrs.get("pay_period")
+        && !JOBS_PAY_PERIOD_VALUES.contains(&pay_period.as_str())
+    {
+        return Err(JobsAttrError::InvalidPayPeriod);
     }
     if attrs.get("relay").map(String::as_str) == Some("closed") && !attrs.contains_key("apply_url")
     {

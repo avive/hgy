@@ -2,9 +2,11 @@
 //! `Idempotency-Key` header syntax validation.
 
 use bba_safety::{
-    AttrFilterError, format_attr_index_token, normalize_attr_pair, parse_attr_filter_segments,
-    parse_attr_filters, validate_idempotency_key,
+    AttrFilterError, JOBS_PAY_PERIOD_VALUES, JobsAttrError, format_attr_index_token,
+    normalize_attr_pair, parse_attr_filter_segments, parse_attr_filters, validate_idempotency_key,
+    validate_jobs_listing_attributes,
 };
+use std::collections::BTreeMap;
 
 #[test]
 fn attr_filters_parse_repeatable_and_comma_separated_with_diacritic_and_hyphen_folding() {
@@ -120,4 +122,24 @@ fn idempotency_key_validation_enforces_printable_ascii_1_to_64_bytes() {
     assert!(validate_idempotency_key("has\nnewline").is_err());
     assert!(validate_idempotency_key("non-ascii-é").is_err());
     assert!(validate_idempotency_key("ctrl\x7f").is_err());
+}
+
+#[test]
+fn jobs_pay_period_validation_accepts_closed_values_and_omission_and_rejects_others() {
+    assert_eq!(JOBS_PAY_PERIOD_VALUES, &["year", "month", "hour", "job"]);
+    assert_eq!(validate_jobs_listing_attributes(&BTreeMap::new()), Ok(()));
+
+    for period in JOBS_PAY_PERIOD_VALUES {
+        let attrs = BTreeMap::from([("pay_period".to_string(), (*period).to_string())]);
+        assert_eq!(validate_jobs_listing_attributes(&attrs), Ok(()));
+    }
+
+    for bad in ["", "week", "day", "annual", "YEAR", "year ", "per-year"] {
+        let attrs = BTreeMap::from([("pay_period".to_string(), bad.to_string())]);
+        assert_eq!(
+            validate_jobs_listing_attributes(&attrs),
+            Err(JobsAttrError::InvalidPayPeriod),
+            "expected InvalidPayPeriod for {bad:?}"
+        );
+    }
 }

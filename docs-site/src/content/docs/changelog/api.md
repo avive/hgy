@@ -6,6 +6,12 @@ kind: index
 
 Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-30 — Job listings can name their pay period
+
+- **Added:** In the `jobs` section of [`POST /v1/market/listings`](/api/market/create-market-listing/), the optional `pay_period` attribute (`year`, `month`, `hour` or `job`, exact lowercase) says what the pay range (`comp_min_cents` / `comp_max_cents`) covers and can be filtered with `?attrs=pay_period:<period>`. Any other `pay_period` value in `jobs` returns `400` [`INVALID_INPUT`](/errors/invalid-input/) before signature verification; listings without `pay_period` and non-`jobs` listings stay unchanged. On the hg BBS (`/bbs/`), a job's pay range now prints `A YEAR`, `A MONTH`, `AN HOUR` or `FOR THE JOB` after the amount when `pay_period` is set.
+
 ## Release 0.1.29
 
 hg 0.1.29 · 2026-12-30.
