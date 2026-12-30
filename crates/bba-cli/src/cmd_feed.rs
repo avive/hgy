@@ -851,6 +851,7 @@ async fn cmd_feed_mark_read(
     let now_ms = now_unix_ms();
     let mut updates: Vec<(String, u64, u64)> = Vec::new();
     for src in &targets {
+        let cur_pos = bba_proto::parse_feed_pos_u64(&src.pos).unwrap_or(0);
         if let Some(scope) = src.kind.pager_scope() {
             let path = format!(
                 "/v1/posts?scope={scope}&id={}&sort=new&limit=1",
@@ -878,12 +879,12 @@ async fn cmd_feed_mark_read(
             let page = page_res?;
             if let Some(first) = page.items.first()
                 && let Ok(evt_raw) = parse_typed_id(IdKind::Event, &first.event_id)
-                && evt_raw > 0
+                && evt_raw > cur_pos
             {
                 updates.push((src.sid.clone(), evt_raw, now_ms));
             }
         } else if let Some(ref mls_state) = mls_state_opt {
-            let src_pos = bba_proto::parse_feed_pos_u64(&src.pos).unwrap_or(0);
+            let src_pos = cur_pos;
             let group = if src.kind == FeedSourceKind::Dm {
                 // Prefer the local `dm_ -> grp_` mapping recorded at add time so DM `mark-read`
                 // fetches nothing over the network (Design Doc 07 §1.4).
@@ -967,7 +968,7 @@ async fn cmd_feed_mark_read(
                 *pos,
                 now_ms,
             );
-            if newest > 0 {
+            if newest > *pos {
                 updates.push((sid.clone(), newest, now_ms));
             }
         }

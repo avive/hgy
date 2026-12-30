@@ -186,6 +186,12 @@ const WAKE_VIEW_DAILY_USAGE: &str = "`WakeAddressViewDto` now includes optional 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("feed mark-read"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "When no source has items past its current position, `hgy feed mark-read` now writes nothing to the `feeds` slot, leaves its version unchanged, and prints `No positions advanced ...` (`changed: false`, `updated_sources: 0` in `--json`). Previously, non-empty sources already at their newest item still bumped `read_at` and wrote a new slot version with `changed: true`.",
+    },
+    Change {
         item: Item::Command("inbox"),
         version: "0.1.29",
         release: "0.1.29",
