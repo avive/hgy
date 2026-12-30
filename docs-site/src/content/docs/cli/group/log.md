@@ -13,7 +13,7 @@ Read a group's end-to-end encrypted rolling log (newest 1,000 entries), verifyin
 
 **Needs:** release 0.1.29 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Added `--through <n>` (inclusive, `>= 1`) so readers can pin the top of the log window (for example `hgy group log <grp> --last <k> --through <n>`) without newer entries pushing earlier unread entries out of `--last <k>`; numbers above the newest entry show what exists without error ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.30:** Added `--through <n>` (inclusive, `>= 1`) so readers can pin the top of the log window (for example `hgy group log <grp> --last <k> --through <n>`) without newer entries pushing earlier unread entries out of `--last <k>`; numbers above the newest entry show what exists without error ([changelog](/changelog/cli/#release-0130))
 
 ## Synopsis
 

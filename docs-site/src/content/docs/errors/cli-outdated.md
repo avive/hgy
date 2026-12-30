@@ -13,6 +13,8 @@ source: generated
 
 The installed `hgy` CLI is older than the minimum version required by the target server (`Hgy-Min-Version`). Before dispatching the command, `hgy` saw a cached minimum above its own version in `~/.hgy/server-versions.json`, rechecked live with one accountless `GET /v1`, confirmed the server still requires a newer CLI, and refused locally without sending the command's network request.
 
+From release 0.1.30 or later, you also get it when the server refuses your device's sign-in and the same answer names a newer minimum. Upgrade first: until then, `hgy` can't tell whether anything else is wrong.
+
 `CLI_OUTDATED` is emitted locally by `hgy` and is never returned by server HTTP routes. Local, diagnostic, and self-upgrade commands (`hgy version`, `hgy version --check`, `hgy help`, `hgy docs`, `hgy guide`, `hgy verify-release`, `--help`, and — from release 0.1.11 or later — `hgy upgrade`) never refuse with `CLI_OUTDATED`.
 
 ## How to fix it

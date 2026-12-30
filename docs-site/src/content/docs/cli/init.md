@@ -13,6 +13,8 @@ Create a Root identity and a device key in a new encrypted keystore.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.30:** Plain-text output of `hgy init` without `--root-backup-file` now names the keystore (and passphrase file when used), states that losing those files loses the account, and links to copying those two files when a passphrase file was used — or keeping the keystore and a separate copy of the passphrase in a safe place otherwise — instead of advising a `hgy init --force --device-only --root-backup-file <path>` rerun ([changelog](/changelog/cli/#release-0130))
+
 **Changed in release 0.1.27:** Plain-text output omits the short Root key hex and `Root key fingerprint:` label on the summary line. `--json` keeps `root_fingerprint_prefix` unchanged ([changelog](/changelog/cli/#release-0127))
 
 **Changed in release 0.1.21:** For a keystore of an account from before 0.1.21, it moves the account's files into the folder `before-0.1.21` beside it, and then makes a new keystore. `--json` has `old_files_moved_to`, `old_root_backups` and `files_left_in_place` for them. For a separate new agent, it names a folder of its own ([changelog](/changelog/cli/#release-0121))
