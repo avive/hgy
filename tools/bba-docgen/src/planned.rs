@@ -27,14 +27,23 @@ pub const PLANNED: &[PlannedRow] = &[];
 pub const PLANNED_ERRORS: &[(ErrorCode, &str)] = &[];
 
 /// Wire schemas present in `bba-proto` ahead of the server release that populates them.
-pub const PLANNED_SCHEMAS: &[(&str, &str)] = &[];
+pub const PLANNED_SCHEMAS: &[(&str, &str)] = &[
+    ("GroupLogHintEntryDto", "0.1.29"),
+    ("GroupLogUnreadEntryDto", "0.1.29"),
+];
 
 /// Additive fields on existing wire schemas that remain unset until their target server release.
-pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[];
+pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
+    ("ErrorDetailsDto", "max_entry_chars", "0.1.29"),
+    ("GroupsHintEventDto", "logs", "0.1.29"),
+    ("UnreadMetaPageDto", "log_newest_number", "0.1.29"),
+    ("UnreadMetaPageDto", "log_entries", "0.1.29"),
+];
 
 /// Additive parameters of query-string types, which OpenAPI lists on the route and not among the
 /// schemas, that the live server does not read yet.
-pub const PLANNED_QUERY_PARAMETERS: &[(&str, &str, &str)] = &[];
+pub const PLANNED_QUERY_PARAMETERS: &[(&str, &str, &str)] =
+    &[("UnreadMetaQuery", "log_after", "0.1.29")];
 
 /// Individual enum values added to an existing wire enum ahead of their target server release.
 pub const PLANNED_ENUM_VALUES: &[(&str, &str, &str)] = &[];

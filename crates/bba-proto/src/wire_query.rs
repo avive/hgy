@@ -144,6 +144,11 @@ pub struct UnreadMetaQuery {
     /// Maximum metadata items to return: default 50, at most 200 (`0` is rejected with
     /// `400 INVALID_INPUT`).
     pub limit: Option<usize>,
+    /// Optional group log entry number watermark (`group_id` mode only); when present, also
+    /// returns `log_newest_number` and up to 200 ascending `log_entries` strictly after this
+    /// number.
+    #[serde(default)]
+    pub log_after: Option<u64>,
 }
 
 /// `GET /v1/whats-new`: single-snapshot non-consuming unread triage across open DMs, joined
@@ -274,7 +279,7 @@ pub struct GroupHintEntryDto {
 }
 
 /// Payload for an SSE `event: groups` or WebSocket `{ "type": "groups", "data": … }` hint frame.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct GroupsHintEventDto {
     /// Up to 16 groups with new messages since the last hint flush; empty when `all` is `true`.
@@ -282,6 +287,9 @@ pub struct GroupsHintEventDto {
     /// Set to `true` when more than 16 distinct groups had activity in one coalescing window, signaling the client to read all its groups.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all: bool,
+    /// Groups with new group log entries since the last hint flush; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logs: Vec<crate::GroupLogHintEntryDto>,
 }
 
 /// Payload for an SSE `event: following` or WebSocket `{ "type": "following", "data": … }` hint frame.

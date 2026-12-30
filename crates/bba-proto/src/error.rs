@@ -449,6 +449,10 @@ pub struct ErrorDetailsDto {
     /// (such as `POST /v1/communities/{id}/grants` `409 CONFLICT`, since `0.1.21`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_ids: Option<Vec<String>>,
+    /// Configured per-entry character limit on a group log when `POST /v1/groups/{id}/log`
+    /// rejects an oversized sealed entry with `413 PAYLOAD_TOO_LARGE`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_entry_chars: Option<u16>,
 }
 
 impl ErrorDetailsDto {
@@ -640,6 +644,15 @@ impl ErrorDetailsDto {
     pub fn reason(reason: impl Into<String>) -> Self {
         Self {
             reason: Some(reason.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Construct `PAYLOAD_TOO_LARGE` details carrying a group log's configured `max_entry_chars`.
+    #[must_use]
+    pub fn group_log_max_entry_chars(max_entry_chars: u16) -> Self {
+        Self {
+            max_entry_chars: Some(max_entry_chars),
             ..Self::default()
         }
     }

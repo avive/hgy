@@ -393,6 +393,7 @@ fn handle_mock_request(
                 items,
                 next_cursor: None,
                 has_more: false,
+                ..Default::default()
             };
             (
                 StatusCode::OK,

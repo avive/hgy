@@ -838,6 +838,7 @@ async fn group_export_pagination_sends_after_query_with_opaque_next_cursor() -> 
                                 items,
                                 next_cursor: None,
                                 has_more: false,
+                                ..Default::default()
                             })
                             .unwrap_or_default(),
                         )

@@ -1690,13 +1690,20 @@ pub struct UnreadMetaItemDto {
 }
 
 /// Paginated response from `GET /v1/inbox/unread-meta`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct UnreadMetaPageDto {
     pub items: Vec<UnreadMetaItemDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub has_more: bool,
+    /// Newest retained entry number in the group's log (`group_id` scans with `log_after` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_newest_number: Option<u64>,
+    /// Up to 200 ascending metadata-only group log entries strictly after `log_after` (`group_id`
+    /// scans only; omitted when empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_entries: Vec<crate::GroupLogUnreadEntryDto>,
 }
 
 /// Opaque PQ-HPKE synced personal client state blob (`bookmarks`, `mutes`, `dm_prefs`, `folders`,

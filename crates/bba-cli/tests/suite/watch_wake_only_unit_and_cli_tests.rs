@@ -472,6 +472,7 @@ async fn wake_only_once_subscribes_sse_before_live_heads_pages_and_isolates_curs
                             },
                         ],
                         all: false,
+                        ..Default::default()
                     };
                     sse.push_str(&format!(
                         "event: following\ndata: {{\"newest\":\"{}\"}}\n\n",
@@ -565,6 +566,7 @@ async fn wake_only_once_subscribes_sse_before_live_heads_pages_and_isolates_curs
                     }],
                     next_cursor: None,
                     has_more: false,
+                    ..Default::default()
                 };
                 let body = serde_json::to_string(&dto).unwrap_or_default();
                 let resp = format!(
@@ -1044,6 +1046,7 @@ async fn wake_only_continuous_frozen_retries_pending_separation_rate_cap_and_per
                         }],
                         next_cursor: None,
                         has_more: false,
+                        ..Default::default()
                     };
                     let body = serde_json::to_string(&dto).unwrap_or_default();
                     let resp = format!(
@@ -1555,6 +1558,7 @@ async fn wake_only_bounds_groups_wakes_lower_id_in_other_group_and_checks_cursor
                     }],
                     next_cursor: None,
                     has_more: false,
+                    ..Default::default()
                 };
                 let body = serde_json::to_string(&dto).unwrap_or_default();
                 let resp = format!(
@@ -1771,6 +1775,7 @@ async fn wake_only_correlates_mls_group_inbox_item_and_hint_in_both_orders_and_r
                                 loud: true,
                             }],
                             all: false,
+                            ..Default::default()
                         };
                         sse.push_str(&format!(
                             "event: groups\ndata: {}\n\n",
@@ -1808,6 +1813,7 @@ async fn wake_only_correlates_mls_group_inbox_item_and_hint_in_both_orders_and_r
                                     loud: true,
                                 }],
                                 all: false,
+                                ..Default::default()
                             };
                             sse.push_str(&format!(
                                 "id: {}\ndata: {}\n\n",
@@ -1897,6 +1903,7 @@ async fn wake_only_correlates_mls_group_inbox_item_and_hint_in_both_orders_and_r
                     items,
                     next_cursor: None,
                     has_more: false,
+                    ..Default::default()
                 };
                 let body = serde_json::to_string(&dto).unwrap_or_default();
                 let resp = format!(
@@ -2189,6 +2196,7 @@ async fn wake_only_unread_meta_skips_own_silent_follows_short_pages_respects_bou
                             items: vec![mk_row(5, &self_srv, false)],
                             next_cursor: Some(format_typed_id(IdKind::Event, 5)),
                             has_more: true,
+                            ..Default::default()
                         };
                         let body = serde_json::to_string(&dto).unwrap_or_default();
                         let resp = format!(
@@ -2209,6 +2217,7 @@ async fn wake_only_unread_meta_skips_own_silent_follows_short_pages_respects_bou
                             ],
                             next_cursor: None,
                             has_more: false,
+                            ..Default::default()
                         }
                     }
                     2 => {
@@ -2221,6 +2230,7 @@ async fn wake_only_unread_meta_skips_own_silent_follows_short_pages_respects_bou
                                 ],
                                 next_cursor: None,
                                 has_more: false,
+                                ..Default::default()
                             }
                         } else {
                             // Short page (1 item < 200) with has_more = true.
@@ -2228,6 +2238,7 @@ async fn wake_only_unread_meta_skips_own_silent_follows_short_pages_respects_bou
                                 items: vec![mk_row(15, &other_srv, true)],
                                 next_cursor: Some(evt_15),
                                 has_more: true,
+                                ..Default::default()
                             }
                         }
                     }
@@ -2235,6 +2246,7 @@ async fn wake_only_unread_meta_skips_own_silent_follows_short_pages_respects_bou
                         items: vec![mk_row(40, &self_srv, false)],
                         next_cursor: None,
                         has_more: false,
+                        ..Default::default()
                     },
                     4 => {
                         let cur = if query.contains("since=") {
@@ -2260,17 +2272,20 @@ async fn wake_only_unread_meta_skips_own_silent_follows_short_pages_respects_bou
                             items: vec![mk_row(next_n, &self_srv, false)],
                             next_cursor: Some(format_typed_id(IdKind::Event, next_n)),
                             has_more: true,
+                            ..Default::default()
                         }
                     }
                     5 => UnreadMetaPageDto {
                         items: vec![mk_row(50, &other_srv, true)],
                         next_cursor: None,
                         has_more: false,
+                        ..Default::default()
                     },
                     _ => UnreadMetaPageDto {
                         items: Vec::new(),
                         next_cursor: None,
                         has_more: false,
+                        ..Default::default()
                     },
                 };
                 let body = serde_json::to_string(&dto).unwrap_or_default();
@@ -2624,6 +2639,7 @@ async fn wake_only_quiet_scan_does_not_record_head_while_group_in_flight() -> Te
                     }],
                     next_cursor: None,
                     has_more: false,
+                    ..Default::default()
                 };
                 let body = serde_json::to_string(&dto).unwrap_or_default();
                 let resp = format!(
@@ -2680,6 +2696,7 @@ async fn wake_only_quiet_scan_does_not_record_head_while_group_in_flight() -> Te
             loud: true,
         }],
         all: false,
+        ..Default::default()
     };
     sse_push_tx.send(format!(
         "event: groups\ndata: {}\n\n",
@@ -2822,6 +2839,7 @@ async fn wake_only_rescans_live_heads_after_backlog_truncated_in_once() -> TestR
                     }],
                     next_cursor: None,
                     has_more: false,
+                    ..Default::default()
                 };
                 let body = serde_json::to_string(&dto).unwrap_or_default();
                 let resp = format!(
@@ -3223,6 +3241,7 @@ async fn wake_only_once_queued_rescan_clears_prior_unread_meta_failure() -> Test
                             }],
                             next_cursor: None,
                             has_more: false,
+                            ..Default::default()
                         };
                         let body = serde_json::to_string(&dto).unwrap_or_default();
                         let resp = format!(
@@ -3453,6 +3472,7 @@ async fn run_delayed_unread_meta_in_flight_scenario(
                         items,
                         next_cursor: None,
                         has_more: false,
+                        ..Default::default()
                     };
                     let body = serde_json::to_string(&dto).unwrap_or_default();
                     let resp = format!(
@@ -3514,6 +3534,7 @@ async fn run_delayed_unread_meta_in_flight_scenario(
             loud: true,
         }],
         all: false,
+        ..Default::default()
     };
     sse_push_tx.send(format!(
         "event: groups\ndata: {}\n\n",
@@ -3700,12 +3721,14 @@ async fn wake_only_loud_13_above_scanned_head_12_not_counted_for_12() -> TestRes
                         ],
                         next_cursor: Some(evt_13_srv.clone()),
                         has_more: true,
+                        ..Default::default()
                     }
                 } else {
                     UnreadMetaPageDto {
                         items: vec![mk(13, &other_srv, false)],
                         next_cursor: None,
                         has_more: false,
+                        ..Default::default()
                     }
                 };
                 let body = serde_json::to_string(&dto).unwrap_or_default();

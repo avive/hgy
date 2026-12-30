@@ -307,6 +307,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                             loud: true,
                         }],
                         all: false,
+                        ..Default::default()
                     };
                     if let Ok(data) = serde_json::to_string(&grp_hint) {
                         head.push_str(&format!("event: groups\ndata: {data}\n\n"));

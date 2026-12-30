@@ -438,6 +438,7 @@ async fn inbox_unread_step5_batches_groups_at_bound_four_skips_404_403_continues
                                                     items: vec![social_alert_item],
                                                     next_cursor: None,
                                                     has_more: false,
+                                                    ..Default::default()
                                                 }),
                                             )
                                         } else {
@@ -447,6 +448,7 @@ async fn inbox_unread_step5_batches_groups_at_bound_four_skips_404_403_continues
                                                     items: Vec::new(),
                                                     next_cursor: None,
                                                     has_more: false,
+                                                    ..Default::default()
                                                 }),
                                             )
                                         }
@@ -475,6 +477,7 @@ async fn inbox_unread_step5_batches_groups_at_bound_four_skips_404_403_continues
                                                         items: vec![first],
                                                         next_cursor: Some(cur),
                                                         has_more: true,
+                                                        ..Default::default()
                                                     }),
                                                 )
                                             } else {
@@ -484,6 +487,7 @@ async fn inbox_unread_step5_batches_groups_at_bound_four_skips_404_403_continues
                                                         items: remaining,
                                                         next_cursor: None,
                                                         has_more: false,
+                                                        ..Default::default()
                                                     }),
                                                 )
                                             }
@@ -503,6 +507,7 @@ async fn inbox_unread_step5_batches_groups_at_bound_four_skips_404_403_continues
                                                         items: all,
                                                         next_cursor: None,
                                                         has_more: true,
+                                                        ..Default::default()
                                                     }),
                                                 )
                                             } else if since_raw == e5_burn_raw {
@@ -512,6 +517,7 @@ async fn inbox_unread_step5_batches_groups_at_bound_four_skips_404_403_continues
                                                         items: Vec::new(),
                                                         next_cursor: None,
                                                         has_more: true,
+                                                        ..Default::default()
                                                     }),
                                                 )
                                             } else {
@@ -521,6 +527,7 @@ async fn inbox_unread_step5_batches_groups_at_bound_four_skips_404_403_continues
                                                         items: Vec::new(),
                                                         next_cursor: None,
                                                         has_more: false,
+                                                        ..Default::default()
                                                     }),
                                                 )
                                             }
@@ -541,6 +548,7 @@ async fn inbox_unread_step5_batches_groups_at_bound_four_skips_404_403_continues
                                                     items: remaining,
                                                     next_cursor: None,
                                                     has_more: false,
+                                                    ..Default::default()
                                                 }),
                                             )
                                         }
@@ -824,6 +832,7 @@ async fn inbox_unread_step5_preserves_first_group_error_precedence_and_atomic_st
         items: Vec::new(),
         next_cursor: None,
         has_more: false,
+        ..Default::default()
     });
     let following_body = empty_page_json(&PostPageDto {
         items: Vec::new(),
@@ -841,6 +850,7 @@ async fn inbox_unread_step5_preserves_first_group_error_precedence_and_atomic_st
         )],
         next_cursor: Some(sample_evt.clone()),
         has_more: true,
+        ..Default::default()
     });
     let not_found_body = api_err_bytes(ErrorCode::NotFound, "absent");
 

@@ -1501,6 +1501,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
                     items: Vec::new(),
                     next_cursor: None,
                     has_more: false,
+                    ..Default::default()
                 })
                 .unwrap(),
             ),

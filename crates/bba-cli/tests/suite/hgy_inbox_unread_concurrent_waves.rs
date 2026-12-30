@@ -281,6 +281,7 @@ async fn inbox_unread_batches_waves_at_bound_four_and_multiplexes_h2() -> TestRe
             .collect(),
         next_cursor: None,
         has_more: false,
+        ..Default::default()
     });
     let dm_meta_body = empty_page_json(&UnreadMetaPageDto {
         items: vec![bba_proto::UnreadMetaItemDto {
@@ -300,6 +301,7 @@ async fn inbox_unread_batches_waves_at_bound_four_and_multiplexes_h2() -> TestRe
         }],
         next_cursor: None,
         has_more: false,
+        ..Default::default()
     });
     let _ = make_dm_mls_inbox_item;
     let social_alert = make_sealed_alert_item(
@@ -327,11 +329,13 @@ async fn inbox_unread_batches_waves_at_bound_four_and_multiplexes_h2() -> TestRe
         }],
         next_cursor: None,
         has_more: false,
+        ..Default::default()
     });
     let empty_meta_body = empty_page_json(&UnreadMetaPageDto {
         items: Vec::new(),
         next_cursor: None,
         has_more: false,
+        ..Default::default()
     });
     let following_body = empty_page_json(&PostPageDto {
         items: vec![make_following_item(
@@ -643,6 +647,7 @@ async fn inbox_unread_single_flight_session_refresh_across_concurrent_batch() ->
         items: Vec::new(),
         next_cursor: None,
         has_more: false,
+        ..Default::default()
     });
     let following_body = empty_page_json(&PostPageDto {
         items: vec![make_following_item(
@@ -918,6 +923,7 @@ async fn inbox_unread_preserves_step_and_lane_error_precedence_under_concurrency
             items: Vec::new(),
             next_cursor: None,
             has_more: false,
+            ..Default::default()
         });
         let not_found_body = api_err_bytes(ErrorCode::NotFound, "absent");
 

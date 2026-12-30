@@ -972,6 +972,7 @@ fn dispatch_burning_req(
                     items,
                     next_cursor,
                     has_more,
+                    ..Default::default()
                 };
                 (
                     "200 OK",
@@ -983,6 +984,7 @@ fn dispatch_burning_req(
                     items: Vec::new(),
                     next_cursor: None,
                     has_more: false,
+                    ..Default::default()
                 };
                 (
                     "200 OK",

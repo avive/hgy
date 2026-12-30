@@ -481,6 +481,22 @@ pub fn canonical_milestone_commitment(
     crate::sha384(&buf)
 }
 
+/// Salted text digest (`SHA-384(salt || text)`) bound into `bba-group-log-add-v2` so readers can
+/// verify a group log entry's writer and text across epoch reseals without leaking short texts to
+/// the server.
+#[must_use]
+pub fn group_log_text_digest_sha384(
+    salt: &[u8; bba_proto::GROUP_LOG_SALT_BYTES],
+    text: &str,
+) -> [u8; 48] {
+    let mut buf = zeroize::Zeroizing::new(Vec::with_capacity(
+        bba_proto::GROUP_LOG_SALT_BYTES + text.len(),
+    ));
+    buf.extend_from_slice(salt);
+    buf.extend_from_slice(text.as_bytes());
+    crate::sha384(&buf)
+}
+
 /// Full-field `protocol_version = 2` canonical signing input for Marketplace 1:1 relays binding
 /// `cipher_suite`, `encapsulated_key`, `ciphertext`, `silent`, `milestone_submitted`,
 /// optional `deliverable_commit_sha384`, and freshness `(signed_at_ms, client_nonce)`.

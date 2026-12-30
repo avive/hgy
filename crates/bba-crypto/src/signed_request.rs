@@ -102,6 +102,7 @@ mod devices;
 mod dms;
 mod engagement;
 mod group_invites;
+mod group_log;
 mod group_messages;
 mod groups;
 mod hubs;

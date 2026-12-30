@@ -521,6 +521,7 @@ fn handle_mock_http_inner(
                         .flatten(),
                     items,
                     has_more,
+                    ..Default::default()
                 },
             )
         }

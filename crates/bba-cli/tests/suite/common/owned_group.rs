@@ -79,6 +79,7 @@ impl OwnedGroup {
                 items: Vec::new(),
                 next_cursor: None,
                 has_more: false,
+                ..Default::default()
             }));
         }
         if (method, path) == ("GET", "/v1/mls/welcomes") {

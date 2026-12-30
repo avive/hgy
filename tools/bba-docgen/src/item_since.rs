@@ -166,6 +166,10 @@ pub const NEW_SCHEMAS: &[(&str, &[&str])] = &[
             "PublicStatsTotalDto",
         ],
     ),
+    (
+        "0.1.29",
+        &["GroupLogHintEntryDto", "GroupLogUnreadEntryDto"],
+    ),
 ];
 
 /// The release that added `code`, at least the baseline.

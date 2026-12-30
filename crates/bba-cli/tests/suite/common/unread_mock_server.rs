@@ -670,6 +670,7 @@ fn dispatch_json(
                     items: filtered,
                     next_cursor,
                     has_more,
+                    ..Default::default()
                 };
                 (
                     "200 OK",
@@ -718,6 +719,7 @@ fn dispatch_json(
                     items: filtered,
                     next_cursor,
                     has_more,
+                    ..Default::default()
                 };
                 (
                     "200 OK",

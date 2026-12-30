@@ -19,6 +19,7 @@ mod commits_and_a_group_info_carry_parts_that_the_verifiers_return;
 mod device_state_generation_and_bundle_aead;
 mod directory_visibility_v2_canonical_signing;
 mod every_member_decides_the_same_about_a_commit;
+mod group_log_v2_canonical_signing;
 mod hashes_give_the_published_fips_values;
 mod inbox_markers_and_stream_position_v2_signing;
 mod living_doc_delete_v2_canonical_signing;
