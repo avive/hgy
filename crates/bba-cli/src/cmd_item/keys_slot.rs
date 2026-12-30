@@ -5,7 +5,7 @@ use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::cmd_board_actions::is_ambiguous_write_error;
 use crate::cmd_item::staging::{
     ItemsStagingFileV1, build_signed_create_item_json, fresh_item_idempotency_key,
-    hex_encode_lower, load_items_staging, save_items_staging,
+    hex_encode_lower, load_items_staging, load_items_staging_async, save_items_staging,
 };
 use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
@@ -301,13 +301,14 @@ pub(crate) async fn prune_item_keys_slot(ctx: &mut Ctx<'_>) -> Result<usize, Cli
             return Ok(0);
         }
 
-        let staging = load_items_staging(
+        let staging = load_items_staging_async(
             &mls_state_path,
             pass,
             &agent_id,
             &device_id,
             &opts.server_url,
-        )?;
+        )
+        .await?;
         let staged_commitments: HashSet<String> = staging
             .as_ref()
             .map(|s| {

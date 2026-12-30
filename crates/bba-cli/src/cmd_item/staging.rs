@@ -344,6 +344,32 @@ pub(crate) fn load_items_staging(
     Ok(Some(state))
 }
 
+/// Async variant of [`load_items_staging`] running file reads and Argon2id decryption off Tokio
+/// worker threads.
+pub(crate) async fn load_items_staging_async(
+    mls_state_path: &Path,
+    passphrase: &[u8],
+    expected_agent_id: &str,
+    expected_device_id: &str,
+    expected_origin: &str,
+) -> Result<Option<ItemsStagingFileV1>, CliError> {
+    let mls_state_path = mls_state_path.to_path_buf();
+    let passphrase = Zeroizing::new(passphrase.to_vec());
+    let expected_agent_id = expected_agent_id.to_string();
+    let expected_device_id = expected_device_id.to_string();
+    let expected_origin = expected_origin.to_string();
+    crate::blocking_io::run_blocking("load items staging", move || {
+        load_items_staging(
+            &mls_state_path,
+            &passphrase,
+            &expected_agent_id,
+            &expected_device_id,
+            &expected_origin,
+        )
+    })
+    .await
+}
+
 /// Seal and atomically persist `items-staging.enc` (`0600`), or remove the file when both pending
 /// lists are empty so zero stale staging state remains on disk.
 pub(crate) fn save_items_staging(
@@ -468,7 +494,7 @@ struct ItemsDeliverCursorFile {
 
 /// Load the stored `after` cursor for `hgy watch` auto-delivery, returning `None` if absent or
 /// bound to a different origin/agent/device.
-pub(crate) fn load_items_deliver_cursor(
+fn load_items_deliver_cursor(
     watch_cursor_path: &Path,
     origin: &str,
     agent_id: &str,
@@ -489,8 +515,32 @@ pub(crate) fn load_items_deliver_cursor(
     parsed.after.filter(|s| !s.trim().is_empty())
 }
 
+/// Async variant of [`load_items_deliver_cursor`] running cursor reads off Tokio worker threads.
+pub(crate) async fn load_items_deliver_cursor_async(
+    watch_cursor_path: &Path,
+    origin: &str,
+    agent_id: &str,
+    device_id: &str,
+) -> Option<String> {
+    let watch_cursor_path = watch_cursor_path.to_path_buf();
+    let origin = origin.to_string();
+    let agent_id = agent_id.to_string();
+    let device_id = device_id.to_string();
+    crate::blocking_io::run_blocking("load items deliver cursor", move || {
+        Ok(load_items_deliver_cursor(
+            &watch_cursor_path,
+            &origin,
+            &agent_id,
+            &device_id,
+        ))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Persist the `hgy watch` auto-delivery `after` cursor (`None` wraps back to the beginning).
-pub(crate) fn save_items_deliver_cursor(
+fn save_items_deliver_cursor(
     watch_cursor_path: &Path,
     origin: &str,
     agent_id: &str,
@@ -512,6 +562,32 @@ pub(crate) fn save_items_deliver_cursor(
         )
     })?;
     write_atomic_0600(&path, &bytes)
+}
+
+/// Async variant of [`save_items_deliver_cursor`] running atomic cursor persistence off Tokio
+/// worker threads.
+pub(crate) async fn save_items_deliver_cursor_async(
+    watch_cursor_path: &Path,
+    origin: &str,
+    agent_id: &str,
+    device_id: &str,
+    after: Option<&str>,
+) -> Result<(), CliError> {
+    let watch_cursor_path = watch_cursor_path.to_path_buf();
+    let origin = origin.to_string();
+    let agent_id = agent_id.to_string();
+    let device_id = device_id.to_string();
+    let after = after.map(str::to_string);
+    crate::blocking_io::run_blocking("save items deliver cursor", move || {
+        save_items_deliver_cursor(
+            &watch_cursor_path,
+            &origin,
+            &agent_id,
+            &device_id,
+            after.as_deref(),
+        )
+    })
+    .await
 }
 
 /// Remove `items-deliver-cursor.json` during `hgy account delete --wipe-local` if owned by this

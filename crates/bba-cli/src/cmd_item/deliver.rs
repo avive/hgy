@@ -5,7 +5,7 @@ use crate::client::{CliError, percent_encode};
 use crate::cmd_item::keys_slot::{
     ItemKeysSlotMap, decode_item_key_and_verify_commitment, fetch_item_keys_slot,
 };
-use crate::cmd_item::staging::{load_items_deliver_cursor, save_items_deliver_cursor};
+use crate::cmd_item::staging::{load_items_deliver_cursor_async, save_items_deliver_cursor_async};
 use crate::ctx::Ctx;
 use crate::key_check::recipients::{CheckedAgent, SealTarget, check_agent};
 use crate::{bad_input, keystore_err, print_json, sign_request_in_worker};
@@ -302,7 +302,8 @@ pub(crate) async fn run_watch_auto_deliver_round(
         .device_id
         .clone()
         .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
-    let cursor = load_items_deliver_cursor(watch_cursor_path, server_url, &agent_id, &device_id);
+    let cursor =
+        load_items_deliver_cursor_async(watch_cursor_path, server_url, &agent_id, &device_id).await;
     let path = match cursor.as_deref() {
         Some(after) => format!(
             "/v1/agents/me/owed-deliveries?after={}&limit=100",
@@ -314,13 +315,14 @@ pub(crate) async fn run_watch_auto_deliver_round(
     if page.items.is_empty() {
         // Wrap back to the start when cursor reached the end of the queue.
         if cursor.is_some() && !page.has_more {
-            let _ = save_items_deliver_cursor(
+            let _ = save_items_deliver_cursor_async(
                 watch_cursor_path,
                 server_url,
                 &agent_id,
                 &device_id,
                 None,
-            );
+            )
+            .await;
         }
         return Ok(DeliveryRoundReport::default());
     }
@@ -432,13 +434,14 @@ pub(crate) async fn run_watch_auto_deliver_round(
     } else {
         None
     };
-    let _ = save_items_deliver_cursor(
+    let _ = save_items_deliver_cursor_async(
         watch_cursor_path,
         server_url,
         &agent_id,
         &device_id,
         next_after,
-    );
+    )
+    .await;
     Ok(report)
 }
 

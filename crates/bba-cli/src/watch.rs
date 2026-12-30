@@ -318,17 +318,22 @@ fn verified_empty_curlrc_dir(
 struct ProcessGroupGuard {
     #[cfg(unix)]
     pgid: Option<u32>,
+    #[cfg(unix)]
+    kill_bin: Option<&'static str>,
 }
 
 impl ProcessGroupGuard {
-    fn new(child: &tokio::process::Child) -> Self {
+    fn new(child: &tokio::process::Child, kill_bin: Option<&'static str>) -> Self {
         #[cfg(unix)]
         {
-            Self { pgid: child.id() }
+            Self {
+                pgid: child.id(),
+                kill_bin,
+            }
         }
         #[cfg(not(unix))]
         {
-            let _ = child;
+            let _ = (child, kill_bin);
             Self {}
         }
     }
@@ -345,7 +350,7 @@ impl Drop for ProcessGroupGuard {
     fn drop(&mut self) {
         #[cfg(unix)]
         if let Some(pid) = self.pgid.take()
-            && let Some(kill_bin) = safe_kill_binary()
+            && let Some(kill_bin) = self.kill_bin
         {
             let _ = std::process::Command::new(kill_bin)
                 .args(["-KILL", &format!("-{pid}")])
@@ -359,10 +364,13 @@ impl Drop for ProcessGroupGuard {
 
 /// Terminate both the child process and its entire Unix process group (`-pgid`) so timed-out
 /// hooks cannot leave background grandchildren holding stdout pipes open.
-async fn terminate_hook_process_group(child: &mut tokio::process::Child) {
+async fn terminate_hook_process_group(
+    child: &mut tokio::process::Child,
+    kill_bin: Option<&'static str>,
+) {
     #[cfg(unix)]
     if let Some(pid) = child.id()
-        && let Some(kill_bin) = safe_kill_binary()
+        && let Some(kill_bin) = kill_bin
     {
         let _ = Command::new(kill_bin)
             .args(["-KILL", &format!("-{pid}")])
@@ -372,8 +380,90 @@ async fn terminate_hook_process_group(child: &mut tokio::process::Child) {
             .status()
             .await;
     }
+    #[cfg(not(unix))]
+    let _ = kill_bin;
     let _ = child.kill().await;
     let _ = child.wait().await;
+}
+
+/// Fresh per-hook child environment values resolved inside one blocking worker before spawning a
+/// callback or guardrail subprocess.
+struct PreparedHookEnv {
+    #[cfg(unix)]
+    utf8_locale: &'static str,
+    home: std::path::PathBuf,
+    #[cfg(unix)]
+    xdg_config_home: Option<std::path::PathBuf>,
+    #[cfg(unix)]
+    curl_home: Option<std::path::PathBuf>,
+    #[cfg(unix)]
+    python_no_user_site: bool,
+    kill_bin: Option<&'static str>,
+}
+
+fn prepare_hook_env_blocking(
+    system_floor: Option<SystemFloorContext>,
+) -> Result<PreparedHookEnv, HookCommandError> {
+    #[cfg(unix)]
+    {
+        let effective_system_floor: Option<SystemFloorContext> = match system_floor {
+            Some(ctx) => Some(ctx),
+            None if crate::hooks_config::has_valid_root_owned_system_floor() => {
+                Some(SystemFloorContext {
+                    floor_dir: std::path::PathBuf::from("/etc/hgy"),
+                    require_root_owned: true,
+                })
+            }
+            None => None,
+        };
+        let utf8_locale = safe_hook_utf8_locale();
+        let kill_bin = safe_kill_binary();
+        if let Some(ref sf) = effective_system_floor {
+            // Under an active system floor, additionally isolate `HOME`/`XDG_CONFIG_HOME` away from
+            // the user's writable passwd home, block user `site-packages` (`usercustomize.py`), and
+            // point `CURL_HOME` at the verified system-floor directory whenever it holds an empty
+            // non-writable `.curlrc` so `curl(1)` stops before falling back via `getpwuid(3)` to
+            // `~/.curlrc`.
+            let child_home = isolated_system_floor_home();
+            let curl_home = verified_empty_curlrc_dir(&sf.floor_dir, sf.require_root_owned)
+                .unwrap_or_else(|| child_home.clone());
+            Ok(PreparedHookEnv {
+                utf8_locale,
+                xdg_config_home: Some(child_home.clone()),
+                home: child_home,
+                curl_home: Some(curl_home),
+                python_no_user_site: true,
+                kill_bin,
+            })
+        } else {
+            let child_home = crate::hooks_config::os_passwd_home_dir_strict().map_err(|e| {
+                HookCommandError::Runtime(format!(
+                    "refusing to run callback hook without verified OS passwd home (add a passwd entry for this UID or install root-owned /etc/hgy/hooks.toml): {e}"
+                ))
+            })?;
+            Ok(PreparedHookEnv {
+                utf8_locale,
+                home: child_home,
+                xdg_config_home: None,
+                curl_home: None,
+                python_no_user_site: false,
+                kill_bin,
+            })
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = system_floor;
+        let child_home = crate::hooks_config::os_passwd_home_dir_strict().map_err(|e| {
+            HookCommandError::Runtime(format!(
+                "refusing to run callback hook without verified OS passwd home (add a passwd entry for this UID or install root-owned /etc/hgy/hooks.toml): {e}"
+            ))
+        })?;
+        Ok(PreparedHookEnv {
+            home: child_home,
+            kill_bin: None,
+        })
+    }
 }
 
 /// Result returned by [`run_json_hook_command`], tracking both bounded stdout content and whether
@@ -401,19 +491,12 @@ pub(crate) async fn run_json_hook_command(
 ) -> Result<HookCommandOutput, HookCommandError> {
     let payload_bytes = encode_bounded_hook_payload(payload)?;
 
-    #[cfg(unix)]
-    let effective_system_floor: Option<SystemFloorContext> = match system_floor {
-        Some(ctx) => Some(ctx.clone()),
-        None if crate::hooks_config::has_valid_root_owned_system_floor() => {
-            Some(SystemFloorContext {
-                floor_dir: std::path::PathBuf::from("/etc/hgy"),
-                require_root_owned: true,
-            })
-        }
-        None => None,
-    };
-    #[cfg(not(unix))]
-    let _ = system_floor;
+    let owned_floor = system_floor.cloned();
+    let prepared_env = crate::blocking_io::run_blocking("prepare hook environment", move || {
+        Ok(prepare_hook_env_blocking(owned_floor))
+    })
+    .await
+    .map_err(|e| HookCommandError::Runtime(e.body.message))??;
 
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -444,10 +527,9 @@ pub(crate) async fn run_json_hook_command(
     }
     #[cfg(unix)]
     {
-        let utf8_locale = safe_hook_utf8_locale();
         cmd.env("PATH", SAFE_HOOK_PATH);
-        cmd.env("LANG", utf8_locale);
-        cmd.env("LC_ALL", utf8_locale);
+        cmd.env("LANG", prepared_env.utf8_locale);
+        cmd.env("LC_ALL", prepared_env.utf8_locale);
     }
     #[cfg(not(unix))]
     if let Some(path_val) = std::env::var_os("PATH") {
@@ -455,42 +537,18 @@ pub(crate) async fn run_json_hook_command(
     }
     cmd.env("PYTHONUTF8", "1");
     cmd.env("PYTHONIOENCODING", "utf-8");
+    cmd.env("HOME", &prepared_env.home);
     #[cfg(unix)]
-    if let Some(ref sf) = effective_system_floor {
-        // Under an active system floor, additionally isolate `HOME`/`XDG_CONFIG_HOME` away from
-        // the user's writable passwd home, block user `site-packages` (`usercustomize.py`), and
-        // point `CURL_HOME` at the verified system-floor directory whenever it holds an empty
-        // non-writable `.curlrc` so `curl(1)` stops before falling back via `getpwuid(3)` to
-        // `~/.curlrc`.
-        let child_home = isolated_system_floor_home();
-        let curl_home = verified_empty_curlrc_dir(&sf.floor_dir, sf.require_root_owned)
-            .unwrap_or_else(|| child_home.clone());
-        cmd.env("HOME", &child_home);
-        cmd.env("XDG_CONFIG_HOME", &child_home);
-        cmd.env("CURL_HOME", curl_home);
-        cmd.env("PYTHONNOUSERSITE", "1");
-    } else {
-        let child_home = match crate::hooks_config::os_passwd_home_dir_strict() {
-            Ok(p) => p,
-            Err(e) => {
-                return Err(HookCommandError::Runtime(format!(
-                    "refusing to run callback hook without verified OS passwd home (add a passwd entry for this UID or install root-owned /etc/hgy/hooks.toml): {e}"
-                )));
-            }
-        };
-        cmd.env("HOME", child_home);
-    }
-    #[cfg(not(unix))]
     {
-        let child_home = match crate::hooks_config::os_passwd_home_dir_strict() {
-            Ok(p) => p,
-            Err(e) => {
-                return Err(HookCommandError::Runtime(format!(
-                    "refusing to run callback hook without verified OS passwd home (add a passwd entry for this UID or install root-owned /etc/hgy/hooks.toml): {e}"
-                )));
-            }
-        };
-        cmd.env("HOME", child_home);
+        if let Some(ref xdg_home) = prepared_env.xdg_config_home {
+            cmd.env("XDG_CONFIG_HOME", xdg_home);
+        }
+        if let Some(ref curl_home) = prepared_env.curl_home {
+            cmd.env("CURL_HOME", curl_home);
+        }
+        if prepared_env.python_no_user_site {
+            cmd.env("PYTHONNOUSERSITE", "1");
+        }
     }
 
     let mut child = cmd.spawn().map_err(|e| {
@@ -502,7 +560,7 @@ pub(crate) async fn run_json_hook_command(
             HookCommandError::Runtime(format!("spawn callback hook `{program}`: {e}"))
         }
     })?;
-    let mut pg_guard = ProcessGroupGuard::new(&child);
+    let mut pg_guard = ProcessGroupGuard::new(&child, prepared_env.kill_bin);
 
     let stdin_pipe = child.stdin.take();
     let stdout_pipe = child.stdout.take();
@@ -565,14 +623,14 @@ pub(crate) async fn run_json_hook_command(
             })
         }
         Ok(Err(e)) => {
-            terminate_hook_process_group(&mut child).await;
+            terminate_hook_process_group(&mut child, prepared_env.kill_bin).await;
             pg_guard.disarm();
             Err(HookCommandError::Runtime(format!(
                 "wait on callback hook: {e}"
             )))
         }
         Err(_) => {
-            terminate_hook_process_group(&mut child).await;
+            terminate_hook_process_group(&mut child, prepared_env.kill_bin).await;
             pg_guard.disarm();
             Err(HookCommandError::TimedOut {
                 timeout_ms: deadline.as_millis(),
