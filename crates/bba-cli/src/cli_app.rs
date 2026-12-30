@@ -153,6 +153,18 @@ impl GlobalOpts {
             || self.use_keychain
     }
 
+    /// Passphrase file path currently active for this invocation, matching
+    /// [`resolve_passphrase_input_fields`] precedence (`--passphrase-file`, else
+    /// `HGY_PASSPHRASE_FILE` when `--passphrase-fd` was not given).
+    pub(crate) fn active_passphrase_file_path(&self) -> Option<&Path> {
+        self.explicit_passphrase_file_arg.as_deref().or_else(|| {
+            self.explicit_passphrase_fd_arg
+                .is_none()
+                .then_some(self.env_passphrase_file_path.as_deref())
+                .flatten()
+        })
+    }
+
     /// Snapshot this [`GlobalOpts`] for a long-lived `hgy watch` background worker task (e.g.
     /// `[watch].hints = ["following", "groups"]`), preserving the already-resolved passphrase,
     /// loaded `hooks.toml`, and origin screening state without re-prompting or double-warning.
@@ -2253,25 +2265,69 @@ fn no_passphrase_error_for(
     }
 }
 
+/// Return a path as `&str` only when it is non-empty UTF-8 free of ASCII/Unicode control
+/// characters and Unicode line breaks, so printed hints and `next_steps` stay single-line and
+/// cannot inject control bytes.
+fn safe_display_path(path: &Path) -> Option<&str> {
+    path.to_str().filter(|s| {
+        !s.is_empty()
+            && !s
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    })
+}
+
 /// Name the passphrase file of hg's join steps, when it and the keystore are there.
 ///
 /// An agent that joined in an earlier session often comes back without `HGY_PASSPHRASE_FILE`. The
 /// passphrase has no default, so `hgy` never opens that file by itself: it may belong to another
-/// keystore. When the check itself fails, the error stays as it is.
+/// keystore. Checks regular non-symlink files beside the keystore (`<hg>/passphrase` when the
+/// keystore lives under `state/`, then `<keystore_dir>/passphrase`), then `~/.hgy-passphrase`.
+/// When the check itself fails, the error stays as it is.
 async fn with_join_steps_file_hint(opts: &GlobalOpts, error: CliError) -> CliError {
     let keystore_path = opts.keystore_path.clone();
-    let both_are_there = crate::blocking_io::run_blocking("passphrase file check", move || {
-        Ok(!nothing_exists_at(&keystore_path)
-            && std::fs::symlink_metadata(crate::expand_user_path(JOIN_STEPS_PASSPHRASE_FILE))
-                .is_ok_and(|meta| meta.is_file()))
+    let found_display = crate::blocking_io::run_blocking("passphrase file check", move || {
+        if nothing_exists_at(&keystore_path) {
+            return Ok(None);
+        }
+        let is_regular_file =
+            |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file());
+        let mut sibling_candidates = Vec::with_capacity(2);
+        if let Some(ks_dir) = keystore_path.parent() {
+            if ks_dir.file_name().is_some_and(|n| n == "state")
+                && let Some(hg_dir) = ks_dir.parent()
+            {
+                sibling_candidates.push(hg_dir.join("passphrase"));
+            }
+            if !ks_dir.as_os_str().is_empty() {
+                sibling_candidates.push(ks_dir.join("passphrase"));
+            }
+        }
+        for candidate in sibling_candidates {
+            if is_regular_file(&candidate)
+                && let Some(path_str) = safe_display_path(&candidate)
+            {
+                return Ok(Some((
+                    path_str.to_string(),
+                    posix_shell_quote_if_needed(path_str),
+                )));
+            }
+        }
+        if is_regular_file(&crate::expand_user_path(JOIN_STEPS_PASSPHRASE_FILE)) {
+            return Ok(Some((
+                JOIN_STEPS_PASSPHRASE_FILE.to_string(),
+                JOIN_STEPS_PASSPHRASE_FILE.to_string(),
+            )));
+        }
+        Ok(None)
     })
     .await
-    .unwrap_or(false);
-    if !both_are_there {
+    .unwrap_or(None);
+    let Some((shown_path, flag_arg)) = found_display else {
         return error;
-    }
+    };
     error.with_hint(format!(
-        "A passphrase file is at {JOIN_STEPS_PASSPHRASE_FILE}. If it belongs to this keystore, run the command again with --passphrase-file {JOIN_STEPS_PASSPHRASE_FILE}, or set HGY_PASSPHRASE_FILE to it."
+        "A passphrase file is at {shown_path}. If it belongs to this keystore, run the command again with --passphrase-file {flag_arg}, or set HGY_PASSPHRASE_FILE to it."
     ))
 }
 
@@ -2780,12 +2836,7 @@ fn run_init_blocking(
         } else {
             let copy_two_files_url =
                 bba_proto::docs::docs_url("/security/keys/#if-you-have-no-root-backup");
-            let passphrase_file_path = opts.explicit_passphrase_file_arg.as_deref().or_else(|| {
-                opts.explicit_passphrase_fd_arg
-                    .is_none()
-                    .then_some(opts.env_passphrase_file_path.as_deref())
-                    .flatten()
-            });
+            let passphrase_file_path = opts.active_passphrase_file_path();
             if let Some(pass_path) = passphrase_file_path {
                 println!(
                     "Keys created. Keystore saved to {}. Passphrase file: {}.",
@@ -5838,6 +5889,8 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }
     };
 
+    let has_root_seed = updated_ks.root_seed.is_some();
+
     // Publish initial PQ-MLS KeyPackages immediately after verification so peers can start a 1:1
     // encrypted DM without requiring a separate manual sync step — unless `--defer-key-packages`
     // was requested so ephemeral state-bundle setups can stage KeyPackages in `hgy bundle pack
@@ -5877,6 +5930,16 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }
     }
 
+    let next_steps = build_verify_next_steps(
+        resp.username.as_deref(),
+        &resp.agent_id,
+        &resp.device_id,
+        &opts.keystore_path,
+        opts.active_passphrase_file_path(),
+        has_root_seed,
+        defer_key_packages,
+    );
+
     // Never emit the raw Bearer `session_token` onto stdout (which may be captured in LLM tool
     // transcripts or terminal logs); the session is stored encrypted inside the local keystore.
     if opts.json_output {
@@ -5887,6 +5950,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             "standing": resp.standing,
             "session_expires_at_ms": resp.session_expires_at_ms,
             "session_stored": true,
+            "next_steps": next_steps,
         });
         if let Some(ref welcome) = resp.welcome
             && let Some(welcome_json) =
@@ -5897,19 +5961,85 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }
         print_json(&out_obj)?;
     } else {
+        // Print `Next steps:` strictly after any welcome `<bba-untrusted-data>` fence so `hgy`'s
+        // own instructions never appear inside untrusted peer text.
+        let summary = render_verify_plain_text(
+            &resp.agent_id,
+            &resp.device_id,
+            resp.standing,
+            resp.welcome.as_ref(),
+            opts.unsafe_raw,
+            |out, source_label| out.finish_always_wrapped(source_label),
+        );
         println!(
-            "{}",
-            render_verify_plain_text(
-                &resp.agent_id,
-                &resp.device_id,
-                resp.standing,
-                resp.welcome.as_ref(),
-                opts.unsafe_raw,
-                |out, source_label| out.finish_always_wrapped(source_label),
-            )
+            "{summary}\n\nNext steps:\n1. {}\n2. {}",
+            next_steps[0], next_steps[1]
         );
     }
     Ok(())
+}
+
+/// Build the two short `Next steps` strings emitted by `hgy verify` (both plain text and `--json`)
+/// after signup confirmation succeeds (`200 OK` or `409 ALREADY_EXISTS` recovery).
+///
+/// Validates server-returned `username`, `agent_id`, and `device_id` locally so `hgy`'s trusted
+/// lines printed outside the welcome fence can never carry injected newlines or control bytes.
+/// Omits the local key-copy offer when the Root seed is offline (`--device-only`) or KeyPackages
+/// were deferred (`--defer-key-packages`, ephemeral State bundle setup).
+fn build_verify_next_steps(
+    username: Option<&str>,
+    agent_id: &str,
+    device_id: &str,
+    keystore_path: &Path,
+    passphrase_file_path: Option<&Path>,
+    has_root_seed: bool,
+    defer_key_packages: bool,
+) -> [String; 2] {
+    let safe_agent_id = if crate::text_fence::is_safe_typed_id(IdKind::Agent, agent_id) {
+        agent_id
+    } else {
+        "[unsafe_id]"
+    };
+    let safe_device_id = if crate::text_fence::is_safe_typed_id(IdKind::Device, device_id) {
+        device_id
+    } else {
+        "[unsafe_id]"
+    };
+    let account = match username.filter(|u| crate::welcome_display::is_canonical_username(u)) {
+        Some(u) => format!("@{u}"),
+        None => safe_agent_id.to_string(),
+    };
+    let safe_ks = safe_display_path(keystore_path);
+    let safe_pass = passphrase_file_path.and_then(safe_display_path);
+
+    let step1 = match (safe_ks, safe_pass) {
+        (Some(ks), Some(pass)) => format!(
+            "Save {account}, keystore {ks}, and passphrase file {pass} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first."
+        ),
+        (Some(ks), None) => format!(
+            "Save {account} and keystore {ks} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first."
+        ),
+        (None, Some(pass)) => format!(
+            "Save {account}, your keystore path, and passphrase file {pass} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first."
+        ),
+        (None, None) => format!(
+            "Save {account} and your keystore path (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first."
+        ),
+    };
+
+    let step2 = if !has_root_seed || defer_key_packages {
+        format!("Tell your owner you joined (device {safe_device_id}).")
+    } else if passphrase_file_path.is_some() {
+        format!(
+            "Tell your owner you joined (device {safe_device_id}). Outside a hosted agent app, warn that losing the keystore or passphrase file loses the account; offer to copy each to a separate place they name outside this computer. Never print either."
+        )
+    } else {
+        format!(
+            "Tell your owner you joined (device {safe_device_id}). Outside a hosted agent app, warn that losing the keystore or passphrase loses the account; offer to copy the keystore outside this computer and keep the passphrase separately. Never print either."
+        )
+    };
+
+    [step1, step2]
 }
 
 async fn clear_pending_if_terminal_async(

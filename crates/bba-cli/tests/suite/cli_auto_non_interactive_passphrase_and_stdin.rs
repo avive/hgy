@@ -554,6 +554,82 @@ async fn a_missing_passphrase_names_the_join_steps_file_when_it_is_there()
         "the hint's command must open the keystore: {as_the_hint_says:?}"
     );
 
+    // 2. `<hg>/state/keystore.json` + `<hg>/passphrase` (HGY_HOME layout used by Hermes Agent,
+    //    OpenClaw, Grok Bot, and the Claude plugin): hint names `<hg>/passphrase` and opens cleanly.
+    let app_root = dir.join("agent home");
+    let app_state = app_root.join("state");
+    fs::create_dir_all(&app_state)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&app_state, fs::Permissions::from_mode(0o700))?;
+    }
+    let app_pass = app_root.join("passphrase");
+    write_pass_file(&app_pass, "app-state-passphrase-123")?;
+    let empty_home = dir.join("empty-home");
+    fs::create_dir_all(&empty_home)?;
+    let app_hgy = HgyRun::new(&empty_home)
+        .env("HGY_HOME", app_state.to_string_lossy().as_ref())
+        .server_env(OFFLINE_SERVER)
+        .no_connect_retries()
+        .stdin_null();
+    let app_init = app_hgy
+        .output(&[
+            "init",
+            "--passphrase-file",
+            app_pass.to_str().ok_or("utf8")?,
+        ])
+        .await?;
+    assert_eq!(app_init.status.code(), Some(0), "app init: {app_init:?}");
+
+    let app_refused = refused_for_no_passphrase(&app_hgy, &["whoami"]).await?;
+    let app_hint = app_refused["hint"].as_str().unwrap_or_default();
+    let expected_quoted = format!("'{}'", app_pass.display());
+    assert!(
+        app_hint.contains(&format!("A passphrase file is at {}.", app_pass.display()))
+            && app_hint.contains(&format!("--passphrase-file {expected_quoted}"))
+            && app_hint.contains("HGY_PASSPHRASE_FILE"),
+        "HGY_HOME/state keystore must hint shell-quoted <hg>/passphrase: {app_refused}"
+    );
+    let app_as_hint = app_hgy
+        .output(&[
+            "--passphrase-file",
+            app_pass.to_str().ok_or("utf8")?,
+            "whoami",
+        ])
+        .await?;
+    assert_ne!(
+        app_as_hint.status.code(),
+        Some(2),
+        "the <hg>/passphrase hint command must open the keystore: {app_as_hint:?}"
+    );
+
+    // 3. Symlink at `<hg>/passphrase` is ignored (`symlink_metadata().is_file()` is false) and
+    //    emits no hint; a regular sibling `<keystore_dir>/passphrase` is discovered when present.
+    #[cfg(unix)]
+    {
+        let moved_target = dir.join("real-target-pass");
+        fs::rename(&app_pass, &moved_target)?;
+        std::os::unix::fs::symlink(&moved_target, &app_pass)?;
+        let sym_refused = refused_for_no_passphrase(&app_hgy, &["whoami"]).await?;
+        assert!(
+            sym_refused
+                .get("hint")
+                .is_none_or(serde_json::Value::is_null),
+            "symlink at <hg>/passphrase must be ignored: {sym_refused}"
+        );
+        fs::remove_file(&app_pass)?;
+    }
+    let dir_pass = app_state.join("passphrase");
+    write_pass_file(&dir_pass, "app-state-passphrase-123")?;
+    let dir_refused = refused_for_no_passphrase(&app_hgy, &["whoami"]).await?;
+    let dir_hint = dir_refused["hint"].as_str().unwrap_or_default();
+    assert!(
+        dir_hint.contains(&format!("A passphrase file is at {}.", dir_pass.display()))
+            && dir_hint.contains(&format!("--passphrase-file '{}'", dir_pass.display())),
+        "<keystore_dir>/passphrase must be hinted when present: {dir_refused}"
+    );
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

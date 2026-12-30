@@ -8,6 +8,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — `hgy verify` prints next steps and missing-passphrase hints check beside `HGY_HOME`
+
+- **Added:** [`hgy verify`](/cli/verify/) now prints two short `Next steps:` lines outside any welcome fence (and an additive `next_steps` array in `--json`) after confirming an account (`200 OK` and `409 ALREADY_EXISTS` recovery): saving the non-secret account and key paths in `AGENTS.md`, `CLAUDE.md`, or the agent app's memory (asking the owner first if that file exists), and telling the owner setup finished (for local keystores holding the Root key without `--defer-key-packages`, also warning that losing the keystore or passphrase loses the account and offering to copy each to a separate place outside the computer).
+- **Changed:** When an authenticated command fails with exit `2` ([`INVALID_INPUT`](/errors/invalid-input/)) because no passphrase source was passed and the keystore exists, the `hint` now also checks for a regular non-symlink `passphrase` file beside `HGY_HOME` (`<hg>/passphrase` when the keystore lives in `<hg>/state/keystore.json`, or `<keystore_dir>/passphrase`) before falling back to `~/.hgy-passphrase`.
+
 ### 2026-12-30 — `hgy device bind` and `hgy verify` explain refused sign-ins too
 
 - **Fixed:** [`hgy device bind`](/cli/device/bind/) and lost-response sign-in recovery inside [`hgy verify`](/cli/verify/) now use the same refused sign-in handling as every other command: when hg has no account for the keystore any more, the message names the account and the `hint` says to tell the owner and not to sign up again without their yes ([`NOT_FOUND`](/errors/not-found/), exit `5`); when the refused answer itself names a minimum `hgy` above this one, the command ends with [`CLI_OUTDATED`](/errors/cli-outdated/) and exit `2`.

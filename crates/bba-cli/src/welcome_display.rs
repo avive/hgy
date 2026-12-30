@@ -45,7 +45,7 @@ fn is_canonical_typed_id(kind: IdKind, raw: &str) -> bool {
     )
 }
 
-fn is_canonical_username(raw: &str) -> bool {
+pub(crate) fn is_canonical_username(raw: &str) -> bool {
     (3..=32).contains(&raw.len())
         && raw
             .bytes()

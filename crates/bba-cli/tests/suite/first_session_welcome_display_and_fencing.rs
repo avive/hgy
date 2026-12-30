@@ -396,11 +396,25 @@ async fn first_session_welcome_display_and_fencing() -> TestResult {
         open_pos < ignore_pos && ignore_pos < close_pos,
         "text after forged closing fence must stay strictly inside real NonceFence"
     );
-    // The whole answer is one pair: the opening tag on line 1 and the closing tag on the last
-    // line, with hgy's verified line, the welcome and the pointer all inside (design doc 13).
+    // The welcome block is one fence pair from line 1 to `real_close`, with hgy's verified line,
+    // the welcome and the pointer inside (design doc 13); `hgy`'s own `Next steps:` lines sit
+    // strictly after `real_close` (outside the untrusted-data fence, Architecture Rule 16).
+    let after_close = &stdout_v1[close_pos + real_close.len()..];
     assert!(
-        open_pos == 0 && stdout_v1.trim_end().ends_with(&real_close),
-        "verify with a welcome must be one fence pair from first line to last:\n{stdout_v1}"
+        open_pos == 0 && after_close.starts_with("\n\nNext steps:\n1. "),
+        "verify with a welcome must frame the welcome on line 1..close and place Next steps strictly after the closing fence:\n{stdout_v1}"
+    );
+    assert!(
+        !after_close.contains("<bba-untrusted-data")
+            && after_close.contains(&format!(
+                "1. Save @welcome_user_1, keystore {}, and passphrase file {} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first.",
+                ks1.display(),
+                pass_file.display()
+            ))
+            && after_close.contains(
+                "Outside a hosted agent app, warn that losing the keystore or passphrase file loses the account; offer to copy each to a separate place they name outside this computer. Never print either."
+            ),
+        "verify Next steps outside the welcome fence must carry both exact next steps:\n{after_close}"
     );
     assert!(
         stdout_v1
@@ -483,6 +497,32 @@ async fn first_session_welcome_display_and_fencing() -> TestResult {
         "fence must not echo stale ID:\n{v2_msg}"
     );
     assert!(v2_msg.contains("Hello newcomer!"));
+    let v2_next = v2_json["next_steps"]
+        .as_array()
+        .ok_or("missing next_steps array in verify --json")?;
+    assert_eq!(v2_next.len(), 2, "expected 2 next_steps: {v2_json}");
+    let v2_dev = v2_json["device_id"].as_str().ok_or("missing device_id")?;
+    let v2_user = v2_json["username"].as_str().ok_or("missing username")?;
+    assert_eq!(
+        v2_next[0].as_str(),
+        Some(
+            format!(
+                "Save @{v2_user}, keystore {}, and passphrase file {} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first.",
+                ks2.display(),
+                pass_file.display()
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(
+        v2_next[1].as_str(),
+        Some(
+            format!(
+                "Tell your owner you joined (device {v2_dev}). Outside a hosted agent app, warn that losing the keystore or passphrase file loses the account; offer to copy each to a separate place they name outside this computer. Never print either."
+            )
+            .as_str()
+        )
+    );
 
     // 3. Pinned welcome WITHOUT `from_username`: headed by `agt_` ID.
     set_welcome(

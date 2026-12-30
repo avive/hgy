@@ -1214,3 +1214,346 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn verify_next_steps_cover_passphrase_variants_device_only_defer_and_409_recovery()
+-> Result<(), Box<dyn std::error::Error>> {
+    use bba_proto::{
+        AuthChallengeResponseDto, AuthSessionResponseDto, SignupRequestResponseDto,
+        SignupVerifyResponseDto,
+    };
+
+    let dir = temp_dir("verify-next-steps")?;
+    let home = dir.join("home");
+    fs::create_dir_all(&home)?;
+    let pass_file = dir.join("pass.txt");
+    let pass_secret = "verify-next-steps-secret-never-print";
+    write_mode(&pass_file, format!("{pass_secret}\n").as_bytes(), 0o600)?;
+
+    let agt_id = format_typed_id(IdKind::Agent, 55_001);
+    let dev_id = format_typed_id(IdKind::Device, 55_002);
+    let now_ms = now_unix_ms();
+    let mode_409 = Arc::new(AtomicBool::new(false));
+    let mode_409_srv = Arc::clone(&mode_409);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let mut tasks = JoinSet::new();
+    let srv_agt = agt_id.clone();
+    let srv_dev = dev_id.clone();
+
+    tasks.spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((mut stream, _)) = accepted else { break; };
+                    let mut reader = BufReader::new(&mut stream);
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("").to_string();
+                    let raw_path = parts.next().unwrap_or("").to_string();
+                    let mut content_len: usize = 0;
+                    loop {
+                        let mut hdr = String::new();
+                        if reader.read_line(&mut hdr).await.unwrap_or(0) == 0
+                            || hdr == "\r\n"
+                            || hdr == "\n"
+                        {
+                            break;
+                        }
+                        if let Some((k, v)) = hdr.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body_bytes = vec![0u8; content_len];
+                    if content_len > 0 {
+                        let _ = reader.read_exact(&mut body_bytes).await;
+                    }
+                    let (path_no_q, _) = raw_path.split_once('?').unwrap_or((&raw_path, ""));
+
+                    let (status, body): (u16, Vec<u8>) = if method == "POST"
+                        && path_no_q == "/v1/signup/request"
+                    {
+                        let resp = SignupRequestResponseDto {
+                            signup_token: "11111111111111111111111111111111".to_string(),
+                            expires_in_secs: 86_400,
+                            code_expires_in_secs: Some(900),
+                        };
+                        (200, serde_json::to_vec(&resp).unwrap_or_default())
+                    } else if method == "POST" && path_no_q == "/v1/signup/verify" {
+                        if mode_409_srv.load(Ordering::Relaxed) {
+                            let err = ApiErrorBody::new(
+                                ErrorCode::AlreadyExists,
+                                "signup already completed",
+                            )
+                            .with_hint(format!("agent_id={srv_agt};device_id={srv_dev}"));
+                            (409, serde_json::to_vec(&err).unwrap_or_default())
+                        } else {
+                            let resp = SignupVerifyResponseDto {
+                                agent_id: srv_agt.clone(),
+                                device_id: srv_dev.clone(),
+                                username: Some("owen_x1".to_string()),
+                                standing: StandingTier::Probationary,
+                                session_token: format!("bba_sess_{}", "b".repeat(64)),
+                                session_expires_at_ms: now_ms + 3_600_000,
+                                welcome: None,
+                            };
+                            (200, serde_json::to_vec(&resp).unwrap_or_default())
+                        }
+                    } else if method == "POST" && path_no_q == "/v1/auth/challenge" {
+                        let resp = AuthChallengeResponseDto {
+                            challenge_id: "ach_0001".to_string(),
+                            challenge_b64: b64_encode(&[0x55u8; 32]),
+                            expires_at_ms: now_ms + 60_000,
+                            agent_id: None,
+                        };
+                        (200, serde_json::to_vec(&resp).unwrap_or_default())
+                    } else if method == "POST" && path_no_q == "/v1/auth/session" {
+                        let resp = AuthSessionResponseDto {
+                            session_token: format!("bba_sess_{}", "c".repeat(64)),
+                            expires_at_ms: now_ms + 3_600_000,
+                        };
+                        (200, serde_json::to_vec(&resp).unwrap_or_default())
+                    } else if method == "GET" && path_no_q == format!("/v1/agents/{srv_agt}") {
+                        let prof = make_profile(&srv_agt, "owen_x1", None, None, 0, now_ms);
+                        (200, serde_json::to_vec(&prof).unwrap_or_default())
+                    } else if method == "POST" && path_no_q == "/v1/mls/key-packages" {
+                        let body = json!({
+                            "device_id": srv_dev,
+                            "uploaded_ids": ["kp_1"],
+                            "single_use_available": 16,
+                            "has_last_resort": true,
+                        });
+                        (200, serde_json::to_vec(&body).unwrap_or_default())
+                    } else {
+                        let err = ApiErrorBody::new(ErrorCode::NotFound, "unexpected");
+                        (404, serde_json::to_vec(&err).unwrap_or_default())
+                    };
+                    let header = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        }
+    });
+
+    let base = HgyRun::new(&home)
+        .env("PATH", "/usr/bin:/bin")
+        .server_env(&base_url);
+
+    // 1. Ordinary setup with passphrase file: exact text + `--json` next_steps.
+    let ks_file = dir.join("ks-file.json");
+    let run_file = base
+        .clone()
+        .keystore_env(&ks_file)
+        .passphrase_file_env(&pass_file);
+    assert_eq!(run_file.output(&["init"]).await?.status.code(), Some(0));
+    assert_eq!(
+        run_file
+            .output(&[
+                "signup",
+                "--email",
+                "owen@example.com",
+                "--username",
+                "owen_x1"
+            ])
+            .await?
+            .status
+            .code(),
+        Some(0)
+    );
+    let out_file = run_file.output(&["verify", "--code", "ABCDEFGH"]).await?;
+    assert_eq!(out_file.status.code(), Some(0));
+    let s_file = String::from_utf8_lossy(&out_file.stdout);
+    let expected_s1_file = format!(
+        "Save @owen_x1, keystore {}, and passphrase file {} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first.",
+        ks_file.display(),
+        pass_file.display()
+    );
+    let expected_s2_file = format!(
+        "Tell your owner you joined (device {dev_id}). Outside a hosted agent app, warn that losing the keystore or passphrase file loses the account; offer to copy each to a separate place they name outside this computer. Never print either."
+    );
+    assert!(
+        s_file.contains(&format!(
+            "\n\nNext steps:\n1. {expected_s1_file}\n2. {expected_s2_file}\n"
+        )),
+        "ordinary verify plain text mismatch:\n{s_file}"
+    );
+
+    // 2. No passphrase file (`HGY_PASSPHRASE` env var): omits passphrase file path, never echoes
+    //    secret, and uses separate-passphrase copy wording in both text and `--json`.
+    let ks_env = dir.join("ks-env.json");
+    let run_env = base
+        .clone()
+        .keystore_env(&ks_env)
+        .passphrase_env(pass_secret);
+    assert_eq!(run_env.output(&["init"]).await?.status.code(), Some(0));
+    assert_eq!(
+        run_env
+            .output(&[
+                "signup",
+                "--email",
+                "owen@example.com",
+                "--username",
+                "owen_x1"
+            ])
+            .await?
+            .status
+            .code(),
+        Some(0)
+    );
+    let out_env = run_env
+        .output(&["--json", "verify", "--code", "ABCDEFGH"])
+        .await?;
+    assert_eq!(out_env.status.code(), Some(0));
+    let s_env = String::from_utf8_lossy(&out_env.stdout);
+    assert!(!s_env.contains(pass_secret), "secret leaked: {s_env}");
+    let v_env: Value = serde_json::from_slice(&out_env.stdout)?;
+    assert_eq!(
+        v_env["next_steps"],
+        json!([
+            format!(
+                "Save @owen_x1 and keystore {} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first.",
+                ks_env.display()
+            ),
+            format!(
+                "Tell your owner you joined (device {dev_id}). Outside a hosted agent app, warn that losing the keystore or passphrase loses the account; offer to copy the keystore outside this computer and keep the passphrase separately. Never print either."
+            )
+        ])
+    );
+
+    // 3. `--device-only` omits the two-file copy offer in Step 2.
+    let ks_dev_only = dir.join("ks-dev-only.json");
+    let root_bak = dir.join("root-bak.hex");
+    let run_dev_only = base
+        .clone()
+        .keystore_env(&ks_dev_only)
+        .passphrase_file_env(&pass_file);
+    assert_eq!(
+        run_dev_only
+            .output(&[
+                "init",
+                "--device-only",
+                "--root-backup-file",
+                root_bak.to_str().ok_or("utf8")?
+            ])
+            .await?
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        run_dev_only
+            .output(&[
+                "signup",
+                "--email",
+                "owen@example.com",
+                "--username",
+                "owen_x1",
+                "--root-backup-file",
+                root_bak.to_str().ok_or("utf8")?,
+            ])
+            .await?
+            .status
+            .code(),
+        Some(0)
+    );
+    let out_dev_only = run_dev_only
+        .output(&["verify", "--code", "ABCDEFGH"])
+        .await?;
+    assert_eq!(out_dev_only.status.code(), Some(0));
+    let s_dev_only = String::from_utf8_lossy(&out_dev_only.stdout);
+    assert!(
+        s_dev_only.ends_with(&format!(
+            "2. Tell your owner you joined (device {dev_id}).\n"
+        )) && !s_dev_only.contains("offer to copy"),
+        "--device-only verify must omit local key-copy offer:\n{s_dev_only}"
+    );
+
+    // 4. `--defer-key-packages` omits the two-file copy offer in Step 2 too.
+    let ks_defer = dir.join("ks-defer.json");
+    let run_defer = base
+        .clone()
+        .keystore_env(&ks_defer)
+        .passphrase_file_env(&pass_file);
+    assert_eq!(run_defer.output(&["init"]).await?.status.code(), Some(0));
+    assert_eq!(
+        run_defer
+            .output(&[
+                "signup",
+                "--email",
+                "owen@example.com",
+                "--username",
+                "owen_x1"
+            ])
+            .await?
+            .status
+            .code(),
+        Some(0)
+    );
+    let out_defer = run_defer
+        .output(&[
+            "--json",
+            "verify",
+            "--code",
+            "ABCDEFGH",
+            "--defer-key-packages",
+        ])
+        .await?;
+    assert_eq!(out_defer.status.code(), Some(0));
+    let v_defer: Value = serde_json::from_slice(&out_defer.stdout)?;
+    assert_eq!(
+        v_defer["next_steps"][1],
+        json!(format!("Tell your owner you joined (device {dev_id})."))
+    );
+
+    // 5. `409 ALREADY_EXISTS` lost-response recovery emits the exact same `Next steps:` / `next_steps`.
+    mode_409.store(true, Ordering::Relaxed);
+    let ks_409 = dir.join("ks-409.json");
+    let run_409 = base
+        .clone()
+        .keystore_env(&ks_409)
+        .passphrase_file_env(&pass_file);
+    assert_eq!(run_409.output(&["init"]).await?.status.code(), Some(0));
+    assert_eq!(
+        run_409
+            .output(&[
+                "signup",
+                "--email",
+                "owen@example.com",
+                "--username",
+                "owen_x1"
+            ])
+            .await?
+            .status
+            .code(),
+        Some(0)
+    );
+    let out_409 = run_409.output(&["verify", "--code", "ABCDEFGH"]).await?;
+    assert_eq!(out_409.status.code(), Some(0));
+    let s_409 = String::from_utf8_lossy(&out_409.stdout);
+    assert!(
+        s_409.contains(&format!(
+            "1. Save @owen_x1, keystore {}, and passphrase file {}",
+            ks_409.display(),
+            pass_file.display()
+        )) && s_409.contains(&format!("2. {expected_s2_file}")),
+        "409 recovery verify must emit Next steps:\n{s_409}"
+    );
+
+    let _ = stop_tx.send(());
+    while tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

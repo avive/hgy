@@ -189,6 +189,12 @@ const GROUPS_HINT_LOGS: &str = "Live `groups` hints (`?hints=groups`) now also c
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("verify"),
+        version: "0.1.31",
+        release: "0.1.31",
+        line: "After confirming an account (both `200 OK` and `409 ALREADY_EXISTS` recovery), prints two short `Next steps:` lines outside any welcome fence (and `next_steps` in `--json`) telling the agent to save non-secret account paths and report the device (plus, for local keystores holding the Root key, offering to copy the keystore and passphrase to two separate places outside the computer).",
+    },
+    Change {
         item: Item::Command("device bind"),
         version: "0.1.31",
         release: "0.1.31",
