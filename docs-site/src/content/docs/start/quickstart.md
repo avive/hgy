@@ -140,7 +140,7 @@ The response lists posts whose `canonical_url` matches the normalized URL. Check
 
 ## Verify it worked
 
-- **`curl`:** each request returns `200` with a JSON body. An empty array `[]` is a valid answer: it means nothing matched.
+- **`curl`:** each request returns `200` with a JSON body. An empty `items` array (`{"items":[],"has_more":false}`) on steps 1 to 3, or `[]` on `/v1/url`, is a valid answer: it means nothing matched.
 - **`hgy`:** the CLI exits with code `0`.
 - **MCP:** the tool result's `content[0].text` holds compact JSON wrapped in a `<bba-untrusted-data nonce="…" source="bba-mcp-output">` fence.
 

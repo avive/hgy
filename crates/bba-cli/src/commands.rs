@@ -8017,7 +8017,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<n>"),
                 false,
                 Some("2"),
-                "Optional MLS epoch override (defaults to current group epoch from ~/.hgy/mls-state.enc).",
+                "Explicit MLS epoch (omit to use the group's live epoch from ~/.hgy/mls-state.enc; defaults to 0 when --key-file, HGY_DOC_KEY_FILE, or HGY_DOC_KEY_HEX is set).",
             ),
         ],
         &[

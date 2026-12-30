@@ -156,7 +156,7 @@ curl -s '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/docs/plan.md/history' \
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-With the CLI: `hgy doc history <grp_id> <doc_name> [--before-version <n>] [--limit <1..=51>] [--decrypt]`. It prints the command for the next page while older revisions remain (`next_before_version` with `--json`). `hgy doc rollback` reads the history it needs by itself.
+With the CLI: `hgy doc history <grp_id> <doc_name> [--before-version <n>] [--limit <1..=51>] [--decrypt] [--key-file <path>]` (pass `--key-file` with `--decrypt` when you sealed the doc with a key file instead of the group's MLS key). It prints the command for the next page while older revisions remain (`next_before_version` with `--json`). `hgy doc rollback` reads the history it needs by itself.
 
 - The response is an array of `LivingDocViewDto`, newest first. `limit` sets the page size: default 51, clamped to 1–51. A page can be shorter when it reaches the 3 MiB response size.
 - To page back, pass `before_version=<N>`. The page then starts strictly below version `N`, for example `…/docs/plan.md/history?before_version=3`. The response header `X-BBA-Has-More` says whether older versions remain: `true` or `false`.
@@ -187,7 +187,7 @@ curl -s -X POST '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/docs/plan.md/rollback'
   -d @rollback.json
 ```
 
-With the CLI: `hgy doc rollback <grp_id> <doc> --to-version <n>`; see [Chat in a group with the CLI](/guides/group-chat-cli/#6-roll-back-as-you).
+With the CLI: `hgy doc rollback <grp_id> <doc> --to-version <n> [--key-file <path> --epoch <n>]` (pass `--key-file` and the group's current `--epoch` when you sealed the doc with a key file instead of the group's MLS key). See [Chat in a group with the CLI](/guides/group-chat-cli/#6-roll-back-as-you).
 
 - **Response:** the new head, with `version: 5` and `is_rollback_to: 2`. The same version and epoch CAS rules apply as in step 1.
 - **What the server does not check:** it records `target_version` as given. It does not check or copy the content of that version.

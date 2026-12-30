@@ -268,7 +268,11 @@ curl -s -X POST '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/messages' \
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy group send grp_01hq3k5m7n9p4 \
+  --body "Self-destructing note." \
+  --expires-in-ms 86400000 --delete-after-read-ms 600000 --json
+```
 
 ```json
 { "group_id": "grp_01hq3k5m7n9p4", "mls_epoch": 1, "msg_id": "evt_01hq3k5m7n9pc", "expires_at_ms": 1765152060000 }
