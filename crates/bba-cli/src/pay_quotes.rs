@@ -17,7 +17,7 @@
 use crate::CliResultExt as _;
 use crate::bad_input;
 use crate::blocking_io::run_blocking;
-use crate::cli_app::sign_request_with_device;
+use crate::cli_app::sign_request_in_worker;
 use crate::client::CliError;
 use crate::cmd_community::now_unix_ms;
 use crate::ctx::Ctx;
@@ -572,7 +572,7 @@ pub fn wipe_pay_quotes_if_owned(
 
 /// The signed body that pays for the place `target_raw` on the terms of `quote`. One value fills
 /// the proof that is signed and the proof that is sent.
-pub(crate) fn signed_payment_on_quote(
+pub(crate) async fn signed_payment_on_quote(
     ks: &LocalKeystoreState,
     payer_raw: u64,
     target_raw: u64,
@@ -586,7 +586,7 @@ pub(crate) fn signed_payment_on_quote(
         target_id: target_raw,
         payment_proof: payment_proof.to_string(),
     };
-    let mut req = PayAccessRequestDto {
+    let req = PayAccessRequestDto {
         payment_proof: Some(signed.payment_proof.clone()),
         expected_pay_mode: Some(quote.mode),
         expected_period_days: quote.period_days,
@@ -598,6 +598,5 @@ pub(crate) fn signed_payment_on_quote(
         link_proof_b64,
         ..Default::default()
     };
-    sign_request_with_device(ks, &mut req, &signed)?;
-    Ok(req)
+    sign_request_in_worker(ks, req, signed).await
 }

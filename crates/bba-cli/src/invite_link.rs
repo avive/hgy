@@ -15,7 +15,7 @@ use crate::group_invite_check::{
     PaymentOwnerClaims, challenge_owner_agent_id, check_payment_roles_owner, has_known_group_owner,
 };
 use crate::group_link::{derive_link_key, join_rule_names_link, joining_device, sign_link_join};
-use crate::group_statements::{GroupStatementsInForce, local_device_proof};
+use crate::group_statements::{GroupStatementsInForce, local_device_proof_in_worker};
 use crate::key_check::judge::day_of;
 use crate::key_check::refusal;
 use crate::keystore::LocalKeystoreState;
@@ -222,7 +222,8 @@ pub(crate) async fn check_before_payment(
     if !is_first {
         return Ok(None);
     }
-    let device = local_device_proof(&ctx.ks)
+    let device = local_device_proof_in_worker(&ctx.ks)
+        .await?
         .ok_or_else(|| keystore_err("this device has no valid certificate from its Root key"))?;
     let parts = [
         MlsPart::LinkProof(proven.proof),

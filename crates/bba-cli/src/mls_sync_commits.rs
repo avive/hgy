@@ -922,7 +922,7 @@ pub(crate) async fn settle_channel_access_pay(
         extra_headers.push(("x-bba-invite-token", link.token));
     }
     let pay_path = format!("/v1/groups/{}/access/pay", percent_encode(channel_id));
-    let prep_res: Result<_, CliError> = (|| {
+    let prep_res: Result<_, CliError> = async {
         let payer_agent_str = ctx
             .ks
             .agent_id
@@ -936,10 +936,12 @@ pub(crate) async fn settle_channel_access_pay(
             &pay.quote,
             &pay.payment_proof,
             link.as_ref().and_then(|link| link.proof_b64.clone()),
-        )?;
+        )
+        .await?;
         let payment = ApiRequest::json(Method::POST, &pay_path, &pay_req)?.headers(&extra_headers);
         Ok(payment)
-    })();
+    }
+    .await;
     let payment = match prep_res {
         Ok(v) => v,
         Err(err) => {

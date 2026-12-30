@@ -17,7 +17,7 @@ use crate::admin_must_add::{
     leaver_pending_removal_text, pending_removal_text, say_it_in_the_quote, sync_mls_command,
     waiting_pass, with_a_waiting_pass,
 };
-use crate::cli_app::sign_request_with_device;
+use crate::cli_app::{sign_request_in_worker, sign_request_with_device};
 use crate::client::{
     ApiRequest, BbaHttpClient, CliError, ConfirmedPaymentLedgerErrorContext, percent_encode,
 };
@@ -556,17 +556,17 @@ async fn ask_for_terms(
     payer_raw: u64,
     headers: &[(&str, &str)],
 ) -> Result<AccessPassDto, CliError> {
-    let mut req = PayAccessRequestDto::default();
-    sign_request_with_device(
+    let req = sign_request_in_worker(
         &ctx.ks,
-        &mut req,
-        &AccessPayContext {
+        PayAccessRequestDto::default(),
+        AccessPayContext {
             agent_id: payer_raw,
             kind: place_kind.direct_pay_kind(),
             target_id: target_raw,
             payment_proof: String::new(),
         },
-    )?;
+    )
+    .await?;
     let path = match place_kind {
         AccessPlaceKind::Group => format!(
             "/v1/groups/{}/access/pay?with=statements",
@@ -916,7 +916,8 @@ pub(crate) async fn cmd_access_pay(
             &quote,
             effective_proof,
             link_proof,
-        )?;
+        )
+        .await?;
         let pay_path = format!(
             "/v1/{}/{}/access/pay",
             route_collection(place_kind),

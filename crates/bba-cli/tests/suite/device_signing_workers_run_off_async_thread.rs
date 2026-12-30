@@ -9,11 +9,12 @@ use bba_cli::{
     sign_request_in_worker, sign_request_parts_in_worker,
 };
 use bba_crypto::{
-    ChallengeContext, ExternalCommitContext, MultiSignedRequest, SignedRequest, TargetContext,
-    verify_ml_dsa_87,
+    AccessPayContext, ChallengeContext, ExternalCommitContext, MultiSignedRequest, SignedRequest,
+    TargetContext, verify_ml_dsa_87,
 };
 use bba_proto::{
-    AuthSessionRequestDto, CipherSuiteId, ExternalCommitRequestDto, IdKind, SignupVerifyDto,
+    AccessAdmissionKind, AccessPlaceKind, AuthSessionRequestDto, CipherSuiteId,
+    ExternalCommitRequestDto, GroupPayMode, IdKind, PayAccessRequestDto, SignupVerifyDto,
     VoteDirection, VoteRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
     format_typed_id,
 };
@@ -122,6 +123,53 @@ async fn device_key_derivation_and_signing_workers_run_off_async_thread_with_val
         .expect("vote signing bytes");
     let vote_sig = b64_decode(&signed_vote.signature_b64).expect("decode vote sig");
     verify_ml_dsa_87(&expected_pk, &vote_bytes, &vote_sig).expect("vote ML-DSA-87 verifies");
+
+    let pay_terms_ctx = AccessPayContext {
+        agent_id: 42,
+        kind: AccessPlaceKind::Group.direct_pay_kind(),
+        target_id: 55,
+        payment_proof: String::new(),
+    };
+    let signed_terms = run_off_thread_and_yield(
+        sign_request_in_worker(&ks, PayAccessRequestDto::default(), pay_terms_ctx.clone()),
+        "sign_request_in_worker(PayAccessRequestDto terms)",
+    )
+    .await
+    .expect("sign_request_in_worker succeeds for pay terms");
+    let terms_bytes = signed_terms
+        .signing_bytes(&pay_terms_ctx)
+        .expect("pay terms signing bytes");
+    let terms_sig = b64_decode(&signed_terms.signature_b64).expect("decode pay terms sig");
+    verify_ml_dsa_87(&expected_pk, &terms_bytes, &terms_sig).expect("pay terms ML-DSA-87 verifies");
+
+    let pay_quote_ctx = AccessPayContext {
+        agent_id: 42,
+        kind: AccessPlaceKind::Group.direct_pay_kind(),
+        target_id: 55,
+        payment_proof: "x402-proof-worker-test".to_string(),
+    };
+    let pay_quote_req = PayAccessRequestDto {
+        payment_proof: Some(pay_quote_ctx.payment_proof.clone()),
+        expected_pay_mode: Some(GroupPayMode::PaidSubscription),
+        expected_period_days: Some(30),
+        expected_owner_agent_id: Some(format_typed_id(IdKind::Agent, 99)),
+        expected_price_version: Some(2),
+        admission: Some(AccessAdmissionKind::First),
+        expected_membership_rev: Some("0".to_string()),
+        rules_version: 0,
+        ..Default::default()
+    };
+    let signed_pay = run_off_thread_and_yield(
+        sign_request_in_worker(&ks, pay_quote_req, pay_quote_ctx.clone()),
+        "sign_request_in_worker(PayAccessRequestDto quote)",
+    )
+    .await
+    .expect("sign_request_in_worker succeeds for pay quote");
+    let pay_bytes = signed_pay
+        .signing_bytes(&pay_quote_ctx)
+        .expect("pay quote signing bytes");
+    let pay_sig = b64_decode(&signed_pay.signature_b64).expect("decode pay quote sig");
+    verify_ml_dsa_87(&expected_pk, &pay_bytes, &pay_sig).expect("pay quote ML-DSA-87 verifies");
 
     let ext_ctx = ExternalCommitContext {
         channel_id: 55,
