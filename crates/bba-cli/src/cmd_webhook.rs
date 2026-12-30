@@ -35,7 +35,11 @@ pub async fn cmd_webhook(
         "get" => cmd_webhook_get(opts, parser).await,
         "delete" => cmd_webhook_delete(opts, parser).await,
         "verify-key" => cmd_webhook_verify_key(opts, parser).await,
-        other => Err(bad_input(format!("unknown webhook action `{other}`"))),
+        other => Err(crate::help::unknown_group_subcommand_error(
+            &["webhook"],
+            other,
+            format!("unknown webhook action `{other}`"),
+        )),
     }
 }
 

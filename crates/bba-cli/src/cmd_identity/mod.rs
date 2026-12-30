@@ -260,9 +260,13 @@ pub async fn cmd_identity(
         "list" | "ls" => cmd_identity_list(opts, parser).await,
         "remove" | "rm" => cmd_identity_remove(opts, parser).await,
         "find" => cmd_identity_find(opts, parser).await,
-        other => Err(bad_input(format!(
-            "unknown identity action `{other}` (use domain, post, login, approve, refuse, list, remove, or find)"
-        ))),
+        other => Err(crate::help::unknown_group_subcommand_error(
+            &["identity"],
+            other,
+            format!(
+                "unknown identity action `{other}` (use domain, post, login, approve, refuse, list, remove, or find)"
+            ),
+        )),
     }
 }
 

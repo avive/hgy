@@ -306,9 +306,13 @@ pub(crate) async fn cmd_social_list(
                 .with_hint("run `hgy posts --list <lst_id>` to read a named list's posts");
             Err(err)
         }
-        other => Err(bad_input(format!(
-            "unknown social list action `{other}` (use create|ls|show|update|delete; to read a list's posts use `hgy posts --list <lst_id>`)"
-        ))),
+        other => Err(crate::help::unknown_group_subcommand_error(
+            &["social", "list"],
+            other,
+            format!(
+                "unknown social list action `{other}` (use create|ls|show|update|delete; to read a list's posts use `hgy posts --list <lst_id>`)"
+            ),
+        )),
     }
 }
 

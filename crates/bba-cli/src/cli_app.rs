@@ -2865,7 +2865,12 @@ async fn cmd_keystore(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
     };
     match subcmd.as_deref() {
         Some("keychain") => cmd_keystore_keychain(opts, parser).await,
-        _ => Err(bad_input(
+        Some(other) => Err(help::unknown_group_subcommand_error(
+            &["keystore"],
+            other,
+            format!("unknown keystore subcommand `{other}` (use keychain)"),
+        )),
+        None => Err(bad_input(
             "usage: hgy keystore keychain <save|check|delete>",
         )),
     }
@@ -3013,7 +3018,12 @@ async fn cmd_keystore_keychain(
             }
             Ok(())
         }
-        _ => Err(bad_input(
+        Some(other) => Err(help::unknown_group_subcommand_error(
+            &["keystore", "keychain"],
+            other,
+            format!("unknown keystore keychain action `{other}` (use save|check|delete)"),
+        )),
+        None => Err(bad_input(
             "usage: hgy keystore keychain <save|check|delete>",
         )),
     }

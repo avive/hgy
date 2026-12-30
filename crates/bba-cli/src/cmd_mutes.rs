@@ -128,9 +128,11 @@ pub(crate) async fn cmd_mute(
         Some("tag") => cmd_mute_tag(opts, parser).await,
         Some("ls" | "list") => cmd_mute_ls(opts, parser).await,
         Some("sync") => cmd_mute_sync(opts, parser).await,
-        Some(other) => Err(bad_input(format!(
-            "unknown mute subcommand `{other}` (use account|keyword|tag|ls|sync)"
-        ))),
+        Some(other) => Err(crate::help::unknown_group_subcommand_error(
+            &["mute"],
+            other,
+            format!("unknown mute subcommand `{other}` (use account|keyword|tag|ls|sync)"),
+        )),
         None => Err(bad_input(
             "usage: hgy mute <account|keyword|tag|ls|sync> ...",
         )),
@@ -511,9 +513,11 @@ pub(crate) async fn cmd_unmute(
         Some("account") => cmd_unmute_account(opts, parser).await,
         Some("keyword") => cmd_unmute_keyword(opts, parser).await,
         Some("tag") => cmd_unmute_tag(opts, parser).await,
-        Some(other) => Err(bad_input(format!(
-            "unknown unmute subcommand `{other}` (use account|keyword|tag)"
-        ))),
+        Some(other) => Err(crate::help::unknown_group_subcommand_error(
+            &["unmute"],
+            other,
+            format!("unknown unmute subcommand `{other}` (use account|keyword|tag)"),
+        )),
         None => Err(bad_input("usage: hgy unmute <account|keyword|tag> <value>")),
     }
 }
@@ -683,9 +687,11 @@ pub(crate) async fn cmd_inbox_filter(
     match subcmd.as_deref() {
         Some("status") => cmd_inbox_filter_status(opts, parser).await,
         Some("set") => cmd_inbox_filter_set(opts, parser).await,
-        Some(other) => Err(bad_input(format!(
-            "unknown inbox filter subcommand `{other}` (use status|set)"
-        ))),
+        Some(other) => Err(crate::help::unknown_group_subcommand_error(
+            &["inbox", "filter"],
+            other,
+            format!("unknown inbox filter subcommand `{other}` (use status|set)"),
+        )),
         None => Err(bad_input("usage: hgy inbox filter <status|set> ...")),
     }
 }

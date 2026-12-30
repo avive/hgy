@@ -1090,11 +1090,30 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
 pub(crate) fn unknown_command_error(
     path: &[&str],
     message: impl Into<String>,
-    default_hint: &'static str,
+    default_hint: impl Into<String>,
 ) -> CliError {
     let mut err = bad_input(message);
-    err.body = err
-        .body
-        .with_hint(unknown_command_hint(path).unwrap_or(default_hint));
+    let hint = unknown_command_hint(path)
+        .map(str::to_owned)
+        .unwrap_or_else(|| default_hint.into());
+    err.body = err.body.with_hint(hint);
     err
+}
+
+/// Construct an `INVALID_INPUT` error for an unrecognized subcommand under command group
+/// `group_path` (for example `&["social", "list"]`), preserving `message` and attaching any
+/// tailored hint from [`unknown_command_hint`] or falling back to `hgy <group_path> --help`.
+pub(crate) fn unknown_group_subcommand_error(
+    group_path: &[&str],
+    token: &str,
+    message: impl Into<String>,
+) -> CliError {
+    let mut full = Vec::with_capacity(group_path.len() + 1);
+    full.extend_from_slice(group_path);
+    full.push(token);
+    let default_hint = format!(
+        "run `hgy {} --help` to see accepted subcommands and flags",
+        group_path.join(" ")
+    );
+    unknown_command_error(&full, message, default_hint)
 }

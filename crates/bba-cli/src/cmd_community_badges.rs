@@ -61,9 +61,11 @@ pub(crate) async fn cmd_community_badge(
         Some("grant") => ("grant", 1u8),
         Some("revoke") => ("revoke", 2u8),
         Some(other) => {
-            return Err(bad_input(format!(
-                "unknown community badge subcommand `{other}` (use: grant|revoke)"
-            )));
+            return Err(crate::help::unknown_group_subcommand_error(
+                &["community", "badge"],
+                other,
+                format!("unknown community badge subcommand `{other}` (use: grant|revoke)"),
+            ));
         }
         None => {
             return Err(bad_input(

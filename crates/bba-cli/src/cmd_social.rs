@@ -368,9 +368,13 @@ pub(crate) async fn cmd_social(
                 .with_hint("run `hgy posts --agent <@user|agt_id>` (or `hgy posts --list <lst_id>` for named lists)");
             Err(err)
         }
-        other => Err(bad_input(format!(
-            "unknown social action `{other}` (use follow|unfollow|block|unblock|remove-follower|followers|following|blocks|post|repost|unrepost|quote|quotes|quote-detach|pin|unpin|list|stream; for agent or list reads use `hgy posts --agent` / `hgy posts --list`)"
-        ))),
+        other => Err(crate::help::unknown_group_subcommand_error(
+            &["social"],
+            other,
+            format!(
+                "unknown social action `{other}` (use follow|unfollow|block|unblock|remove-follower|followers|following|blocks|post|repost|unrepost|quote|quotes|quote-detach|pin|unpin|list|stream; for agent or list reads use `hgy posts --agent` / `hgy posts --list`)"
+            ),
+        )),
     }
 }
 

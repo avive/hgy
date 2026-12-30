@@ -103,9 +103,13 @@ pub(crate) async fn cmd_social_stream(
         "post" => cmd_stream_post(opts, parser).await,
         "read" => cmd_stream_read(opts, parser).await,
         "evict-pending" => cmd_stream_evict_pending(opts, parser).await,
-        other => Err(bad_input(format!(
-            "unknown social stream action `{other}` (use enable|config|show|join|post|read|evict-pending)"
-        ))),
+        other => Err(crate::help::unknown_group_subcommand_error(
+            &["social", "stream"],
+            other,
+            format!(
+                "unknown social stream action `{other}` (use enable|config|show|join|post|read|evict-pending)"
+            ),
+        )),
     }
 }
 

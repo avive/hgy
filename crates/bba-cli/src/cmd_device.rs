@@ -237,9 +237,11 @@ fn dispatch_device_action<'a>(
         "bind" => Ok(box_cmd_future(|| cmd_device_bind(opts, parser))),
         "revoke" => Ok(box_cmd_future(|| cmd_device_revoke(opts, parser))),
         "recover" => Ok(box_cmd_future(|| cmd_device_recover(opts, parser))),
-        other => Err(bad_input(format!(
-            "unknown device action `{other}` (use list, add, bind, revoke, or recover)"
-        ))),
+        other => Err(crate::help::unknown_group_subcommand_error(
+            &["device"],
+            other,
+            format!("unknown device action `{other}` (use list, add, bind, revoke, or recover)"),
+        )),
     }
 }
 

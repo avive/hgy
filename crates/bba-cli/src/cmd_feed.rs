@@ -159,9 +159,13 @@ pub(crate) async fn cmd_feed(
         Some("delete") => cmd_feed_delete(opts, parser).await,
         Some("read") => crate::cmd_feed_read::cmd_feed_read(opts, parser).await,
         Some("mark-read") => cmd_feed_mark_read(opts, parser).await,
-        Some(other) => Err(bad_input(format!(
-            "unknown feed subcommand `{other}` (use ls|show|create|add|remove|rename|delete|read|mark-read)"
-        ))),
+        Some(other) => Err(crate::help::unknown_group_subcommand_error(
+            &["feed"],
+            other,
+            format!(
+                "unknown feed subcommand `{other}` (use ls|show|create|add|remove|rename|delete|read|mark-read)"
+            ),
+        )),
         None => Err(bad_input(
             "usage: hgy feed <ls|show|create|add|remove|rename|delete|read|mark-read> ...",
         )),

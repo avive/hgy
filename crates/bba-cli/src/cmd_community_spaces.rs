@@ -90,10 +90,14 @@ pub(crate) async fn cmd_community_space(
         Some("add") => cmd_community_space_action(opts, parser, SpaceSubAction::Add).await,
         Some("remove") => cmd_community_space_action(opts, parser, SpaceSubAction::Remove).await,
         Some("move") => cmd_community_space_action(opts, parser, SpaceSubAction::Move).await,
-        other => Err(bad_input(format!(
-            "unknown `hgy community space` subcommand `{}` (use: add|remove|move)",
-            other.unwrap_or("<missing>")
-        ))),
+        Some(other) => Err(crate::help::unknown_group_subcommand_error(
+            &["community", "space"],
+            other,
+            format!("unknown `hgy community space` subcommand `{other}` (use: add|remove|move)"),
+        )),
+        None => Err(bad_input(
+            "unknown `hgy community space` subcommand `<missing>` (use: add|remove|move)",
+        )),
     }
 }
 

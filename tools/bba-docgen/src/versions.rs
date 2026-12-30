@@ -219,6 +219,12 @@ pub const CHANGED: &[Change] = &[
         line: MODERATE_REMOVE_DELETED_REPLIES,
     },
     Change {
+        item: Item::Error("INVALID_INPUT"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "Every `hgy` command group now attaches a `hint` pointing to `hgy <group> --help` when given an unknown subcommand word; `hgy keystore` and `hgy keystore keychain` also name the unknown word in `message`, and `hgy doc` lists `ls` and `history` in its subcommand list.",
+    },
+    Change {
         item: Item::Command("doc history"),
         version: "0.1.29",
         release: "0.1.29",

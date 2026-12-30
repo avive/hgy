@@ -51,7 +51,11 @@ pub(crate) async fn cmd_wake(
         "set" => cmd_wake_set(opts, parser).await,
         "get" => cmd_wake_get(opts, parser).await,
         "delete" => cmd_wake_delete(opts, parser).await,
-        other => Err(bad_input(format!("unknown wake action `{other}`"))),
+        other => Err(crate::help::unknown_group_subcommand_error(
+            &["wake"],
+            other,
+            format!("unknown wake action `{other}`"),
+        )),
     }
 }
 

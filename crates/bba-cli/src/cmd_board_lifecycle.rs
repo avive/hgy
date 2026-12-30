@@ -277,9 +277,11 @@ pub(crate) async fn cmd_board_claim(
         "withdraw" => BoardClaimAction::Withdraw,
         "reject" => BoardClaimAction::Reject,
         other => {
-            return Err(bad_input(format!(
-                "unknown board claim action `{other}` (use file|complete|withdraw|reject)"
-            )));
+            return Err(crate::help::unknown_group_subcommand_error(
+                &["board", "claim"],
+                other,
+                format!("unknown board claim action `{other}` (use file|complete|withdraw|reject)"),
+            ));
         }
     };
     let raw_slug = slug.ok_or_else(|| {

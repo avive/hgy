@@ -460,6 +460,18 @@ pub(crate) async fn cmd_doc(
     ) {
         return crate::cmd_doc_access::cmd_doc_access(opts, parser, &action_str).await;
     }
+    if !matches!(
+        action_str.as_str(),
+        "put" | "get" | "policy-put" | "policy-get" | "rollback" | "delete"
+    ) {
+        return Err(crate::help::unknown_group_subcommand_error(
+            &["doc"],
+            &action_str,
+            format!(
+                "unknown doc action `{action_str}` (use ls|put|get|history|policy-put|policy-get|rollback|delete|access-get|lock|unlock|writers)"
+            ),
+        ));
+    }
     let mut channel: Option<String> = None;
     let mut name: Option<String> = None;
     let mut key_file: Option<PathBuf> = None;
@@ -1689,9 +1701,13 @@ pub(crate) async fn cmd_doc(
             }
             Ok(())
         }
-        other => Err(bad_input(format!(
-            "unknown doc action `{other}` (use put|get|policy-put|policy-get|rollback|delete|access-get|lock|unlock|writers)"
-        ))),
+        other => Err(crate::help::unknown_group_subcommand_error(
+            &["doc"],
+            other,
+            format!(
+                "unknown doc action `{other}` (use ls|put|get|history|policy-put|policy-get|rollback|delete|access-get|lock|unlock|writers)"
+            ),
+        )),
     }
 }
 

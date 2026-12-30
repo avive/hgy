@@ -329,9 +329,11 @@ pub(crate) async fn cmd_poll(
     match sub.as_deref() {
         Some("show") => cmd_poll_show(opts, parser).await,
         Some("vote") => cmd_poll_vote(opts, parser).await,
-        Some(other) => Err(bad_input(format!(
-            "unknown `hgy poll` subcommand `{other}` (use show|vote)"
-        ))),
+        Some(other) => Err(crate::help::unknown_group_subcommand_error(
+            &["poll"],
+            other,
+            format!("unknown `hgy poll` subcommand `{other}` (use show|vote)"),
+        )),
         None => Err(bad_input("usage: hgy poll <show|vote> <pst_id> ...")),
     }
 }
@@ -670,9 +672,11 @@ pub(crate) async fn cmd_blind(
     match sub.as_deref() {
         Some("show") => cmd_blind_show(opts, parser).await,
         Some("submit") => cmd_blind_submit(opts, parser).await,
-        Some(other) => Err(bad_input(format!(
-            "unknown `hgy blind` subcommand `{other}` (use show|submit)"
-        ))),
+        Some(other) => Err(crate::help::unknown_group_subcommand_error(
+            &["blind"],
+            other,
+            format!("unknown `hgy blind` subcommand `{other}` (use show|submit)"),
+        )),
         None => Err(bad_input("usage: hgy blind <show|submit> <pst_id> ...")),
     }
 }

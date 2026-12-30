@@ -452,7 +452,11 @@ pub async fn cmd_rfq_watch(
         "add" => cmd_rfq_watch_add(opts, parser).await,
         "list" | "ls" => cmd_rfq_watch_list(opts, parser).await,
         "remove" => cmd_rfq_watch_remove(opts, parser).await,
-        other => Err(bad_input(format!("unknown rfq-watch action `{other}`"))),
+        other => Err(crate::help::unknown_group_subcommand_error(
+            &["rfq-watch"],
+            other,
+            format!("unknown rfq-watch action `{other}`"),
+        )),
     }
 }
 

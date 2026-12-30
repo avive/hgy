@@ -114,9 +114,11 @@ pub(crate) async fn cmd_folder(
         "show" => cmd_folder_show(opts, parser).await,
         "update" => cmd_folder_update(opts, parser).await,
         "delete" => cmd_folder_delete(opts, parser).await,
-        other => Err(bad_input(format!(
-            "unknown folder action `{other}` (use create|ls|show|update|delete)"
-        ))),
+        other => Err(crate::help::unknown_group_subcommand_error(
+            &["folder"],
+            other,
+            format!("unknown folder action `{other}` (use create|ls|show|update|delete)"),
+        )),
     }
 }
 

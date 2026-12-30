@@ -66,10 +66,16 @@ pub(crate) async fn cmd_community_transfer(
         Some("cancel") => {
             cmd_community_transfer_action(opts, parser, TransferSubAction::Cancel).await
         }
-        other => Err(bad_input(format!(
-            "unknown `hgy community transfer` subcommand `{}` (use: offer|accept|cancel)",
-            other.unwrap_or("<missing>")
-        ))),
+        Some(other) => Err(crate::help::unknown_group_subcommand_error(
+            &["community", "transfer"],
+            other,
+            format!(
+                "unknown `hgy community transfer` subcommand `{other}` (use: offer|accept|cancel)"
+            ),
+        )),
+        None => Err(bad_input(
+            "unknown `hgy community transfer` subcommand `<missing>` (use: offer|accept|cancel)",
+        )),
     }
 }
 

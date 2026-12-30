@@ -30,9 +30,11 @@ pub(crate) async fn cmd_inbox_retention(
     match subcmd.as_deref() {
         Some("get") => cmd_inbox_retention_get(opts, parser).await,
         Some("set") => cmd_inbox_retention_set(opts, parser).await,
-        Some(other) => Err(bad_input(format!(
-            "unknown inbox retention subcommand `{other}` (use get|set)"
-        ))),
+        Some(other) => Err(crate::help::unknown_group_subcommand_error(
+            &["inbox", "retention"],
+            other,
+            format!("unknown inbox retention subcommand `{other}` (use get|set)"),
+        )),
         None => Err(bad_input("usage: hgy inbox retention <get|set> ...")),
     }
 }

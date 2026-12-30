@@ -32,9 +32,11 @@ pub(crate) async fn cmd_channel_topic(
         "ls" | "list" => cmd_topic_list(opts, parser).await,
         "close" => cmd_topic_set_closed(opts, parser, true).await,
         "reopen" => cmd_topic_set_closed(opts, parser, false).await,
-        other => Err(bad_input(format!(
-            "unknown group topic action `{other}` (use create|ls|close|reopen)"
-        ))),
+        other => Err(crate::help::unknown_group_subcommand_error(
+            &["group", "topic"],
+            other,
+            format!("unknown group topic action `{other}` (use create|ls|close|reopen)"),
+        )),
     }
 }
 

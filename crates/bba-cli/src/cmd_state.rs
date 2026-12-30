@@ -241,9 +241,11 @@ pub(crate) async fn cmd_state(
         Some("get") => cmd_state_get(opts, parser).await,
         Some("put") => cmd_state_put(opts, parser).await,
         Some("sync") => cmd_state_sync(opts, parser).await,
-        Some(other) => Err(bad_input(format!(
-            "unknown state subcommand `{other}` (use get|put|sync)"
-        ))),
+        Some(other) => Err(crate::help::unknown_group_subcommand_error(
+            &["state"],
+            other,
+            format!("unknown state subcommand `{other}` (use get|put|sync)"),
+        )),
         None => Err(bad_input("usage: hgy state <get|put|sync> <slot> ...")),
     }
 }

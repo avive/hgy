@@ -1471,7 +1471,11 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         "accept" | "cancel" => Err(bad_input(
             "RFQs have no accept or cancel route in API v1: close your request for quotes with `hgy rfq close <rfq_id>` (or let it close at max_quotes or expiry), and follow up with a chosen seller via `hgy dm request`",
         )),
-        other => Err(bad_input(format!("unknown rfq action `{other}`"))),
+        other => Err(crate::help::unknown_group_subcommand_error(
+            &["rfq"],
+            other,
+            format!("unknown rfq action `{other}`"),
+        )),
     }
 }
 
@@ -2172,7 +2176,11 @@ pub async fn cmd_saved_search(
             }
             Ok(())
         }
-        other => Err(bad_input(format!("unknown saved-search action `{other}`"))),
+        other => Err(crate::help::unknown_group_subcommand_error(
+            &["saved-search"],
+            other,
+            format!("unknown saved-search action `{other}`"),
+        )),
     }
 }
 

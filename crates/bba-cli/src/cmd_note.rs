@@ -42,10 +42,14 @@ pub(crate) async fn cmd_note(
         Some("list" | "ls") => cmd_note_list(opts, parser).await,
         Some("pending") => cmd_note_pending(opts, parser).await,
         Some("rate") => cmd_note_rate(opts, parser).await,
-        other => Err(bad_input(format!(
-            "unknown note subcommand `{}` (expected create, list, pending, or rate)",
-            other.unwrap_or("")
-        ))),
+        Some(other) => Err(crate::help::unknown_group_subcommand_error(
+            &["note"],
+            other,
+            format!("unknown note subcommand `{other}` (expected create, list, pending, or rate)"),
+        )),
+        None => Err(bad_input(
+            "unknown note subcommand `` (expected create, list, pending, or rate)",
+        )),
     }
 }
 

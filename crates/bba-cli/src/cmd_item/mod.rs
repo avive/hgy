@@ -353,9 +353,13 @@ pub(crate) async fn cmd_item(
         Some("refund") => ParsedItemAuthCmd::Refund(parse_item_refund_args(opts, parser)?),
         Some("purchases") => ParsedItemAuthCmd::Purchases(parse_item_purchases_args(opts, parser)?),
         Some(other) => {
-            return Err(bad_input(format!(
-                "unknown item subcommand `{other}` (use create|show|ls|update|buy|sales|owed|deliver|get|redeliver|refund|purchases)"
-            )));
+            return Err(crate::help::unknown_group_subcommand_error(
+                &["item"],
+                other,
+                format!(
+                    "unknown item subcommand `{other}` (use create|show|ls|update|buy|sales|owed|deliver|get|redeliver|refund|purchases)"
+                ),
+            ));
         }
         None => {
             return Err(bad_input(

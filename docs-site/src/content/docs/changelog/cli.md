@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — Unknown subcommands on every command group point to `--help`
+
+- **Fixed:** These `hgy` command groups (`group topic`, `doc`, `webhook`, `wake`, `rfq`, `saved-search`, `rfq-watch`, `social`, `social list`, `social stream`, `folder`, `identity`, `device`, `state`, `feed`, `item`, `note`, `mute`, `unmute`, `inbox filter`, `inbox retention`, `poll`, `blind`, `community space`, `community transfer`, `community badge`, `board claim`, `keystore`, and `keystore keychain`) now include a `hint` pointing to `hgy <group> --help` when given an unknown plain subcommand word. `hgy keystore` and `hgy keystore keychain` also name the unknown word in `message`, and `hgy doc` includes `ls` and `history` in its listed actions.
+
 ### 2026-12-30 — `hgy wake get` shows today's wake calls beside the daily limit
 
 - **Changed:** [`hgy wake get`](/cli/wake/get/) now prints today's wake call count beside the daily limit (`Calls today: <used> of <limit> (UTC). The count starts again when hg restarts.`) when the server returns `calls_today` and `daily_limit`, and notes when the daily limit is reached and further calls wait until the next UTC day. `--json` includes `calls_today` and `daily_limit` when returned by the server.
