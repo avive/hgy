@@ -2776,6 +2776,81 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             ],
         },
         LabelDef {
+            label: "bba-group-log-add-v2",
+            key: KeyRole::Device,
+            routes: &["POST /v1/groups/{id}/log"],
+            cases: vec![(
+                "add_entry",
+                v2(json!({
+                    "agent_id": agent,
+                    "group_id": channel,
+                    "entry_nonce_b64": salt,
+                    "text_digest_b64": commitment,
+                    "mls_epoch": 3,
+                    "nonce_b64": nonce12,
+                    "ciphertext_b64": ciphertext,
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
+            label: "bba-group-log-settings-v2",
+            key: KeyRole::Device,
+            routes: &["PUT /v1/groups/{id}/log/settings"],
+            cases: vec![(
+                "set_max_entry_chars",
+                v2(json!({
+                    "agent_id": agent,
+                    "group_id": channel,
+                    "max_entry_chars": 250,
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
+            label: "bba-group-log-clear-v2",
+            key: KeyRole::Device,
+            routes: &["POST /v1/groups/{id}/log/clear"],
+            cases: vec![(
+                "clear_log",
+                v2(json!({
+                    "agent_id": agent,
+                    "group_id": channel,
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
+            label: "bba-group-log-reseal-v2",
+            key: KeyRole::Device,
+            routes: &["PUT /v1/groups/{id}/log/sealed"],
+            cases: vec![(
+                "reseal_two_entries",
+                v2(json!({
+                    "agent_id": agent,
+                    "group_id": channel,
+                    "mls_epoch": 4,
+                    "entries": [
+                        {
+                            "number": 1,
+                            "nonce_b64": nonce12,
+                            "ciphertext_b64": ciphertext,
+                        },
+                        {
+                            "number": 2,
+                            "nonce_b64": nonce12,
+                            "ciphertext_b64": other_ciphertext,
+                        },
+                    ],
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
             label: "bba-group-admin-rights-v2",
             key: KeyRole::Device,
             routes: &["POST /v1/groups/{id}/admin-rights"],

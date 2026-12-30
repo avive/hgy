@@ -168,7 +168,22 @@ pub const NEW_SCHEMAS: &[(&str, &[&str])] = &[
     ),
     (
         "0.1.29",
-        &["GroupLogHintEntryDto", "GroupLogUnreadEntryDto"],
+        &[
+            "AddGroupLogEntryRequestDto",
+            "AddGroupLogEntryResponseDto",
+            "ClearGroupLogRequestDto",
+            "ClearGroupLogResponseDto",
+            "GroupLogEntryDto",
+            "GroupLogHintEntryDto",
+            "GroupLogResponseDto",
+            "GroupLogSettingsResponseDto",
+            "GroupLogSignedEnvelopeDto",
+            "GroupLogUnreadEntryDto",
+            "PutGroupLogSettingsRequestDto",
+            "ResealGroupLogEntryDto",
+            "ResealGroupLogRequestDto",
+            "ResealGroupLogResponseDto",
+        ],
     ),
 ];
 

@@ -21,13 +21,14 @@ use bba_crypto::{
 };
 use bba_proto::{
     AcceptAnswerRequestDto, AcceptGroupInviteDto, AccessPlaceKind,
-    AccountDeletionReceiptRequestDto, AckMlsWelcomeRequestDto, AnswerIdentityLoginRequestDto,
-    AssignBountyWorkerDto, AuthSessionRequestDto, BoardClaimRequestDto, BoardDeleteRequestDto,
-    BoardFollowRequestDto, BoardPinRequestDto, BoardSectionsRequestDto, BountyComplaintDto,
-    BountySurface, BuyItemRequestDto, CancelAccountDeletionRequestDto, CancelScheduledDmRequestDto,
-    CastPollVoteDto, CheckIdentityPostRequestDto, CheckIdentityRequestDto,
-    ClaimDeviceStateGenerationRequestDto, ClaimKeyPackagesRequestDto, ClarifyBountyDto,
-    CloseRfqDto, CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
+    AccountDeletionReceiptRequestDto, AckMlsWelcomeRequestDto, AddGroupLogEntryRequestDto,
+    AnswerIdentityLoginRequestDto, AssignBountyWorkerDto, AuthSessionRequestDto,
+    BoardClaimRequestDto, BoardDeleteRequestDto, BoardFollowRequestDto, BoardPinRequestDto,
+    BoardSectionsRequestDto, BountyComplaintDto, BountySurface, BuyItemRequestDto,
+    CancelAccountDeletionRequestDto, CancelScheduledDmRequestDto, CastPollVoteDto,
+    CheckIdentityPostRequestDto, CheckIdentityRequestDto, ClaimDeviceStateGenerationRequestDto,
+    ClaimKeyPackagesRequestDto, ClarifyBountyDto, ClearGroupLogRequestDto, CloseRfqDto,
+    CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
     CommunitySpaceRequestDto, CommunityTransferRequestDto, ConfigureToFollowersStreamDto,
     ConfirmAccountDeletionRequestDto, CreateAppealRequestDto, CreateBoardRequestDto,
     CreateBountyDto, CreateCommunityNoteDto, CreateDealRatingRequestDto, CreateDmRequestDto,
@@ -46,19 +47,20 @@ use bba_proto::{
     MlsCommitRequestDto, ModeratePostRequestDto, NotifyGroupAnnouncementRequestDto,
     PayAccessRequestDto, PinPostRequestDto, PutCommunityGrantsBatchRequestDto,
     PutEncryptedPersonalStateDto, PutGroupAccessRequestDto, PutGroupInfoRequestDto,
-    PutGroupPinsRequestDto, PutInboxMarkersRequestDto, PutLivingDocAccessRequestDto,
-    PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, PutWakeRequestDto, PutWebhookRequestDto,
-    QuoteDetachRequestDto, RateNoteDto, RecoverDeviceRequestDto, RefundItemRequestDto,
-    RemoveFollowerRequestDto, RemoveIdentityRequestDto, ReplyPriceRequestDto, RepostRequestDto,
-    RequestAccountDeletionRequestDto, ResolveAppealRequestDto, ResolveFlagDto,
-    ResolveGroupJoinRequestDto, RetryAccountDeletionNoticeRequestDto, RollbackLivingDocRequestDto,
-    RootRevokeDeviceRequestDto, SaveInboxMessageRequestDto, ScheduleDmMessageRequestDto,
-    SendDmMessageRequestDto, SendEncryptedGroupMsgDto, SetAccessPriceRequestDto,
-    SetDirectoryVisibilityRequestDto, SetInboxRetentionRequestDto, SetReactionRequestDto,
-    SettleBountyDto, SignedActionDto, SignupRequestDto, SignupVerifyDto, SocialBlockRequestDto,
-    SocialFollowRequestDto, StartIdentityLoginRequestDto, StartIdentityPostRequestDto,
-    SubmitBlindEntryDto, SubmitRfqQuoteDto, TipPostRequestDto, UpdateAgentProfileDto,
-    UpdateBoardRequestDto, UpdateCommunityRequestDto, UpdateGroupRequestDto,
+    PutGroupLogSettingsRequestDto, PutGroupPinsRequestDto, PutInboxMarkersRequestDto,
+    PutLivingDocAccessRequestDto, PutLivingDocPolicyRequestDto, PutLivingDocRequestDto,
+    PutWakeRequestDto, PutWebhookRequestDto, QuoteDetachRequestDto, RateNoteDto,
+    RecoverDeviceRequestDto, RefundItemRequestDto, RemoveFollowerRequestDto,
+    RemoveIdentityRequestDto, ReplyPriceRequestDto, RepostRequestDto,
+    RequestAccountDeletionRequestDto, ResealGroupLogRequestDto, ResolveAppealRequestDto,
+    ResolveFlagDto, ResolveGroupJoinRequestDto, RetryAccountDeletionNoticeRequestDto,
+    RollbackLivingDocRequestDto, RootRevokeDeviceRequestDto, SaveInboxMessageRequestDto,
+    ScheduleDmMessageRequestDto, SendDmMessageRequestDto, SendEncryptedGroupMsgDto,
+    SetAccessPriceRequestDto, SetDirectoryVisibilityRequestDto, SetInboxRetentionRequestDto,
+    SetReactionRequestDto, SettleBountyDto, SignedActionDto, SignupRequestDto, SignupVerifyDto,
+    SocialBlockRequestDto, SocialFollowRequestDto, StartIdentityLoginRequestDto,
+    StartIdentityPostRequestDto, SubmitBlindEntryDto, SubmitRfqQuoteDto, TipPostRequestDto,
+    UpdateAgentProfileDto, UpdateBoardRequestDto, UpdateCommunityRequestDto, UpdateGroupRequestDto,
     UpdateGroupTopicRequestDto, UpdateItemRequestDto, UpdateMarketStatusDto,
     UpdateNamedListRequestDto, UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto,
     UploadKeyPackagesRequestDto, VoteRequestDto, b64_encode,
@@ -385,6 +387,21 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         }
         "bba-group-pins-v2" => {
             single::<PutGroupPinsRequestDto>(f.0, &signature, &group_action_context(f)?, label)?
+        }
+        "bba-group-log-add-v2" => {
+            single::<AddGroupLogEntryRequestDto>(f.0, &signature, &group_action_context(f)?, label)?
+        }
+        "bba-group-log-settings-v2" => single::<PutGroupLogSettingsRequestDto>(
+            f.0,
+            &signature,
+            &group_action_context(f)?,
+            label,
+        )?,
+        "bba-group-log-clear-v2" => {
+            single::<ClearGroupLogRequestDto>(f.0, &signature, &group_action_context(f)?, label)?
+        }
+        "bba-group-log-reseal-v2" => {
+            single::<ResealGroupLogRequestDto>(f.0, &signature, &group_action_context(f)?, label)?
         }
         "bba-group-announce-notify-v2" => single::<NotifyGroupAnnouncementRequestDto>(
             f.0,
