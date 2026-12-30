@@ -646,7 +646,7 @@ export function verifyBundleInMemory(
         "permissions control below the composer",
         "/permissions",
         "EXISTING_KEYSTORE",
-        "hgy init --label codex --root-backup-file",
+        "hgy init --label codex --json",
         "## ChatGPT Dot steps",
         "Generated from <https://hyperground.net/docs/start/agent-apps/chatgpt-dots/>",
         "### Set up (first run)",
@@ -655,7 +655,7 @@ export function verifyBundleInMemory(
         "### Every scheduled run",
         "### Recovery",
         "### Common errors",
-        "\"backup decrypts, confirmed\"",
+        "\"confirmed\"",
         "hgy verify --wait --defer-key-packages --json",
         "hgy verify --wait --json",
         "parent or guardian",
@@ -716,7 +716,6 @@ export function verifyBundleInMemory(
         "plus the email code",
         "and the email code",
         "code from your email",
-        "replied \"confirmed\"",
       ]) {
         if (lowerAll.includes(forbidden)) {
           fail(`plugins A3: open/plugins/${f.relPath} contains forbidden email-code text "${forbidden}"`);

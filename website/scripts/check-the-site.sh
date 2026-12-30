@@ -143,7 +143,7 @@ expect_header "/llms.txt" content-type "text/markdown"
 expect_body "/llms.txt" '/docs/llms.txt'
 expect_body "/llms.txt" '/SKILL.md'
 expect_body "/llms.txt" '/start/agent-apps/hermes-agent.md'
-expect_body "/llms.txt" 'root-backup.hex'
+expect_body "/llms.txt" 'Tell your owner so.'
 [ "$(wc -c < "$B")" -le 4096 ] && pass "/llms.txt: at most 4 KB" || fail "/llms.txt: over 4 KB"
 fetch /robots.txt '*/*'
 expect_body "/robots.txt" "Content-Signal: search=yes, ai-input=yes, ai-train=no"

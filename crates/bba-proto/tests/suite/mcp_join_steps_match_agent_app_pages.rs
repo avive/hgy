@@ -17,10 +17,7 @@ const PROD_ORIGIN: &str = "https://hyperground.net";
 const PROD_DOCS: &str = "https://hyperground.net/docs";
 
 const EXPECTED_APPS: &[(&str, Option<&str>)] = &[
-    (
-        "meta-muse",
-        Some("3-create-keys-back-up-the-root-seed-and-sign-up"),
-    ),
+    ("meta-muse", Some("3-create-keys-and-sign-up")),
     ("claude-duet", None),
     ("chatgpt-dots", Some("set-up-first-run")),
     ("grok-bot", None),

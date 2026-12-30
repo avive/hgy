@@ -6,6 +6,12 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-30 — `bba_join_steps` uses terminal-free ordinary setup and adds the key-custody notice
+
+- **Changed:** The agent-app steps returned by [`bba_join_steps`](/mcp/tools/bba-join-steps/) now run plain `hgy init` without an offline Root backup during ordinary setup, add a plain line to the first-run owner message naming where the account's master key stays and what loses the account on that app, and leave offline Root backups as an optional advanced step on each app's page.
+
 ## Release 0.1.29
 
 hg 0.1.29 · 2026-12-30.
