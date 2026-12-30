@@ -181,6 +181,22 @@ pub(crate) fn is_permanent_log_refusal(err: &CliError) -> bool {
     }
 }
 
+/// Returns `true` for local (non-API) typed refusals returned while probing MLS group membership
+/// when this device holds no local MLS state for the group (`ErrorCode::NotFound` when
+/// `GET /v1/groups/{id}/mls/group-info` answered `200 OK` without local keys or a Welcome — an
+/// open-group outsider or a member whose home lost its key — or `ErrorCode::KeyCheckFailed` when
+/// key/policy verification refused to follow the group).
+///
+/// Used strictly in the `group_opt.is_none()` `ActiveLogAdd` branch, popping only the current
+/// command's `target_nonce` so any earlier waiting entries on disk stay intact.
+fn is_local_keyless_group_add_refusal(err: &CliError) -> bool {
+    !err.parsed_from_api_error
+        && matches!(
+            err.body.code,
+            ErrorCode::NotFound | ErrorCode::KeyCheckFailed
+        )
+}
+
 /// Returns `true` when `err` represents a transport/network failure or request timeout rather than
 /// an HTTP response from Hyperground (used to stop multi-group drains immediately when offline).
 pub(crate) fn is_network_or_timeout_err(err: &CliError) -> bool {
@@ -508,7 +524,9 @@ pub(crate) async fn drain_group_outbox_with_session(
             Ok((grp, _)) => {
                 group_opt = Some(grp);
             }
-            Err(err) if is_permanent_log_refusal(&err) => {
+            Err(err)
+                if is_permanent_log_refusal(&err) || is_local_keyless_group_add_refusal(&err) =>
+            {
                 if let Some(nonce) = target_nonce
                     && let Some(target_entry) = entries.iter().find(|e| e.entry_nonce == nonce)
                 {

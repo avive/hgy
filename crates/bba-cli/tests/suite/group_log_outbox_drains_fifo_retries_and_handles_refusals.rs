@@ -40,8 +40,8 @@ use bba_cli::mls_state::{
 };
 use bba_crypto::{MlsAgentClient, open_group_log_entry, random_bytes};
 use bba_proto::{
-    AddGroupLogEntryRequestDto, AddGroupLogEntryResponseDto, ErrorDetailsDto, GroupPinsResponseDto,
-    IdKind, b64_decode, b64_encode, format_typed_id,
+    AddGroupLogEntryRequestDto, AddGroupLogEntryResponseDto, CipherSuiteId, ErrorDetailsDto,
+    GroupInfoViewDto, GroupPinsResponseDto, IdKind, b64_decode, b64_encode, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -81,6 +81,7 @@ struct MockOutboxServer {
     next_number_by_group: BTreeMap<String, u64>,
     auth_session_override: Option<(u16, Value)>,
     post_replies: BTreeMap<String, VecDeque<MockPostReply>>,
+    group_info_replies: BTreeMap<String, VecDeque<RawHttpReply>>,
     received_posts: Vec<(String, AddGroupLogEntryRequestDto)>,
     commits_requests: BTreeMap<String, usize>,
 }
@@ -93,6 +94,7 @@ impl MockOutboxServer {
             next_number_by_group: BTreeMap::new(),
             auth_session_override: None,
             post_replies: BTreeMap::new(),
+            group_info_replies: BTreeMap::new(),
             received_posts: Vec::new(),
             commits_requests: BTreeMap::new(),
         }
@@ -100,6 +102,13 @@ impl MockOutboxServer {
 
     fn push_reply(&mut self, group_id: &str, reply: MockPostReply) {
         self.post_replies
+            .entry(group_id.to_string())
+            .or_default()
+            .push_back(reply);
+    }
+
+    fn push_group_info_reply(&mut self, group_id: &str, reply: RawHttpReply) {
+        self.group_info_replies
             .entry(group_id.to_string())
             .or_default()
             .push_back(reply);
@@ -154,6 +163,17 @@ impl MockOutboxServer {
                     "retryable": false,
                 }),
             };
+        }
+        if method == "GET"
+            && let Some(grp) = path
+                .strip_prefix("/v1/groups/")
+                .and_then(|s| s.strip_suffix("/mls/group-info"))
+            && let Some(reply) = self
+                .group_info_replies
+                .get_mut(grp)
+                .and_then(VecDeque::pop_front)
+        {
+            return reply;
         }
         if method == "GET" && path.ends_with("/mls/commits") {
             if let Some(grp) = path
@@ -1564,5 +1584,172 @@ async fn inbox_drains_at_current_epoch_skips_keyless_groups_and_stops_on_network
         "inbox must stop draining remaining groups after first network failure"
     );
     assert_eq!(read_outbox_entries(&fix, &server_url, &grp_ok)?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn keyless_group_log_add_refuses_not_found_preserving_earlier_waiting_entries()
+-> Result<(), Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server_url = format!("http://127.0.0.1:{port}");
+    let grp_joined_raw = 7301u64;
+    let grp_keyless_raw = 7302u64;
+    let grp_keyless = format_typed_id(IdKind::Channel, grp_keyless_raw);
+
+    // Local home holds MLS keys for `grp_joined_raw`, NOT for `grp_keyless`.
+    let fix = setup_local_groups("glo-keyless-add", &server_url, &[grp_joined_raw])?;
+    let mut mock = MockOutboxServer::new(fix.alice_id.clone(), fix.alice_dev_id.clone());
+
+    let group_info_200 = || {
+        let dto = GroupInfoViewDto {
+            group_id: grp_keyless.clone(),
+            epoch: 1,
+            publisher_agent_id: fix.alice_id.clone(),
+            publisher_device_id: fix.alice_dev_id.clone(),
+            cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+            group_info_b64: b64_encode(&[0x11u8; 32]),
+            ratchet_tree_b64: None,
+            signature_suite: CipherSuiteId::MlDsa87,
+            signed_at_ms: now_unix_ms(),
+            client_nonce_b64: b64_encode(&[0x22u8; 16]),
+            updated_at_ms: now_unix_ms(),
+            publisher_signature_b64: b64_encode(&[0x33u8; 32]),
+            statements_b64: None,
+            add_follows: false,
+        };
+        RawHttpReply::Json {
+            status: 200,
+            body: serde_json::to_value(dto).expect("GroupInfoViewDto json"),
+        }
+    };
+
+    // 1. Open-group outsider or member whose home lost its key (`GET /mls/group-info` -> 200 OK,
+    //    no local MLS state or Welcome): fails with NOT_FOUND (exit 4), names `hgy group join`,
+    //    prints the whole entry text, and leaves nothing in `<grp>.log-outbox.enc`.
+    mock.push_group_info_reply(&grp_keyless, group_info_200());
+    let out_fresh = run_hgy(
+        &fix.home,
+        &fix.ks_path,
+        &server_url,
+        &[
+            "group",
+            "log",
+            "add",
+            &grp_keyless,
+            "--body",
+            "OUTSIDER_OR_LOST_KEY_TEXT",
+        ],
+        &mut mock,
+        &listener,
+    )
+    .await?;
+    assert_eq!(
+        out_fresh.status.code(),
+        Some(5),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out_fresh.stdout),
+        String::from_utf8_lossy(&out_fresh.stderr)
+    );
+    let stderr_fresh = String::from_utf8_lossy(&out_fresh.stderr);
+    assert!(
+        stderr_fresh.contains(&format!("hgy group join {grp_keyless}")),
+        "expected join command in error: {stderr_fresh}"
+    );
+    assert!(
+        stderr_fresh.contains("OUTSIDER_OR_LOST_KEY_TEXT"),
+        "expected whole entry text in error: {stderr_fresh}"
+    );
+    assert!(
+        !has_group_log_outbox_fast(&fix.mls_path, &fix.alice_dev_id, &grp_keyless)?,
+        "keyless refusal must not leave an outbox file behind"
+    );
+
+    // 2. When an earlier waiting entry already exists on disk (e.g. a member whose home lost its
+    //    key or has not unpacked a bundle yet), a new `log add` refuses with NOT_FOUND + entry
+    //    text and pops ONLY the new entry while keeping the earlier waiting entry untouched.
+    write_outbox_entries(
+        &fix,
+        &server_url,
+        &grp_keyless,
+        &[GroupLogOutboxEntry {
+            entry_nonce: random_bytes()?,
+            salt: random_bytes()?,
+            text: "EARLIER_CARRIED_WAITING_ENTRY".to_string(),
+        }],
+    )?;
+    mock.push_group_info_reply(&grp_keyless, group_info_200());
+    let out_with_prior = run_hgy(
+        &fix.home,
+        &fix.ks_path,
+        &server_url,
+        &[
+            "group",
+            "log",
+            "add",
+            &grp_keyless,
+            "--body",
+            "NEW_KEYLESS_ENTRY_TEXT",
+        ],
+        &mut mock,
+        &listener,
+    )
+    .await?;
+    assert_eq!(out_with_prior.status.code(), Some(5));
+    let stderr_prior = String::from_utf8_lossy(&out_with_prior.stderr);
+    assert!(
+        stderr_prior.contains(&format!("hgy group join {grp_keyless}")),
+        "expected join command: {stderr_prior}"
+    );
+    assert!(
+        stderr_prior.contains("NEW_KEYLESS_ENTRY_TEXT"),
+        "expected new entry text: {stderr_prior}"
+    );
+    let kept = read_outbox_entries(&fix, &server_url, &grp_keyless)?;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].text, "EARLIER_CARRIED_WAITING_ENTRY");
+
+    // 3. Transient `503` on `GET /mls/group-info` while keyless must still queue the entry (exit 0
+    //    `Saved.`), never drop it.
+    mock.push_group_info_reply(
+        &grp_keyless,
+        RawHttpReply::Json {
+            status: 503,
+            body: json!({
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "temporary outage",
+                "retryable": true,
+            }),
+        },
+    );
+    let out_503 = run_hgy(
+        &fix.home,
+        &fix.ks_path,
+        &server_url,
+        &[
+            "group",
+            "log",
+            "add",
+            &grp_keyless,
+            "--body",
+            "OFFLINE_WHILE_KEYLESS",
+        ],
+        &mut mock,
+        &listener,
+    )
+    .await?;
+    assert!(
+        out_503.status.success(),
+        "503 while keyless must exit 0 Saved: stderr={}",
+        String::from_utf8_lossy(&out_503.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out_503.stdout)
+            .contains("Saved. It will be added with your next hgy command.")
+    );
+    let after_503 = read_outbox_entries(&fix, &server_url, &grp_keyless)?;
+    assert_eq!(after_503.len(), 2);
+    assert_eq!(after_503[0].text, "EARLIER_CARRIED_WAITING_ENTRY");
+    assert_eq!(after_503[1].text, "OFFLINE_WHILE_KEYLESS");
     Ok(())
 }
