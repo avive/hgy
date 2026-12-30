@@ -3,7 +3,7 @@
 //! encrypted `~/.hgy/mls-state.enc` (`MlsSession`) and `bba.mls.payload.v1`.
 
 use crate::blocking_io::load_keystore_async;
-use crate::cli_app::sign_request_with_device;
+use crate::cli_app::{sign_request_in_worker, sign_request_with_device};
 use crate::client::{
     ApiRequest, BbaHttpClient, CliError, CliResultExt as _, SettledAccessPassContext,
     percent_encode,
@@ -519,17 +519,17 @@ async fn discover_stream_pay_challenge(ctx: &mut Ctx<'_>, channel_id: &str) -> O
         .as_deref()
         .and_then(|s| parse_typed_id(IdKind::Agent, s).ok())?;
     let canon_payer = format_typed_id(IdKind::Agent, payer_raw);
-    let mut req = PayAccessRequestDto::default();
-    sign_request_with_device(
+    let req = sign_request_in_worker(
         &ctx.ks,
-        &mut req,
-        &AccessPayContext {
+        PayAccessRequestDto::default(),
+        AccessPayContext {
             agent_id: payer_raw,
             kind: DirectPayKind::ChannelPaidAccess,
             target_id: channel_raw,
             payment_proof: String::new(),
         },
     )
+    .await
     .ok()?;
     let path = format!(
         "/v1/groups/{}/access/pay?with=statements",
