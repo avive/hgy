@@ -35,9 +35,18 @@ fn group_log_request_and_response_dtos_roundtrip_and_default_cleanly()
     };
     assert_eq!(add.protocol_version, WIRE_PROTOCOL_VERSION_V2);
     assert_eq!(add.signature_suite, CipherSuiteId::MlDsa87);
+    assert_eq!(add.max_entry_chars, GROUP_LOG_DEFAULT_MAX_ENTRY_CHARS);
     let add_round: AddGroupLogEntryRequestDto =
         serde_json::from_str(&serde_json::to_string(&add)?)?;
     assert_eq!(add_round, add);
+
+    // `max_entry_chars` is required on the wire (omitting it fails deserialization).
+    let mut add_obj = serde_json::to_value(&add)?;
+    add_obj
+        .as_object_mut()
+        .expect("object")
+        .remove("max_entry_chars");
+    assert!(serde_json::from_value::<AddGroupLogEntryRequestDto>(add_obj).is_err());
 
     let add_resp = AddGroupLogEntryResponseDto {
         number: 412,

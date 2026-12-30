@@ -78,11 +78,19 @@ fn group_log_v2_canonical_bytes_match_manual_layouts_and_signed_request()
         mls_epoch,
         nonce_b64: b64_encode(&aead_nonce),
         ciphertext_b64: b64_encode(ciphertext),
+        max_entry_chars: 500,
         signed_at_ms,
         client_nonce_b64: b64_encode(&client_nonce),
         ..Default::default()
     };
     assert_eq!(add_dto.signing_bytes(&ctx)?, manual_add);
+
+    // `max_entry_chars` is intentionally outside the `bba-group-log-add-v2` signature layout.
+    let add_dto_other_limit = AddGroupLogEntryRequestDto {
+        max_entry_chars: 200,
+        ..add_dto.clone()
+    };
+    assert_eq!(add_dto_other_limit.signing_bytes(&ctx)?, manual_add);
 
     // 2. `bba-group-log-settings-v2`: exact manual byte layout and `SignedRequest` parity.
     let max_entry_chars = 250u16;

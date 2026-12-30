@@ -739,6 +739,11 @@ pub(crate) async fn seal_sign_and_post_log_entry(
     let entry_nonce = entry.entry_nonce;
     let salt = entry.salt;
     let text = entry.text.clone();
+    let max_entry_chars = session
+        .read_group_log_cache_async(&channel_id)
+        .await?
+        .unwrap_or_default()
+        .effective_max_entry_chars();
 
     let (signed_req, text_digest) = run_blocking("seal and sign group log entry", move || {
         let text_digest = group_log_text_digest_sha384(&salt, &text);
@@ -758,6 +763,7 @@ pub(crate) async fn seal_sign_and_post_log_entry(
             mls_epoch,
             nonce_b64: b64_encode(&aead_nonce),
             ciphertext_b64: b64_encode(&ciphertext),
+            max_entry_chars,
             ..Default::default()
         };
         let signer = RootIdentity::from_seed(*seed).map_err(|e| keystore_err(e.to_string()))?;

@@ -797,6 +797,7 @@ async fn group_log_add_and_read_verify_fence_demotion_and_statuses_end_to_end()
     assert_eq!(add_json["mls_epoch"], 1);
     assert_eq!(mock.received_adds.len(), 1);
     let posted = &mock.received_adds[0];
+    assert_eq!(posted.max_entry_chars, 500);
     let entry_nonce_1: [u8; 16] = b64_decode(&posted.entry_nonce_b64)?.try_into().unwrap();
     let nonce_1: [u8; 12] = b64_decode(&posted.nonce_b64)?.try_into().unwrap();
     let ct_1 = b64_decode(&posted.ciphertext_b64)?;

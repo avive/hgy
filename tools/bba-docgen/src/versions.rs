@@ -216,7 +216,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Error("PAYLOAD_TOO_LARGE"),
         version: "0.1.29",
         release: "0.1.29",
-        line: "When `POST /v1/groups/{id}/log` refuses a sealed log entry that exceeds the group's configured ciphertext ceiling, the `413` response now carries `details: { max_entry_chars }` with the group's active character limit.",
+        line: "When `POST /v1/groups/{id}/log` refuses a sealed log entry that exceeds the group's configured ciphertext ceiling or carries a `max_entry_chars` above the group's active limit, the `413` response now carries `details: { max_entry_chars }` with the group's active character limit.",
     },
     Change {
         item: Item::Command("inbox"),

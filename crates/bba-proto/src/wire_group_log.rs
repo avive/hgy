@@ -88,6 +88,10 @@ pub struct AddGroupLogEntryRequestDto {
     pub nonce_b64: String,
     /// Base64-encoded AES-256-GCM ciphertext of `salt (32 B) || len (u32 BE) || text || zero pad`.
     pub ciphertext_b64: String,
+    /// Per-entry character limit (`100..=1000`) that the client counted the plaintext against
+    /// (not covered by the `bba-group-log-add-v2` signature; refused with `413 PAYLOAD_TOO_LARGE`
+    /// carrying `details.max_entry_chars` if higher than the group's active limit).
+    pub max_entry_chars: u16,
     /// Client Unix millisecond timestamp.
     pub signed_at_ms: u64,
     /// Base64-encoded 16-byte single-use request anti-replay nonce.
@@ -106,6 +110,7 @@ impl Default for AddGroupLogEntryRequestDto {
             mls_epoch: 0,
             nonce_b64: String::new(),
             ciphertext_b64: String::new(),
+            max_entry_chars: GROUP_LOG_DEFAULT_MAX_ENTRY_CHARS,
             signed_at_ms: 0,
             client_nonce_b64: String::new(),
             signature_b64: String::new(),

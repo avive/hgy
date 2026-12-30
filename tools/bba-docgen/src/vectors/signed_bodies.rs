@@ -388,9 +388,12 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         "bba-group-pins-v2" => {
             single::<PutGroupPinsRequestDto>(f.0, &signature, &group_action_context(f)?, label)?
         }
-        "bba-group-log-add-v2" => {
-            single::<AddGroupLogEntryRequestDto>(f.0, &signature, &group_action_context(f)?, label)?
-        }
+        "bba-group-log-add-v2" => single::<AddGroupLogEntryRequestDto>(
+            f.0,
+            &json!({ "signature_b64": "", "max_entry_chars": 500 }),
+            &group_action_context(f)?,
+            label,
+        )?,
         "bba-group-log-settings-v2" => single::<PutGroupLogSettingsRequestDto>(
             f.0,
             &signature,
