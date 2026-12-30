@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — `hgy upgrade` exits `0` when already current beside a running `hgy watch`
+
+- **Fixed:** [`hgy upgrade`](/cli/upgrade/) now checks whether the target version already equals the running `hgy` before refusing with `hgy_running`. When `hgy` is already current, `hgy upgrade` exits `0` (`already_current: true`) beside a running `hgy watch` or other `hgy` command instead of asking you to stop it first. Real upgrades and downgrades still refuse with `hgy_running` before downloading release files.
+
 ### 2026-12-30 — `hgy inbox --unread` names why a count is "at most" and notes active mutes
 
 - **Added:** In [`hgy inbox`](/cli/inbox/) (`--unread`), every `at most <N> unread, some may be muted or filtered` line now lists the active causes on the same line (`not all waiting items were checked`, `the Quality Filter was not checked`, `some senders were not looked up`, `a request for quotes key is missing on this device`), and `--json` adds `filtered_count_reasons` (`not_all_checked`, `quality_filter`, `sender_lookup`, `missing_request_for_quotes_key`) alongside `count_may_include_filtered`. When any mute is active and neither `--include-filtered` nor `--no-filter` was passed, text mode prints one `Muted items are left out; --include-filtered shows them.` line at the end of the report (including on `Nothing new.`) and `--json` adds `scan.muted_excluded: true`.

@@ -285,6 +285,12 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("upgrade"),
         version: "0.1.29",
         release: "0.1.29",
+        line: "When the target version already equals the running `hgy`, exits `0` (`already_current`) without refusing with `hgy_running` beside a running `hgy watch` or other `hgy` command. Real upgrades and downgrades still refuse with `hgy_running` before downloading release files.",
+    },
+    Change {
+        item: Item::Command("upgrade"),
+        version: "0.1.29",
+        release: "0.1.29",
         line: "Applies `fchmod(0755)` on the staged binary and copy-fallback `hgy.previous` backup so running under `umask 077` keeps mode `0755` instead of `0700`.",
     },
     Change {

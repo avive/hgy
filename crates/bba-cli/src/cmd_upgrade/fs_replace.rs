@@ -111,6 +111,20 @@ pub(crate) struct UpgradeInstallTarget {
     pub(crate) euid: u32,
 }
 
+impl UpgradeInstallTarget {
+    #[must_use]
+    pub(crate) fn probe_euid(&self) -> u32 {
+        #[cfg(unix)]
+        {
+            self.euid
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
+    }
+}
+
 fn path_normal_components(path: &Path) -> Vec<String> {
     path.components()
         .filter_map(|c| match c {
@@ -820,13 +834,12 @@ fn verify_install_dir_trust_and_identity(
 }
 
 /// Read-only preflight verifying executable trust, package-manager status, parent directory
-/// ownership/permissions, ancestry safety, writability, existing side files, and (for real
-/// mutating upgrades, when `dry_run` is false) read-only lock quiescence BEFORE downloading
-/// release artifacts or touching disk.
-pub(crate) fn preflight_upgrade_target(
-    quiescence: &QuiescenceLockPaths,
-    dry_run: bool,
-) -> Result<UpgradeInstallTarget, CliError> {
+/// ownership/permissions, ancestry safety, writability, existing side files, and any active
+/// upgrade directory lock BEFORE querying the server or touching disk.
+///
+/// Quiescence against running `hgy watch` / state locks is probed separately right after version
+/// comparison so already-current and `--dry-run` invocations do not refuse beside a running watch.
+pub(crate) fn preflight_upgrade_target() -> Result<UpgradeInstallTarget, CliError> {
     #[cfg(unix)]
     let euid = crate::hooks_config::current_effective_uid().internal_err()?;
     #[cfg(not(unix))]
@@ -1005,12 +1018,6 @@ pub(crate) fn preflight_upgrade_target(
         true,
         euid,
     )?;
-    // A `--dry-run` only reads and verifies release artifacts without modifying files or binary
-    // paths, so allow it beside an active `hgy watch` or other `hgy` commands while keeping the
-    // `hgy_running` refusal for real mutating upgrades.
-    if !dry_run {
-        probe_quiescence_locks_read_only(quiescence, euid)?;
-    }
 
     Ok(UpgradeInstallTarget {
         live_exe: clean_exe,

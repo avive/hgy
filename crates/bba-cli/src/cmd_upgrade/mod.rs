@@ -16,7 +16,10 @@ use bba_crypto::{
 };
 use bba_proto::ErrorCode;
 use bba_proto::versions::{compare_semver, parse_semver};
-use fs_replace::{QuiescenceLockPaths, execute_atomic_upgrade, preflight_upgrade_target};
+use fs_replace::{
+    QuiescenceLockPaths, execute_atomic_upgrade, preflight_upgrade_target,
+    probe_quiescence_locks_read_only,
+};
 use serde_json::json;
 use std::cmp::Ordering;
 use std::time::Duration;
@@ -183,7 +186,7 @@ pub(crate) async fn cmd_upgrade(
     let canonical_origin = client.validate_https_transport_policy()?;
 
     let quiescence = QuiescenceLockPaths::from_opts(opts);
-    let install_target = preflight_upgrade_target(&quiescence, dry_run)?;
+    let install_target = preflight_upgrade_target()?;
 
     let (target_tag, target_semver, discovered_headers) = match explicit_parsed {
         Some((tag, semver)) => (tag, semver, None),
@@ -251,6 +254,17 @@ pub(crate) async fn cmd_upgrade(
             }
         }
         Ordering::Greater => {}
+    }
+
+    // Real binary replacement requires quiescence from running `hgy watch` and local state locks;
+    // already-current and `--dry-run` invocations return above or never replace files.
+    if !dry_run {
+        let quiescence_for_probe = quiescence.clone();
+        let euid = install_target.probe_euid();
+        crate::blocking_io::run_blocking("probe upgrade quiescence locks", move || {
+            probe_quiescence_locks_read_only(&quiescence_for_probe, euid)
+        })
+        .await?;
     }
 
     let sums_url_path = format!("/hgy/{target_tag}/SHA384SUMS");

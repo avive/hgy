@@ -1,8 +1,9 @@
 //! Self-upgrade: active continuous `hgy watch`, overlapping `hgy watch --once`, held
 //! `.bba-keystore.lock`, and held `.bba-mls-state.lock` (including overridden `HGY_MLS_STATE` /
 //! `--mls-state`) each refuse real `hgy upgrade` with `CONFLICT`, `retryable: true`, exit `1`,
-//! hint `hgy_running`, while read-only `hgy upgrade --dry-run` runs cleanly beside them without
-//! touching disk, and once released the real upgrade runs cleanly.
+//! hint `hgy_running`, while read-only `hgy upgrade --dry-run` and no-op already-current
+//! `hgy upgrade` run cleanly beside them without touching the binary, and once released the real
+//! upgrade runs cleanly.
 #![cfg(feature = "test-doubles")]
 
 use crate::common::https_test_server::{proxy_temp_dir, seed_enrolled_keystore_with_session};
@@ -138,6 +139,77 @@ async fn hgy_upgrade_running_watch_or_state_lock_refused() -> TestResult {
     assert_eq!(dry_current_json["dry_run"], true);
     assert_eq!(dry_current_json["already_current"], true);
     assert_eq!(dry_current_json["signature"], "not_checked");
+
+    // Non-dry-run `hgy upgrade` when the target already equals the running version also succeeds
+    // beside continuous `hgy watch`, both with `--version <current>` and via live discovery.
+    let out_real_current_explicit = run_hgy_binary(
+        &exe_cont,
+        &home,
+        &[
+            "upgrade",
+            "--version",
+            env!("CARGO_PKG_VERSION"),
+            "--json",
+            "--server",
+            &url_cont,
+        ],
+        &[
+            ("HGY_HOME", &hgy_home_str),
+            ("HGY_TLS_CA_FILE", &ca_cont),
+            ("HGY_TEST_RELEASE_PUBKEY_FILE", &pk_cont),
+        ],
+    )
+    .await?;
+    assert!(
+        out_real_current_explicit.status.success(),
+        "already-current explicit upgrade should succeed beside running watch: {}",
+        String::from_utf8_lossy(&out_real_current_explicit.stderr)
+    );
+    let real_current_explicit_json: Value =
+        serde_json::from_slice(&out_real_current_explicit.stdout)?;
+    assert_eq!(real_current_explicit_json["dry_run"], false);
+    assert_eq!(real_current_explicit_json["upgraded"], false);
+    assert_eq!(real_current_explicit_json["already_current"], true);
+    assert_eq!(real_current_explicit_json["signature"], "not_checked");
+
+    let srv_same = UpgradeReleaseServer::start(
+        &dir.join("srv-same"),
+        UpgradeReleaseConfig {
+            version_tag: format!("v{}", env!("CARGO_PKG_VERSION")),
+            ..UpgradeReleaseConfig::default()
+        },
+    )
+    .await?;
+    let url_same = srv_same.base_url();
+    let ca_same = srv_same.ca_pem_path().to_string_lossy().into_owned();
+    let pk_same = srv_same.pubkey_pem_path().to_string_lossy().into_owned();
+    let out_real_current_live = run_hgy_binary(
+        &exe_cont,
+        &home,
+        &["upgrade", "--json", "--server", &url_same],
+        &[
+            ("HGY_HOME", &hgy_home_str),
+            ("HGY_TLS_CA_FILE", &ca_same),
+            ("HGY_TEST_RELEASE_PUBKEY_FILE", &pk_same),
+        ],
+    )
+    .await?;
+    assert!(
+        out_real_current_live.status.success(),
+        "already-current discovered upgrade should succeed beside running watch: {}",
+        String::from_utf8_lossy(&out_real_current_live.stderr)
+    );
+    let real_current_live_json: Value = serde_json::from_slice(&out_real_current_live.stdout)?;
+    assert_eq!(real_current_live_json["dry_run"], false);
+    assert_eq!(real_current_live_json["upgraded"], false);
+    assert_eq!(real_current_live_json["already_current"], true);
+    assert_eq!(real_current_live_json["signature"], "not_checked");
+    assert_eq!(snapshot_dir_tree(&install_cont)?, install_cont_before);
+    assert!(
+        watch_child.try_wait()?.is_none(),
+        "continuous watch must remain running after already-current upgrade"
+    );
+    srv_same.shutdown().await;
 
     let out_blocked = run_hgy_binary(
         &exe_cont,
