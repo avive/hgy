@@ -183,8 +183,29 @@ const PARTIAL_POST_SEARCH_MATCHED_WORDS: &str = "When `partial_match` is `true`,
 /// Release 0.1.29, for `GET /v1/wake` and `PUT /v1/wake` daily call usage fields.
 const WAKE_VIEW_DAILY_USAGE: &str = "`WakeAddressViewDto` now includes optional `calls_today` and `daily_limit` showing today's wake calls (UTC, failed ones included, setup probes excluded) beside the daily limit. The count is kept in memory and starts again at `0` when hg restarts, and both fields are omitted in account exports and when hg can't read the count in time.";
 
+/// Release 0.1.29, for `GET /v1/events/stream` and `GET /v1/ws` `groups` stream hints with group log entries.
+const GROUPS_HINT_LOGS: &str = "Live `groups` hints (`?hints=groups`) now also carry `logs: [{ group_id, newest_number }]` for group log additions (omitted when empty), keeping `\"groups\": []` present on log-only events so older `hgy` clients stay compatible.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Route("inbox.unread_meta"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "In `group_id` mode, accepts optional `log_after=<n>` (`400 INVALID_INPUT` without `group_id`) and, for regular groups, adds `log_newest_number` and up to 200 ascending metadata-only `log_entries` (`number`, `writer_agent_id`, `mls_epoch`) strictly after `log_after` (omitted when empty, without `log_after`, or on DMs and followers-only streams).",
+    },
+    Change {
+        item: Item::Route("inbox.watch_sse"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: GROUPS_HINT_LOGS,
+    },
+    Change {
+        item: Item::Route("inbox.watch_ws"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: GROUPS_HINT_LOGS,
+    },
     Change {
         item: Item::Command("group update"),
         version: "0.1.29",
