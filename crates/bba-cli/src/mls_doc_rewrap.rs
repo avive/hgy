@@ -1123,6 +1123,15 @@ impl MlsSession {
         if !group.is_active() {
             return Ok(Vec::new());
         }
+        if let Err(cap_err) = self
+            .capture_group_log_at_current_epoch(ctx, channel_id, &group, false, None)
+            .await
+            && (cap_err.body.retryable
+                || !cap_err.parsed_from_api_error
+                || matches!(cap_err.server_http_status, Some(429 | 500..=599)))
+        {
+            return Err(cap_err);
+        }
         let mut unbounded = HookPassBreaker::unbounded();
         match self
             .capture_live_doc_heads_at_current_epoch(
@@ -3193,6 +3202,8 @@ impl MlsSession {
         channel_id: &str,
         group: MlsGroup,
     ) {
+        self.reseal_group_log_at_current_epoch(ctx, channel_id, &group)
+            .await;
         let cur_epoch = group.epoch().as_u64();
         if self
             .state

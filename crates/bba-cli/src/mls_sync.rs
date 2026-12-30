@@ -3119,13 +3119,31 @@ impl MlsSession {
         unread: UnreadOnLeave,
         promoted_payload: Option<PendingCommitReplayPayload>,
     ) -> Result<(), CliError> {
+        // Capture any missing outgoing-epoch log entries before retiring outgoing keys (for
+        // example after unpacking a bundle that carried `.pending.enc` without `.log-cache.enc`),
+        // best-effort so settling a removal never waits on the log.
+        if let Some(grp) = group.as_ref()
+            && grp.is_active()
+            && !self.is_dm_or_stream_channel(channel_id)
+        {
+            let _ = self
+                .capture_group_log_at_current_epoch(ctx, channel_id, grp, true, None)
+                .await;
+        }
         self.merge_own_accepted_commit(ctx, channel_id, group, unread)
             .await?;
         let epoch = mls_group_ref(group)?.epoch().as_u64();
         self.state
             .mark_cached_docs_pending_rewrap_below_epoch(channel_id, epoch);
         self.finish_merged_pending_commit(channel_id, ctx.passphrase, promoted_payload)
-            .await
+            .await?;
+        if let Some(grp) = group.as_ref()
+            && grp.is_active()
+        {
+            self.reseal_group_log_at_current_epoch(ctx, channel_id, grp)
+                .await;
+        }
+        Ok(())
     }
 
     /// Read optional `bundle-claim.enc` (`None` on standard persistent-disk devices) in a blocking
@@ -3419,6 +3437,13 @@ impl MlsSession {
                 )
             })?;
         let staged_doc_marks = if !is_dm {
+            if let Err(cap_err) = self
+                .capture_group_log_at_current_epoch(ctx, &canon, &group, false, None)
+                .await
+                && is_retryable_pre_ext_capture_err(&cap_err)
+            {
+                return Err(cap_err);
+            }
             match self
                 .capture_live_doc_heads_at_current_epoch(ctx, &canon, &group, None, None)
                 .await
@@ -3446,6 +3471,10 @@ impl MlsSession {
         self.say_who_joined(ctx, &canon).await;
         if self.apply_staged_doc_pending_marks(&canon, &staged_doc_marks) {
             let _ = self.save_async(ctx.passphrase).await;
+        }
+        if !is_dm && new_group.is_active() {
+            self.reseal_group_log_at_current_epoch(ctx, &canon, &new_group)
+                .await;
         }
         Ok(new_group.epoch().as_u64())
     }
@@ -6873,6 +6902,8 @@ impl MlsSession {
             let mut progressed = false;
             let mut hit_epoch_cap = false;
             let mut page_docs_cache: Option<crate::mls_doc_rewrap::DocsListPageCache> = None;
+            let mut page_log_meta_cache: crate::cmd_group_log::sync::GroupLogUnreadMetaPageCache =
+                None;
             let server_epoch = commits.last().map_or(cur_epoch, |c| c.epoch);
             for c in commits {
                 let local_ep = group.epoch().as_u64();
@@ -6924,6 +6955,14 @@ impl MlsSession {
                 // peer commits. Retryable list/GET/key-lookup/save errors propagate before merging
                 // so outgoing epoch keys are never retired prematurely.
                 let staged_doc_marks = if !is_dm {
+                    self.capture_group_log_at_current_epoch(
+                        ctx,
+                        channel_id,
+                        &group,
+                        false,
+                        Some(&mut page_log_meta_cache),
+                    )
+                    .await?;
                     self.capture_live_doc_heads_at_current_epoch(
                         ctx,
                         channel_id,
@@ -6983,6 +7022,14 @@ impl MlsSession {
                                 if max_target_epoch
                                     .is_some_and(|cap| adopted_grp.epoch().as_u64() >= cap)
                                 {
+                                    if !is_dm && adopted_grp.is_active() {
+                                        self.reseal_group_log_at_current_epoch(
+                                            ctx,
+                                            channel_id,
+                                            &adopted_grp,
+                                        )
+                                        .await;
+                                    }
                                     return Ok(CatchUpOutcome {
                                         merged_commits: merged,
                                         rejoined_via_external_commit: false,
@@ -7047,6 +7094,10 @@ impl MlsSession {
             if hit_epoch_cap || !progressed {
                 break;
             }
+        }
+        if !is_dm && merged > 0 && group.is_active() {
+            self.reseal_group_log_at_current_epoch(ctx, channel_id, &group)
+                .await;
         }
         Ok(CatchUpOutcome {
             merged_commits: merged,

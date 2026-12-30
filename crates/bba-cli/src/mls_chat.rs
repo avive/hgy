@@ -1969,19 +1969,26 @@ impl MlsReadCommitHandle {
         self.settle_budget_only_inner_async(pass).await;
 
         // Bundle-managed devices defer automatic cached Living Doc re-sealing during reads so
-        // `group read` / `dm read` never publish Living Doc writes on unconfirmed/unclaimed state. A
-        // claim that can't be read counts as a bundle.
+        // `group read` / `dm read` never publish Living Doc writes on unconfirmed/unclaimed state,
+        // but still retry any outstanding group log reseal (behind the removal gate, zero extra
+        // requests when nothing is outstanding) so a carried `.log-cache.enc` clears on the first
+        // read after unpack even when there are no new messages or commits. A claim that can't be
+        // read counts as a bundle.
         if output_flushed && !self.step1_failed && self.dm_peer_raw.is_none() {
             let mut ctx = Ctx::from_parts(opts, pass, self.client, self.ks);
-            if !self.skip_living_doc_rewrap
-                && !self.session.has_state_bundle().await.unwrap_or(true)
-            {
-                self.session
-                    .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                        &mut ctx,
-                        &self.channel_id,
-                    )
-                    .await;
+            if !self.skip_living_doc_rewrap {
+                if !self.session.has_state_bundle().await.unwrap_or(true) {
+                    self.session
+                        .best_effort_rewrap_cached_living_docs_after_epoch_advance(
+                            &mut ctx,
+                            &self.channel_id,
+                        )
+                        .await;
+                } else {
+                    self.session
+                        .best_effort_reseal_group_log_if_outstanding(&mut ctx, &self.channel_id)
+                        .await;
+                }
             }
             if self.keeps_up_group {
                 let mut removed = LeftMemberKeys::default();

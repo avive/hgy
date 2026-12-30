@@ -1280,6 +1280,11 @@ pub(crate) async fn cmd_channel_sync_mls(
             };
             let _ = rewrapped_docs;
         }
+        if rep.deferred_groups.is_empty() {
+            session
+                .best_effort_reseal_group_log_if_outstanding(&mut ctx, chn)
+                .await;
+        }
         if rep.deferred_groups.is_empty() && !skip_unread {
             session
                 .keep_up_group(
@@ -1380,6 +1385,10 @@ pub(crate) async fn cmd_channel_sync_mls(
                             .best_effort_rewrap_cached_living_docs_after_epoch_advance(
                                 &mut ctx, &chn,
                             )
+                            .await;
+                    } else {
+                        session
+                            .best_effort_reseal_group_log_if_outstanding(&mut ctx, &chn)
                             .await;
                     }
                     // The upkeep says it for a group, and doesn't run for a DM or while unread

@@ -432,6 +432,35 @@ fn run_bundle_pack_blocking(
             && is_allowed_bundle_group_store_file(&kind)
             && kind != RecognizedGroupStoreFile::BundleClaim
         {
+            if let RecognizedGroupStoreFile::GroupLogCache(ref canon_grp) = kind {
+                // Carry `<grp>.log-cache.enc` only while resealing is outstanding for an active
+                // indexed group; steady-state bundles omit it completely.
+                let Some(idx_entry) = loaded
+                    .group_index
+                    .groups
+                    .get(canon_grp)
+                    .filter(|e| !e.forgetting)
+                else {
+                    continue;
+                };
+                let Some(cache) =
+                    loaded
+                        .group_store
+                        .read_group_log_cache(canon_grp)
+                        .map_err(|err| {
+                            cli_err_with_hint(
+                                ErrorCode::InvalidInput,
+                                format!("group log cache `{name}` is invalid: {}", err.message),
+                                "bundle_corrupt",
+                            )
+                        })?
+                else {
+                    continue;
+                };
+                if !cache.has_outstanding_reseal(idx_entry.mls_epoch) {
+                    continue;
+                }
+            }
             group_names.push(name.to_string());
         }
     }

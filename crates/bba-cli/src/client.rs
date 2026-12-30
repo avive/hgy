@@ -3697,6 +3697,12 @@ impl<'a> ApiRequest<'a> {
         Self::new(Method::POST, path_and_query, Some(body))
     }
 
+    /// Send a JSON body already encoded in a blocking worker without re-serializing on the async
+    /// runtime.
+    pub fn json_bytes(method: Method, path_and_query: &'a str, raw_json: Vec<u8>) -> Self {
+        Self::new(method, path_and_query, Some(Bytes::from(raw_json)))
+    }
+
     pub fn headers(mut self, headers: &'a [(&'a str, &'a str)]) -> Self {
         self.headers = headers;
         self

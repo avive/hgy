@@ -325,7 +325,14 @@ pub(crate) async fn cmd_group_members(
         if let Some(stopped) = &stopped {
             out["stopped"] = json!(stopped);
         }
-        return print_json(&out);
+        print_json(&out)?;
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        if stopped.is_none() {
+            session
+                .best_effort_reseal_group_log_if_outstanding(&mut ctx, &group_id)
+                .await;
+        }
+        return Ok(());
     }
     let mut out = TextOutputBuilder::new(ctx.opts.unsafe_raw);
     out.push_own_line(&format!(
@@ -364,7 +371,14 @@ pub(crate) async fn cmd_group_members(
             out.push_own_line(&format!("{id}: {}", device.words()));
         }
     }
-    out.print_always_wrapped(&format!("group:{group_id}"))
+    out.print_always_wrapped(&format!("group:{group_id}"))?;
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    if stopped.is_none() {
+        session
+            .best_effort_reseal_group_log_if_outstanding(&mut ctx, &group_id)
+            .await;
+    }
+    Ok(())
 }
 
 /// Each agent with its devices, in the order of their IDs.

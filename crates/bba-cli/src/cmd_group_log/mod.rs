@@ -7,7 +7,7 @@
 pub(crate) mod sync;
 pub(crate) mod verify;
 
-use self::sync::{MAX_LOG_READ_PAGES, fetch_group_log_page};
+use self::sync::{BrokenLogRepairJob, MAX_LOG_READ_PAGES, fetch_group_log_page};
 use self::verify::{
     LogEntryVerifyOutcome, build_device_owner_map, format_utc_ymd_hm, is_time_not_confirmed,
     verify_log_entries_batch,
@@ -315,6 +315,7 @@ async fn cmd_group_log_read(
     if cache.prune_to_window(oldest_number, newest_number) {
         cache_dirty = true;
     }
+    let cache_was_empty = cache.entries.is_empty();
 
     let verify_outcomes = verify_log_entries_batch(
         &mut ctx,
@@ -332,6 +333,7 @@ async fn cmd_group_log_read(
     let mut agents_to_name: BTreeSet<u64> = BTreeSet::new();
     let mut muted_flags: Vec<bool> = Vec::with_capacity(raw_entries.len());
     let mut screen_inputs: Vec<(usize, String)> = Vec::new();
+    let mut broken_repairs: Vec<BrokenLogRepairJob> = Vec::new();
 
     for (idx, (item, verify_outcome)) in raw_entries.iter().zip(&verify_outcomes).enumerate() {
         let muted = is_writer_muted(Some(&filter_engine), &item.writer_agent_id, now_ms);
@@ -358,8 +360,36 @@ async fn cmd_group_log_read(
                     screen_inputs.push((idx, opened.raw_text.clone()));
                 }
             }
+            LogEntryVerifyOutcome::NotVerified { broken_piece: true }
+                if !muted && item.mls_epoch == local_epoch =>
+            {
+                // Queue repair from a verified local copy, to be sent strictly AFTER stdout
+                // prints and flushes `not verified · hg says @<who> sealed this entry last`.
+                // Raw base64 identity strings are decoded inside the reseal worker.
+                if let Some(cached) = cache.entries.get(&item.number)
+                    && let Ok(writer_raw) = parse_typed_id(IdKind::Agent, &item.writer_agent_id)
+                {
+                    broken_repairs.push(BrokenLogRepairJob {
+                        cached: cached.clone(),
+                        expected_writer_agent_raw: writer_raw,
+                        expected_entry_nonce_b64: item.entry_nonce_b64.clone(),
+                        expected_text_digest_b64: item.text_digest_b64.clone(),
+                    });
+                }
+            }
             _ => {}
         }
+    }
+
+    // If the local cache started empty, every newly cached entry was just opened under
+    // `local_epoch` (older-epoch pieces cannot be decrypted), so nothing is waiting to be resealed
+    // at `local_epoch`.
+    if cache_was_empty
+        && !cache.entries.is_empty()
+        && cache.last_resealed_epoch != Some(local_epoch)
+    {
+        cache.last_resealed_epoch = Some(local_epoch);
+        cache_dirty = true;
     }
 
     // Run Stage-0 read sanitization and local prompt-injection screening for all readable entries
@@ -507,7 +537,9 @@ async fn cmd_group_log_read(
 
     let json_output = opts.json_output;
     let unsafe_raw = opts.unsafe_raw;
+    let render_channel_id = channel_id.clone();
     let rendered = run_blocking("render group log output", move || {
+        let channel_id = render_channel_id;
         if json_output {
             let entries_json: Vec<Value> = rendered_entries
                 .iter()
@@ -683,6 +715,22 @@ async fn cmd_group_log_read(
     .await?;
     println!("{rendered}");
     let _ = std::io::stdout().flush();
+
+    // Send repairs strictly AFTER stdout printed and flushed `not verified · hg says @<who>
+    // sealed this entry last`, because the repair replaces `sealed_by_device_id` with this device.
+    if !broken_repairs.is_empty() {
+        session
+            .repair_group_log_entries_at_current_epoch(
+                &mut ctx,
+                &channel_id,
+                &group,
+                broken_repairs,
+            )
+            .await;
+    }
+    session
+        .reseal_group_log_at_current_epoch(&mut ctx, &channel_id, &group)
+        .await;
     Ok(())
 }
 
@@ -796,16 +844,28 @@ pub(crate) async fn seal_sign_and_post_log_entry(
                 .read_group_log_cache_async(&channel_id)
                 .await?
                 .unwrap_or_default();
-            if cache.upsert_preverified_entry(GroupLogCacheEntryV1 {
+            let was_empty = cache.entries.is_empty();
+            let mut cache_dirty = cache.upsert_preverified_entry(GroupLogCacheEntryV1 {
                 number: resp.number,
                 writer_agent_id: self_agent_raw,
                 entry_nonce: entry.entry_nonce,
                 text_digest: text_digest.to_vec(),
                 salt: entry.salt,
                 raw_text: entry.text.clone(),
-            }) && let Err(err) = session
-                .write_group_log_cache_async(&channel_id, cache)
-                .await
+            });
+            // If the cache started empty, this entry was just sealed under `mls_epoch` and no
+            // older-epoch copies wait to be resealed at `mls_epoch`.
+            if was_empty
+                && !cache.entries.is_empty()
+                && cache.last_resealed_epoch != Some(mls_epoch)
+            {
+                cache.last_resealed_epoch = Some(mls_epoch);
+                cache_dirty = true;
+            }
+            if cache_dirty
+                && let Err(err) = session
+                    .write_group_log_cache_async(&channel_id, cache)
+                    .await
             {
                 crate::cli_eprintln!(
                     "hgy group log: warning: could not save local verified log cache for {channel_id}: {}",
@@ -995,6 +1055,10 @@ async fn cmd_group_log_add(
                 } else {
                     println!("Added log entry #{} to group {channel_id}.", resp.number);
                 }
+                let _ = std::io::stdout().flush();
+                session
+                    .reseal_group_log_at_current_epoch(&mut ctx, &channel_id, &group)
+                    .await;
                 return Ok(());
             }
             Err(err)

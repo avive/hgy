@@ -6352,6 +6352,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ],
             &[
                 "GET /v1/groups/{id}/log",
+                "PUT /v1/groups/{id}/log/sealed",
                 "GET /v1/groups/{id}/mls/member-keys",
                 "GET /v1/agents/{id}/devices/{device_id}",
             ],
@@ -6395,6 +6396,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ],
             &[
                 "POST /v1/groups/{id}/log",
+                "PUT /v1/groups/{id}/log/sealed",
                 "PUT /v1/devices/me/state-generation",
             ],
         ),

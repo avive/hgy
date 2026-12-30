@@ -271,6 +271,13 @@ impl MlsSession {
         let Some(group) = self.load_channel_group_async(channel_id).await? else {
             return Ok(DocMarks::new());
         };
+        if let Err(err) = self
+            .capture_group_log_at_current_epoch(ctx, channel_id, &group, false, None)
+            .await
+            && is_retryable_pre_ext_capture_err(&err)
+        {
+            return Err(err);
+        }
         match self
             .capture_live_doc_heads_at_current_epoch(ctx, channel_id, &group, breaker, page_cache)
             .await
@@ -320,6 +327,10 @@ impl MlsSession {
             .await?;
         if self.apply_staged_doc_pending_marks(channel_id, marks) || decrypted {
             let _ = self.save_async(ctx.passphrase).await;
+        }
+        if group.is_active() {
+            self.reseal_group_log_at_current_epoch(ctx, channel_id, &group)
+                .await;
         }
         Ok(Ok(group))
     }

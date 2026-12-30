@@ -1,7 +1,7 @@
 //! Tests for the PQ-E2EE group log local verified cache (`.log-cache.enc`, `BBAGLC01`) and
 //! `hgy group log` / `hgy group log add` end-to-end against a loopback mock server:
 //! - `.log-cache.enc` encryption/decryption round-trip, digest check, window pruning, bundle
-//!   exclusion (`is_allowed_bundle_group_store_file == false`), and `--wipe-local` cleanup.
+//!   allowlist (`is_allowed_bundle_group_store_file == true` + `has_outstanding_reseal`), and `--wipe-local` cleanup.
 //! - `hgy group log add` sealing, `bba-group-log-add-v2` ML-DSA-87 signing, `.log-cache.enc`
 //!   capture, local 500-char limit error, local outbound DLP block, and `413 PAYLOAD_TOO_LARGE`
 //!   dynamic `max_entry_chars` refresh persisted locally.
@@ -127,8 +127,8 @@ fn group_log_cache_roundtrip_prune_bundle_exclusion_and_wipe()
     let cache_path = store.group_log_cache_path(&group_id)?;
     assert!(cache_path.exists());
 
-    // Recognized by the group store classifier, excluded from HGSTBN01 bundles, and verified as
-    // owned by this store.
+    // Recognized by the group store classifier, allowed on HGSTBN01 unpack (while `bundle pack`
+    // includes it only when `has_outstanding_reseal` is true), and verified as owned by this store.
     let fname = cache_path
         .file_name()
         .and_then(|s| s.to_str())
@@ -138,16 +138,18 @@ fn group_log_cache_roundtrip_prune_bundle_exclusion_and_wipe()
         kind,
         RecognizedGroupStoreFile::GroupLogCache(group_id.clone())
     );
-    assert!(!is_allowed_bundle_group_store_file(&kind));
+    assert!(is_allowed_bundle_group_store_file(&kind));
     assert!(store.verify_owned_recognized_file(&cache_path, &kind));
 
-    // Read back and check exact round-trip + pruning.
+    // Read back and check exact round-trip, outstanding-reseal predicate, and pruning.
     let mut reopened = store
         .read_group_log_cache(&group_id)?
         .expect("cache present");
     assert_eq!(reopened.entries.len(), 3);
     assert_eq!(reopened.entries[&2].raw_text, "entry two");
     assert_eq!(reopened.last_resealed_epoch, Some(4));
+    assert!(!reopened.has_outstanding_reseal(4));
+    assert!(reopened.has_outstanding_reseal(5));
     assert_eq!(reopened.effective_max_entry_chars(), 250);
 
     assert!(reopened.prune_to_window(Some(2), Some(3)));
@@ -157,6 +159,7 @@ fn group_log_cache_roundtrip_prune_bundle_exclusion_and_wipe()
     );
     assert!(reopened.prune_to_window(None, None));
     assert!(reopened.entries.is_empty());
+    assert!(!reopened.has_outstanding_reseal(5));
 
     // `--wipe-local` removes owned `.log-cache.enc`.
     drop(lock);

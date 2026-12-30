@@ -1571,6 +1571,14 @@ impl MlsSession {
             let (verified_rewraps, staged_pending_marks) = if dm_peer_mode {
                 (Vec::new(), Vec::new())
             } else {
+                self.capture_group_log_at_current_epoch(
+                    ctx,
+                    channel_id,
+                    mls_group_ref(group)?,
+                    false,
+                    None,
+                )
+                .await?;
                 let prepared = self
                     .prepare_verified_living_doc_rewraps(
                         ctx,
@@ -2421,6 +2429,8 @@ impl MlsSession {
         group: &MlsGroup,
         plan: &[crate::mls_doc_rewrap::VerifiedDocRewrap],
     ) -> (Vec<String>, Option<CliError>) {
+        self.reseal_group_log_at_current_epoch(ctx, channel_id, group)
+            .await;
         if plan.is_empty() {
             return (Vec::new(), None);
         }
@@ -2441,6 +2451,8 @@ impl MlsSession {
         group: &MlsGroup,
         plan: &[crate::mls_doc_rewrap::VerifiedDocRewrap],
     ) -> (Vec<String>, Option<CliError>) {
+        self.reseal_group_log_at_current_epoch(ctx, channel_id, group)
+            .await;
         if plan.is_empty() {
             return (Vec::new(), None);
         }
@@ -2721,6 +2733,9 @@ impl MlsSession {
                 .await
                 .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
             group = take_mls_group(&mut group_slot)?;
+            let _ = self
+                .capture_group_log_at_current_epoch(ctx, channel_id, &group, true, None)
+                .await;
             let prepared_rewraps = self
                 .prepare_verified_living_doc_rewraps(
                     ctx,

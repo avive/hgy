@@ -238,6 +238,7 @@ fn bundle_slot_allowlist_uses_classify_recognized_group_store_file_and_rejects_e
         format!("{grp}.pending.enc"),
         format!("{grp}.announce.enc"),
         format!("{grp}.name.enc"),
+        format!("{grp}.log-cache.enc"),
     ];
     for name in &allowed_names {
         let kind = classify_recognized_group_store_file(name)

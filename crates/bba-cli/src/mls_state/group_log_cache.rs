@@ -6,8 +6,10 @@
 //! so this device can reseal entries across PQ-MLS epoch changes and repair broken current-epoch
 //! pieces without keeping historical epoch keys.
 //!
-//! Excluded from `HGSTBN01` state bundles; cleared on `bundle unpack`, group forget, and
-//! `--wipe-local`.
+//! Carried in `HGSTBN01` state bundles only while resealing is outstanding (the file holds
+//! verified entries and `last_resealed_epoch` is not the group's current epoch), so a transient
+//! reseal failure before `hgy bundle pack` never loses the only copy; omitted from steady-state
+//! bundles and cleared on `bundle unpack` when absent, on group forget, and on `--wipe-local`.
 
 use bba_crypto::group_log_text_digest_sha384;
 use bba_proto::{
@@ -91,6 +93,14 @@ pub struct GroupLogCacheFileV1 {
 }
 
 impl GroupLogCacheFileV1 {
+    /// Returns `true` when this cache holds verified entries that have not yet been confirmed
+    /// resealed at `current_epoch`. Used both to decide whether `hgy bundle pack` carries
+    /// `<grp_id>.log-cache.enc` and whether a same-epoch read retries resealing.
+    #[must_use]
+    pub fn has_outstanding_reseal(&self, current_epoch: u64) -> bool {
+        !self.entries.is_empty() && self.last_resealed_epoch != Some(current_epoch)
+    }
+
     /// Effective per-entry character limit for this group, clamping/falling back to 500 when unset
     /// or out of bounds.
     #[must_use]
