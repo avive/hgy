@@ -782,22 +782,38 @@ pub(crate) fn is_definitive_non_cas_commit_refusal_for_replay(err: &CliError) ->
 }
 
 /// Result of catching up missed MLS commits on a single channel.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct CatchUpOutcome {
     pub merged_commits: usize,
     pub rejoined_via_external_commit: bool,
     pub deferred_for_unread: bool,
+    /// Transport/network failure or request timeout hit during best-effort post-merge group log
+    /// resealing. Committed epoch progress is already saved on disk; multi-group sweeps inspect
+    /// this field to stop immediately instead of issuing another stalled request.
+    pub post_merge_network_error: Option<CliError>,
 }
 
 impl CatchUpOutcome {
-    /// The device rejoined the group, which counts as one of the `merged_commits`.
-    pub(crate) fn rejoined(merged_commits: usize) -> Self {
+    /// The device rejoined the group, which counts as one of the `merged_commits`, carrying any
+    /// transport/timeout error hit during post-rejoin group log resealing.
+    pub(crate) fn rejoined_with_network_error(
+        merged_commits: usize,
+        post_merge_network_error: Option<CliError>,
+    ) -> Self {
         Self {
             merged_commits,
             rejoined_via_external_commit: true,
             deferred_for_unread: false,
+            post_merge_network_error,
         }
     }
+}
+
+/// Result of reconciling a locally staged pending MLS commit.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PendingCommitReconcileOutcome {
+    pub promoted: bool,
+    pub post_merge_network_error: Option<CliError>,
 }
 
 /// What a commit changes, as its sender signed it.
@@ -967,6 +983,10 @@ pub(crate) struct WelcomeSyncResult {
     pub early_stop_channels: BTreeMap<String, CliError>,
     /// `true` when Welcome sync returned early before scanning all pending Welcome pages.
     pub stopped_early: bool,
+    /// First transport/network failure or request timeout (`is_network_or_timeout_err`) hit during
+    /// Welcome sync (`GroupInfo`, role check, or Welcome ACK/discard), paired with its channel ID.
+    /// Ordinary HTTP errors (`429`/`503`/`5xx`) leave this `None`.
+    pub transport_error: Option<(String, CliError)>,
 }
 
 /// Locked, decrypted single-device OpenMLS client session owning the `.bba-mls-state.lock`
@@ -3195,7 +3215,8 @@ impl MlsSession {
         group: &'a mut Option<MlsGroup>,
         unread: UnreadOnLeave,
         promoted_payload: Option<PendingCommitReplayPayload>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), CliError>> + 'a>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<CliError>, CliError>> + 'a>>
+    {
         Box::pin(self.settle_own_commit_inner(ctx, channel_id, group, unread, promoted_payload))
     }
 
@@ -3206,7 +3227,7 @@ impl MlsSession {
         group: &mut Option<MlsGroup>,
         unread: UnreadOnLeave,
         promoted_payload: Option<PendingCommitReplayPayload>,
-    ) -> Result<(), CliError> {
+    ) -> Result<Option<CliError>, CliError> {
         // Capture any missing outgoing-epoch log entries before retiring outgoing keys (for
         // example after unpacking a bundle that carried `.pending.enc` without `.log-cache.enc`),
         // best-effort so settling a removal never waits on the log.
@@ -3225,13 +3246,15 @@ impl MlsSession {
             .mark_cached_docs_pending_rewrap_below_epoch(channel_id, epoch);
         self.finish_merged_pending_commit(channel_id, ctx.passphrase, promoted_payload)
             .await?;
-        if let Some(grp) = group.as_ref()
+        let post_merge_network_error = if let Some(grp) = group.as_ref()
             && grp.is_active()
         {
             self.reseal_group_log_at_current_epoch(ctx, channel_id, grp)
-                .await;
-        }
-        Ok(())
+                .await
+        } else {
+            None
+        };
+        Ok(post_merge_network_error)
     }
 
     /// Read optional `bundle-claim.enc` (`None` on standard persistent-disk devices) in a blocking
@@ -4551,7 +4574,39 @@ impl MlsSession {
         channel_id: &'a str,
         options: PendingCommitReconcileOptions<'a>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, CliError>> + 'a>> {
-        Box::pin(self.reconcile_pending_commit_inner(ctx, channel_id, options))
+        Box::pin(async move {
+            let mut reseal_err = None;
+            self.reconcile_pending_commit_inner(ctx, channel_id, options, &mut reseal_err)
+                .await
+        })
+    }
+
+    /// Detailed variant of [`Self::reconcile_pending_commit`] that also surfaces any transport or
+    /// timeout error hit during best-effort post-merge group log resealing.
+    #[inline(never)]
+    pub(crate) fn reconcile_pending_commit_detailed<'a, 'c>(
+        &'a mut self,
+        ctx: &'a mut Ctx<'c>,
+        channel_id: &'a str,
+        options: PendingCommitReconcileOptions<'a>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<PendingCommitReconcileOutcome, CliError>> + 'a>,
+    > {
+        Box::pin(async move {
+            let mut post_merge_network_error = None;
+            let promoted = self
+                .reconcile_pending_commit_inner(
+                    ctx,
+                    channel_id,
+                    options,
+                    &mut post_merge_network_error,
+                )
+                .await?;
+            Ok(PendingCommitReconcileOutcome {
+                promoted,
+                post_merge_network_error,
+            })
+        })
     }
 
     async fn reconcile_pending_commit_inner(
@@ -4559,6 +4614,7 @@ impl MlsSession {
         ctx: &mut Ctx<'_>,
         channel_id: &str,
         options: PendingCommitReconcileOptions<'_>,
+        reseal_err: &mut Option<CliError>,
     ) -> Result<bool, CliError> {
         let canon = Self::canonical_channel_key(channel_id);
         let ValidatedLocalPendingState {
@@ -4748,14 +4804,15 @@ impl MlsSession {
                     };
                     if matches_staged {
                         let mut group_slot = Some(group);
-                        self.settle_own_commit(
-                            ctx,
-                            channel_id,
-                            &mut group_slot,
-                            options.unread,
-                            None,
-                        )
-                        .await?;
+                        *reseal_err = self
+                            .settle_own_commit(
+                                ctx,
+                                channel_id,
+                                &mut group_slot,
+                                options.unread,
+                                None,
+                            )
+                            .await?;
                         return Ok(true);
                     }
                     if at_next.committer_device_id == self.self_device_id {
@@ -4877,14 +4934,15 @@ impl MlsSession {
         match inspect_target_epoch(&commits) {
             Some(true) => {
                 let mut group_slot = Some(group);
-                self.settle_own_commit(
-                    ctx,
-                    channel_id,
-                    &mut group_slot,
-                    options.unread,
-                    Some(verified_payload),
-                )
-                .await?;
+                *reseal_err = self
+                    .settle_own_commit(
+                        ctx,
+                        channel_id,
+                        &mut group_slot,
+                        options.unread,
+                        Some(verified_payload),
+                    )
+                    .await?;
                 return Ok(true);
             }
             Some(false) => {
@@ -4993,14 +5051,15 @@ impl MlsSession {
         {
             Ok(_) => {
                 let mut group_slot = Some(group);
-                self.settle_own_commit(
-                    ctx,
-                    channel_id,
-                    &mut group_slot,
-                    options.unread,
-                    Some(replay_payload),
-                )
-                .await?;
+                *reseal_err = self
+                    .settle_own_commit(
+                        ctx,
+                        channel_id,
+                        &mut group_slot,
+                        options.unread,
+                        Some(replay_payload),
+                    )
+                    .await?;
                 Ok(true)
             }
             Err(err) if is_commit_cas_conflict(&err) => {
@@ -5014,14 +5073,15 @@ impl MlsSession {
                 match inspect_target_epoch(&recheck) {
                     Some(true) => {
                         let mut group_slot = Some(group);
-                        self.settle_own_commit(
-                            ctx,
-                            channel_id,
-                            &mut group_slot,
-                            options.unread,
-                            Some(replay_payload),
-                        )
-                        .await?;
+                        *reseal_err = self
+                            .settle_own_commit(
+                                ctx,
+                                channel_id,
+                                &mut group_slot,
+                                options.unread,
+                                Some(replay_payload),
+                            )
+                            .await?;
                         Ok(true)
                     }
                     Some(false) => {
@@ -5075,14 +5135,15 @@ impl MlsSession {
                     Ok((recheck, recheck_headers)) => match inspect_target_epoch(&recheck) {
                         Some(true) => {
                             let mut group_slot = Some(group);
-                            self.settle_own_commit(
-                                ctx,
-                                channel_id,
-                                &mut group_slot,
-                                options.unread,
-                                Some(replay_payload),
-                            )
-                            .await?;
+                            *reseal_err = self
+                                .settle_own_commit(
+                                    ctx,
+                                    channel_id,
+                                    &mut group_slot,
+                                    options.unread,
+                                    Some(replay_payload),
+                                )
+                                .await?;
                             return Ok(true);
                         }
                         Some(false) => {
@@ -5764,7 +5825,17 @@ impl MlsSession {
                         if self.state.clear_welcome_transient_failure(&w.welcome_id) {
                             let _ = self.save_async(ctx.passphrase).await;
                         }
-                        let _ = self.discard_welcome(ctx, &w.welcome_id).await;
+                        if let Err(err) = self.discard_welcome(ctx, &w.welcome_id).await
+                            && crate::cmd_group_log::outbox::is_network_or_timeout_err(&err)
+                        {
+                            return Ok(WelcomeSyncResult {
+                                adopted,
+                                paused_channels,
+                                early_stop_channels,
+                                stopped_early: true,
+                                transport_error: Some((w.group_id.clone(), err)),
+                            });
+                        }
                         continue;
                     }
                 };
@@ -5798,9 +5869,20 @@ impl MlsSession {
                         if self.state.clear_welcome_transient_failure(&w.welcome_id) {
                             let _ = self.save_async(ctx.passphrase).await;
                         }
-                        let _ = self.discard_welcome(ctx, &w.welcome_id).await;
+                        let discard_res = self.discard_welcome(ctx, &w.welcome_id).await;
                         if err.body.code == ErrorCode::KeyCheckFailed {
                             paused_channels.entry(w.group_id.clone()).or_insert(err);
+                        }
+                        if let Err(ack_err) = discard_res
+                            && crate::cmd_group_log::outbox::is_network_or_timeout_err(&ack_err)
+                        {
+                            return Ok(WelcomeSyncResult {
+                                adopted,
+                                paused_channels,
+                                early_stop_channels,
+                                stopped_early: true,
+                                transport_error: Some((w.group_id.clone(), ack_err)),
+                            });
                         }
                         continue;
                     }
@@ -5824,7 +5906,17 @@ impl MlsSession {
                             );
                             self.state.clear_welcome_transient_failure(&w.welcome_id);
                             let _ = self.save_async(ctx.passphrase).await;
-                            let _ = self.discard_welcome(ctx, &w.welcome_id).await;
+                            if let Err(ack_err) = self.discard_welcome(ctx, &w.welcome_id).await
+                                && crate::cmd_group_log::outbox::is_network_or_timeout_err(&ack_err)
+                            {
+                                return Ok(WelcomeSyncResult {
+                                    adopted,
+                                    paused_channels,
+                                    early_stop_channels,
+                                    stopped_early: true,
+                                    transport_error: Some((w.group_id.clone(), ack_err)),
+                                });
+                            }
                         } else {
                             crate::cli_eprintln!(
                                 "hgy mls: retaining Welcome {} for {} (epoch {}) for retry ({attempts}/{}): {}",
@@ -5854,6 +5946,9 @@ impl MlsSession {
                             w.epoch,
                             err.body.message
                         );
+                        let transport_error =
+                            crate::cmd_group_log::outbox::is_network_or_timeout_err(&err)
+                                .then(|| (w.group_id.clone(), err.clone()));
                         early_stop_channels
                             .entry(w.group_id.clone())
                             .or_insert_with(|| err.clone());
@@ -5863,6 +5958,7 @@ impl MlsSession {
                             paused_channels,
                             early_stop_channels,
                             stopped_early: true,
+                            transport_error,
                         });
                     }
                     Err(err) => return Err(err),
@@ -5870,6 +5966,21 @@ impl MlsSession {
                 // Without signed roles only a DM goes on, and its members were checked above.
                 let has_roles = statements.roles().is_some();
                 if let Err(err) = self.require_roles(ctx, &w.group_id, has_roles).await {
+                    if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
+                        early_stop_channels
+                            .entry(w.group_id.clone())
+                            .or_insert_with(|| err.clone());
+                        paused_channels
+                            .entry(w.group_id.clone())
+                            .or_insert_with(|| err.clone());
+                        return Ok(WelcomeSyncResult {
+                            adopted,
+                            paused_channels,
+                            early_stop_channels,
+                            stopped_early: true,
+                            transport_error: Some((w.group_id.clone(), err)),
+                        });
+                    }
                     paused_channels.entry(w.group_id.clone()).or_insert(err);
                     continue;
                 }
@@ -5893,7 +6004,17 @@ impl MlsSession {
                     if self.state.clear_welcome_transient_failure(&w.welcome_id) {
                         let _ = self.save_async(ctx.passphrase).await;
                     }
-                    let _ = self.discard_welcome(ctx, &w.welcome_id).await;
+                    if let Err(ack_err) = self.discard_welcome(ctx, &w.welcome_id).await
+                        && crate::cmd_group_log::outbox::is_network_or_timeout_err(&ack_err)
+                    {
+                        return Ok(WelcomeSyncResult {
+                            adopted,
+                            paused_channels,
+                            early_stop_channels,
+                            stopped_early: true,
+                            transport_error: Some((w.group_id.clone(), ack_err)),
+                        });
+                    }
                     continue;
                 }
                 let welcome_ts_secs = (w.created_at_ms > 0).then_some(w.created_at_ms / 1000);
@@ -6022,7 +6143,7 @@ impl MlsSession {
                             if !skip_ack {
                                 // After a rollback refusal this device is in the group already, at
                                 // a later epoch.
-                                let _ = if matches!(
+                                let ack_res = if matches!(
                                     err,
                                     bba_crypto::CryptoError::MlsWelcomeRollback { .. }
                                 ) {
@@ -6030,6 +6151,19 @@ impl MlsSession {
                                 } else {
                                     self.discard_welcome(ctx, &w.welcome_id).await
                                 };
+                                if let Err(ack_err) = ack_res
+                                    && crate::cmd_group_log::outbox::is_network_or_timeout_err(
+                                        &ack_err,
+                                    )
+                                {
+                                    return Ok(WelcomeSyncResult {
+                                        adopted,
+                                        paused_channels,
+                                        early_stop_channels,
+                                        stopped_early: true,
+                                        transport_error: Some((w.group_id.clone(), ack_err)),
+                                    });
+                                }
                             }
                         }
                         continue;
@@ -6096,10 +6230,21 @@ impl MlsSession {
                             // `w.welcome_id` in `pending_pack_welcome_acks` without ACKing on hg.
                             claim.pending_pack_welcome_acks.insert(w.welcome_id.clone());
                             self.write_bundle_claim(&claim).await?;
+                            adopted += 1;
                         } else {
-                            let _ = self.ack_welcome(ctx, &w.welcome_id).await;
+                            adopted += 1;
+                            if let Err(err) = self.ack_welcome(ctx, &w.welcome_id).await
+                                && crate::cmd_group_log::outbox::is_network_or_timeout_err(&err)
+                            {
+                                return Ok(WelcomeSyncResult {
+                                    adopted,
+                                    paused_channels,
+                                    early_stop_channels,
+                                    stopped_early: true,
+                                    transport_error: Some((w.group_id.clone(), err)),
+                                });
+                            }
                         }
-                        adopted += 1;
                     }
                     WelcomeJoinOutcome::AlreadyJoined { .. } => {
                         if self.state.clear_welcome_transient_failure(&w.welcome_id) {
@@ -6112,9 +6257,27 @@ impl MlsSession {
                             // `pending_pack_welcome_acks` (recovering cleanly from any crash
                             // between `self.save` and Step 3 of `Joined`) without ACKing on hg.
                             if claim.deferred_welcome_acks.contains(&w.welcome_id) {
-                                if self.ack_welcome(ctx, &w.welcome_id).await.is_ok() {
-                                    claim.deferred_welcome_acks.remove(&w.welcome_id);
-                                    let _ = self.write_bundle_claim(&claim).await;
+                                match self.ack_welcome(ctx, &w.welcome_id).await {
+                                    Ok(()) => {
+                                        claim.deferred_welcome_acks.remove(&w.welcome_id);
+                                        let _ = self.write_bundle_claim(&claim).await;
+                                    }
+                                    Err(err)
+                                        if crate::cmd_group_log::outbox::is_network_or_timeout_err(
+                                            &err,
+                                        ) =>
+                                    {
+                                        // Keep `w.welcome_id` in `claim.deferred_welcome_acks` so
+                                        // a later run retries the receipt once connectivity returns.
+                                        return Ok(WelcomeSyncResult {
+                                            adopted,
+                                            paused_channels,
+                                            early_stop_channels,
+                                            stopped_early: true,
+                                            transport_error: Some((w.group_id.clone(), err)),
+                                        });
+                                    }
+                                    Err(_) => {}
                                 }
                             } else {
                                 let mut changed = false;
@@ -6129,8 +6292,16 @@ impl MlsSession {
                                     self.write_bundle_claim(&claim).await?;
                                 }
                             }
-                        } else {
-                            let _ = self.ack_welcome(ctx, &w.welcome_id).await;
+                        } else if let Err(err) = self.ack_welcome(ctx, &w.welcome_id).await
+                            && crate::cmd_group_log::outbox::is_network_or_timeout_err(&err)
+                        {
+                            return Ok(WelcomeSyncResult {
+                                adopted,
+                                paused_channels,
+                                early_stop_channels,
+                                stopped_early: true,
+                                transport_error: Some((w.group_id.clone(), err)),
+                            });
                         }
                     }
                 }
@@ -6157,6 +6328,7 @@ impl MlsSession {
             paused_channels,
             early_stop_channels,
             stopped_early: false,
+            transport_error: None,
         })
     }
 
@@ -6617,7 +6789,7 @@ impl MlsSession {
 
         for pass_idx in 0..2usize {
             let reconciled = self
-                .reconcile_pending_commit(
+                .reconcile_pending_commit_detailed(
                     ctx,
                     channel_id,
                     PendingCommitReconcileOptions {
@@ -6627,60 +6799,82 @@ impl MlsSession {
                 )
                 .await?;
             cur_reconcile_mode = PendingCommitReconcileMode::ObserveOnly;
-            merged += usize::from(reconciled);
+            merged += usize::from(reconciled.promoted);
+            if let Some(err) = reconciled.post_merge_network_error {
+                return Ok(CatchUpOutcome {
+                    merged_commits: merged,
+                    rejoined_via_external_commit: false,
+                    deferred_for_unread: false,
+                    post_merge_network_error: Some(err),
+                });
+            }
             let Some(group) = self.load_channel_group_async(channel_id).await? else {
                 return Ok(CatchUpOutcome {
                     merged_commits: merged,
                     rejoined_via_external_commit: false,
                     deferred_for_unread: false,
+                    post_merge_network_error: None,
                 });
             };
             if !group.is_active() {
-                self.resync(
-                    ctx,
-                    channel_id,
-                    ResyncReason::Inactive,
-                    allow_external_commit,
-                    OutgoingDocs::None,
-                )
-                .await?;
-                return Ok(CatchUpOutcome::rejoined(merged + 1));
+                let rejoined = self
+                    .resync(
+                        ctx,
+                        channel_id,
+                        ResyncReason::Inactive,
+                        allow_external_commit,
+                        OutgoingDocs::None,
+                    )
+                    .await?;
+                return Ok(CatchUpOutcome::rejoined_with_network_error(
+                    merged + 1,
+                    rejoined.post_merge_network_error,
+                ));
             }
             let local_ep = group.epoch().as_u64();
             let (commits, resp_headers) = self.fetch_commits(ctx, channel_id, local_ep, 1).await?;
             if header_indicates_epoch_pruned(&resp_headers) {
-                self.resync(
-                    ctx,
-                    channel_id,
-                    ResyncReason::Pruned {
-                        local_epoch: local_ep,
-                    },
-                    allow_external_commit,
-                    OutgoingDocs::to_capture(is_dm, None, None),
-                )
-                .await?;
-                return Ok(CatchUpOutcome::rejoined(merged + 1));
+                let rejoined = self
+                    .resync(
+                        ctx,
+                        channel_id,
+                        ResyncReason::Pruned {
+                            local_epoch: local_ep,
+                        },
+                        allow_external_commit,
+                        OutgoingDocs::to_capture(is_dm, None, None),
+                    )
+                    .await?;
+                return Ok(CatchUpOutcome::rejoined_with_network_error(
+                    merged + 1,
+                    rejoined.post_merge_network_error,
+                ));
             }
             let Some(c) = commits.into_iter().find(|c| c.epoch > local_ep) else {
                 return Ok(CatchUpOutcome {
                     merged_commits: merged,
                     rejoined_via_external_commit: false,
                     deferred_for_unread: false,
+                    post_merge_network_error: None,
                 });
             };
             if c.epoch != local_ep + 1 {
-                self.resync(
-                    ctx,
-                    channel_id,
-                    ResyncReason::Gap {
-                        commit_epoch: c.epoch,
-                        local_epoch: local_ep,
-                    },
-                    allow_external_commit,
-                    OutgoingDocs::to_capture(is_dm, None, None),
-                )
-                .await?;
-                return Ok(CatchUpOutcome::rejoined(merged + 1));
+                let rejoined = self
+                    .resync(
+                        ctx,
+                        channel_id,
+                        ResyncReason::Gap {
+                            commit_epoch: c.epoch,
+                            local_epoch: local_ep,
+                        },
+                        allow_external_commit,
+                        OutgoingDocs::to_capture(is_dm, None, None),
+                    )
+                    .await?;
+                return Ok(CatchUpOutcome::rejoined_with_network_error(
+                    merged + 1,
+                    rejoined.post_merge_network_error,
+                ));
             }
 
             let commit = self
@@ -6725,18 +6919,22 @@ impl MlsSession {
             })
             .await?;
             if let Err(e) = merge_res {
-                self.resync(
-                    ctx,
-                    channel_id,
-                    ResyncReason::Rejected {
-                        commit_epoch: c.epoch,
-                        why: e.to_string(),
-                    },
-                    allow_external_commit,
-                    OutgoingDocs::to_capture(is_dm, None, None),
-                )
-                .await?;
-                return Ok(CatchUpOutcome::rejoined(merged + 1));
+                let rejoined = self
+                    .resync(
+                        ctx,
+                        channel_id,
+                        ResyncReason::Rejected {
+                            commit_epoch: c.epoch,
+                            why: e.to_string(),
+                        },
+                        allow_external_commit,
+                        OutgoingDocs::to_capture(is_dm, None, None),
+                    )
+                    .await?;
+                return Ok(CatchUpOutcome::rejoined_with_network_error(
+                    merged + 1,
+                    rejoined.post_merge_network_error,
+                ));
             }
             if fetched_keys {
                 self.save_async(ctx.passphrase).await?;
@@ -6766,8 +6964,13 @@ impl MlsSession {
                     )
                     .await?;
                 merged += step.merged_commits;
-                if step.rejoined_via_external_commit {
-                    return Ok(CatchUpOutcome::rejoined(merged));
+                if step.rejoined_via_external_commit || step.post_merge_network_error.is_some() {
+                    return Ok(CatchUpOutcome {
+                        merged_commits: merged,
+                        rejoined_via_external_commit: step.rejoined_via_external_commit,
+                        deferred_for_unread: false,
+                        post_merge_network_error: step.post_merge_network_error,
+                    });
                 }
                 continue;
             }
@@ -6787,6 +6990,7 @@ impl MlsSession {
                 merged_commits: merged,
                 rejoined_via_external_commit: false,
                 deferred_for_unread: true,
+                post_merge_network_error: None,
             });
         }
 
@@ -6794,6 +6998,7 @@ impl MlsSession {
             merged_commits: merged,
             rejoined_via_external_commit: false,
             deferred_for_unread: false,
+            post_merge_network_error: None,
         })
     }
 
@@ -6910,7 +7115,7 @@ impl MlsSession {
         };
         self.require_followed(ctx, channel_id).await?;
         let reconciled = self
-            .reconcile_pending_commit(
+            .reconcile_pending_commit_detailed(
                 ctx,
                 channel_id,
                 PendingCommitReconcileOptions {
@@ -6921,9 +7126,14 @@ impl MlsSession {
             )
             .await?;
         let Some(mut group) = self.load_channel_group_async(channel_id).await? else {
-            return Ok(CatchUpOutcome::default());
+            return Ok(CatchUpOutcome {
+                merged_commits: usize::from(reconciled.promoted),
+                rejoined_via_external_commit: false,
+                deferred_for_unread: false,
+                post_merge_network_error: reconciled.post_merge_network_error,
+            });
         };
-        if reconciled {
+        if reconciled.promoted {
             if self
                 .materialize_staged_burned_for_group_async(channel_id, &group, ctx.passphrase)
                 .await?
@@ -6934,7 +7144,18 @@ impl MlsSession {
         }
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let is_dm = self.dm_of(channel_id).is_some();
-        let mut merged = usize::from(reconciled);
+        let mut merged = usize::from(reconciled.promoted);
+        let mut merged_in_pages = 0usize;
+        if matches!(on_epoch_ready, EpochHook::None)
+            && let Some(err) = reconciled.post_merge_network_error
+        {
+            return Ok(CatchUpOutcome {
+                merged_commits: merged,
+                rejoined_via_external_commit: false,
+                deferred_for_unread: false,
+                post_merge_network_error: Some(err),
+            });
+        }
         if !group.is_active() {
             let rejoined = self
                 .resync(
@@ -6945,8 +7166,11 @@ impl MlsSession {
                     OutgoingDocs::None,
                 )
                 .await?;
-            let _ = on_epoch_ready.run(self, rejoined).await?;
-            return Ok(CatchUpOutcome::rejoined(merged + 1));
+            let _ = on_epoch_ready.run(self, rejoined.group).await?;
+            return Ok(CatchUpOutcome::rejoined_with_network_error(
+                merged + 1,
+                rejoined.post_merge_network_error,
+            ));
         }
         // Server commit scans may return fewer than `limit=100` entries when hitting the 3 MiB
         // per-page wire cap, so never stop early on `commits.len() < 100`. Keep paging until an
@@ -6973,8 +7197,11 @@ impl MlsSession {
                         OutgoingDocs::to_capture(is_dm, Some(active_breaker), None),
                     )
                     .await?;
-                let _ = on_epoch_ready.run(self, rejoined).await?;
-                return Ok(CatchUpOutcome::rejoined(merged + 1));
+                let _ = on_epoch_ready.run(self, rejoined.group).await?;
+                return Ok(CatchUpOutcome::rejoined_with_network_error(
+                    merged + 1,
+                    rejoined.post_merge_network_error,
+                ));
             }
             if commits.is_empty() {
                 break;
@@ -7029,8 +7256,11 @@ impl MlsSession {
                             ),
                         )
                         .await?;
-                    let _ = on_epoch_ready.run(self, rejoined).await?;
-                    return Ok(CatchUpOutcome::rejoined(merged + 1));
+                    let _ = on_epoch_ready.run(self, rejoined.group).await?;
+                    return Ok(CatchUpOutcome::rejoined_with_network_error(
+                        merged + 1,
+                        rejoined.post_merge_network_error,
+                    ));
                 }
                 let agents_before = agents_of(&group);
                 let commit = self
@@ -7080,8 +7310,11 @@ impl MlsSession {
                             OutgoingDocs::Captured(staged_doc_marks),
                         )
                         .await?;
-                    let _ = on_epoch_ready.run(self, rejoined).await?;
-                    return Ok(CatchUpOutcome::rejoined(merged + 1));
+                    let _ = on_epoch_ready.run(self, rejoined.group).await?;
+                    return Ok(CatchUpOutcome::rejoined_with_network_error(
+                        merged + 1,
+                        rejoined.post_merge_network_error,
+                    ));
                 }
                 if !group.is_active() {
                     self.save_async(ctx.passphrase).await?;
@@ -7107,21 +7340,26 @@ impl MlsSession {
                                 let adopted_grp = on_epoch_ready.run(self, adopted_grp).await?;
                                 self.save_async(ctx.passphrase).await?;
                                 merged += 1;
+                                merged_in_pages += 1;
                                 if max_target_epoch
                                     .is_some_and(|cap| adopted_grp.epoch().as_u64() >= cap)
                                 {
-                                    if !is_dm && adopted_grp.is_active() {
-                                        self.reseal_group_log_at_current_epoch(
-                                            ctx,
-                                            channel_id,
-                                            &adopted_grp,
-                                        )
-                                        .await;
-                                    }
+                                    let post_merge_network_error =
+                                        if !is_dm && adopted_grp.is_active() {
+                                            self.reseal_group_log_at_current_epoch(
+                                                ctx,
+                                                channel_id,
+                                                &adopted_grp,
+                                            )
+                                            .await
+                                        } else {
+                                            None
+                                        };
                                     return Ok(CatchUpOutcome {
                                         merged_commits: merged,
                                         rejoined_via_external_commit: false,
                                         deferred_for_unread: false,
+                                        post_merge_network_error,
                                     });
                                 }
                                 group = adopted_grp;
@@ -7153,8 +7391,11 @@ impl MlsSession {
                             OutgoingDocs::Captured(staged_doc_marks),
                         )
                         .await?;
-                    let _ = on_epoch_ready.run(self, rejoined).await?;
-                    return Ok(CatchUpOutcome::rejoined(merged + 1));
+                    let _ = on_epoch_ready.run(self, rejoined.group).await?;
+                    return Ok(CatchUpOutcome::rejoined_with_network_error(
+                        merged + 1,
+                        rejoined.post_merge_network_error,
+                    ));
                 }
                 // Before anything of the new epoch is read or saved: its messages are judged by the
                 // statements of the commit that began it.
@@ -7177,20 +7418,26 @@ impl MlsSession {
                 group = on_epoch_ready.run(self, group).await?;
                 self.save_async(ctx.passphrase).await?;
                 merged += 1;
+                merged_in_pages += 1;
                 progressed = true;
             }
             if hit_epoch_cap || !progressed {
                 break;
             }
         }
-        if !is_dm && merged > 0 && group.is_active() {
+        let post_merge_network_error = if merged_in_pages == 0 {
+            reconciled.post_merge_network_error
+        } else if !is_dm && group.is_active() {
             self.reseal_group_log_at_current_epoch(ctx, channel_id, &group)
-                .await;
-        }
+                .await
+        } else {
+            None
+        };
         Ok(CatchUpOutcome {
             merged_commits: merged,
             rejoined_via_external_commit: false,
             deferred_for_unread: false,
+            post_merge_network_error,
         })
     }
 

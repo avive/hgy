@@ -886,10 +886,13 @@ pub(crate) async fn best_effort_drain_all_groups_with_session(
                 if report.hit_network_or_timeout {
                     break;
                 }
-                if let Some(ref group) = report.sent_group {
-                    session
+                if let Some(ref group) = report.sent_group
+                    && session
                         .reseal_group_log_at_current_epoch(ctx, &grp_id, group)
-                        .await;
+                        .await
+                        .is_some()
+                {
+                    break;
                 }
             }
             Err(err) => {

@@ -1197,6 +1197,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         CommitCatchUpMode::DeferUnread
     };
 
+    let mut stopped_on_network_error = false;
     let report = if let Some(ref chn) = channel_id {
         let forced_kps = if upload_key_packages {
             session.ensure_key_packages_uploaded(&mut ctx, true).await?
@@ -1331,6 +1332,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         let stopped_early = welcome_res.stopped_early;
         let paused_welcome_channels = welcome_res.paused_channels;
         let early_stop_channels = welcome_res.early_stop_channels;
+        let welcome_transport_error = welcome_res.transport_error;
         let known_channels: Vec<String> = session.channel_group_ids.keys().cloned().collect();
         // Evict persisted clean providers adopted during Welcome sync before starting per-group
         // catch-up so all-group sync stays bounded to one resident provider at a time.
@@ -1344,10 +1346,22 @@ pub(crate) async fn cmd_channel_sync_mls(
         let mut left_members = LeftMemberKeys::default();
         let mut skipped_capture_docs_all: std::collections::BTreeSet<String> =
             std::collections::BTreeSet::new();
+        if let Some((chn, err)) = welcome_transport_error {
+            crate::cli_eprintln!(
+                "hgy group sync-mls: failed during Welcome sync for {chn} ({}: {}); stopping remaining groups after network error or timeout (retry with `hgy group sync-mls`)",
+                err.body.code.wire_name(),
+                err.body.message
+            );
+            failed_groups.push(SyncChannelFailure::from_cli_error(chn, err));
+            stopped_on_network_error = true;
+        }
         // Each commit needs a new bundle. So a device with one sends its commit again only when its
         // agent asks for that group.
         let has_bundle = session.has_state_bundle().await?;
         for chn in known_channels {
+            if stopped_on_network_error {
+                break;
+            }
             session.ensure_not_poisoned_async().await?;
             let allow_external_commit =
                 !stopped_early && !paused_welcome_channels.contains_key(&chn);
@@ -1392,6 +1406,18 @@ pub(crate) async fn cmd_channel_sync_mls(
                 Ok(catch_up) => {
                     merged_commits += catch_up.merged_commits;
                     joined_via_external_commit |= catch_up.rejoined_via_external_commit;
+                    if let Some(err) = catch_up.post_merge_network_error {
+                        crate::cli_eprintln!(
+                            "hgy group sync-mls: failed after updating group {chn} ({}: {}); stopping remaining groups after network error or timeout (retry with `hgy group sync-mls`)",
+                            err.body.code.wire_name(),
+                            err.body.message
+                        );
+                        failed_groups.push(SyncChannelFailure::from_cli_error(chn.clone(), err));
+                        stopped_on_network_error = true;
+                        let _ = session.evict_clean_group_if_indexed(&chn);
+                        break;
+                    }
+                    let mut post_sync_transport_err = None;
                     if catch_up.deferred_for_unread {
                         deferred_groups.push(chn.clone());
                     } else if !has_bundle {
@@ -1401,15 +1427,26 @@ pub(crate) async fn cmd_channel_sync_mls(
                         // inside `catch_up_commits`, pre-commit inside `remove-member`, inside
                         // read-only `doc get`/`policy-get`, or during bundle-managed `sync-mls`) and
                         // skips already-settled epochs on disk.
-                        session
-                            .best_effort_rewrap_cached_living_docs_after_epoch_advance(
+                        post_sync_transport_err = session
+                            .best_effort_rewrap_cached_living_docs_after_epoch_advance_for_sweep(
                                 &mut ctx, &chn,
                             )
                             .await;
                     } else {
-                        session
+                        post_sync_transport_err = session
                             .best_effort_reseal_group_log_if_outstanding(&mut ctx, &chn)
                             .await;
+                    }
+                    if let Some(err) = post_sync_transport_err {
+                        crate::cli_eprintln!(
+                            "hgy group sync-mls: stopped remaining groups after network error or timeout on {chn} ({}: {}); retry with `hgy group sync-mls`",
+                            err.body.code.wire_name(),
+                            err.body.message
+                        );
+                        failed_groups.push(SyncChannelFailure::from_cli_error(chn.clone(), err));
+                        stopped_on_network_error = true;
+                        let _ = session.evict_clean_group_if_indexed(&chn);
+                        break;
                     }
                     // The upkeep says it for a group, and doesn't run for a DM or while unread
                     // messages are given up.
@@ -1424,14 +1461,31 @@ pub(crate) async fn cmd_channel_sync_mls(
                             false,
                         );
                     }
-                    if !catch_up.deferred_for_unread && !skip_unread {
-                        session
+                    if !catch_up.deferred_for_unread
+                        && !skip_unread
+                        && let Some(err) = session
                             .keep_up_group(&mut ctx, &chn, Upkeep::Now, &mut left_members)
-                            .await;
+                            .await
+                    {
+                        failed_groups.push(SyncChannelFailure::from_cli_error(chn.clone(), err));
+                        stopped_on_network_error = true;
+                        let _ = session.evict_clean_group_if_indexed(&chn);
+                        break;
                     }
                 }
                 Err(err) => {
                     let err = explained(&mut ctx, &chn, None, err).await;
+                    if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
+                        crate::cli_eprintln!(
+                            "hgy group sync-mls: failed to sync group {chn} ({}: {}); stopping remaining groups after network error or timeout (retry with `hgy group sync-mls`)",
+                            err.body.code.wire_name(),
+                            err.body.message
+                        );
+                        failed_groups.push(SyncChannelFailure::from_cli_error(chn.clone(), err));
+                        stopped_on_network_error = true;
+                        let _ = session.evict_clean_group_if_indexed(&chn);
+                        break;
+                    }
                     if err.body.retryable {
                         crate::cli_eprintln!(
                             "hgy group sync-mls: failed to sync group {chn} ({}: {}); continuing with remaining groups (retry with `hgy group sync-mls {chn}`)",
@@ -1468,6 +1522,9 @@ pub(crate) async fn cmd_channel_sync_mls(
         let mut rejoined_groups: Vec<String> = Vec::new();
         let mut skipped_prior_groups: Vec<SyncChannelFailure> = Vec::new();
         for chn in prior_to_rejoin {
+            if stopped_on_network_error {
+                break;
+            }
             session.ensure_not_poisoned_async().await?;
             if session.channel_group_ids.contains_key(&chn) {
                 session.state.pending_rejoin_groups.remove(&chn);
@@ -1547,6 +1604,16 @@ pub(crate) async fn cmd_channel_sync_mls(
                     skipped_prior_groups.push(SyncChannelFailure::from_cli_error(chn, err));
                 }
                 Err(err) => {
+                    if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
+                        crate::cli_eprintln!(
+                            "hgy group sync-mls: could not rejoin prior group {chn} ({}: {}); stopping remaining groups after network error or timeout (retry with `hgy group sync-mls`)",
+                            err.body.code.wire_name(),
+                            err.body.message
+                        );
+                        failed_groups.push(SyncChannelFailure::from_cli_error(chn, err));
+                        stopped_on_network_error = true;
+                        break;
+                    }
                     if err.body.retryable {
                         crate::cli_eprintln!(
                             "hgy group sync-mls: could not rejoin prior group {chn} yet ({}: {}); retry later with `hgy group sync-mls {chn}`",
@@ -1665,7 +1732,7 @@ pub(crate) async fn cmd_channel_sync_mls(
             crate::cmd_group_log::outbox::OutboxDrainMode::CurrentEpochOnly,
         )
         .await;
-    } else {
+    } else if !stopped_on_network_error {
         crate::cmd_group_log::outbox::best_effort_drain_all_groups_with_session(
             &mut session,
             &mut ctx,
@@ -1678,10 +1745,15 @@ pub(crate) async fn cmd_channel_sync_mls(
             .iter()
             .max_by_key(|f| (sync_failure_severity(f.code), !f.retryable))
             .unwrap_or(&report.failed_groups[0]);
+        let tail = if stopped_on_network_error {
+            "stopped remaining groups after network error or timeout"
+        } else {
+            "remaining healthy groups synced"
+        };
         let mut agg = CliError::local(
             worst.code,
             format!(
-                "{} group(s) failed during `hgy group sync-mls` (highest-severity failure on {}: {}); remaining healthy groups synced",
+                "{} group(s) failed during `hgy group sync-mls` (highest-severity failure on {}: {}); {tail}",
                 report.failed_groups.len(),
                 worst.group_id,
                 worst.message

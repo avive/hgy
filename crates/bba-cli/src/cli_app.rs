@@ -9857,8 +9857,12 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         }
         return Err(err);
     }
-    mls_sync::MlsSession::best_effort_auto_reseal_channels_from_inbox(&mut ctx).await;
-    crate::cmd_group_log::outbox::best_effort_drain_all_groups_with_ctx(&mut ctx).await;
+    if matches!(
+        mls_sync::MlsSession::best_effort_auto_reseal_channels_from_inbox(&mut ctx).await,
+        crate::mls_doc_rewrap::InboxAutoResealOutcome::Done
+    ) {
+        crate::cmd_group_log::outbox::best_effort_drain_all_groups_with_ctx(&mut ctx).await;
+    }
     Ok(())
 }
 

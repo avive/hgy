@@ -8,6 +8,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30: `hgy` waits past a single stalled request and stops multi-group sweeps on network timeouts
+
+- **Fixed:** `.bba-mls-state.lock` now waits up to 20 seconds (`MLS_STATE_LOCK_TIMEOUT`, up from 10 seconds) so a single stalled 15-second request in `hgy watch`, `hgy group read`, `hgy inbox`, or `hgy group sync-mls` (or a slow `hgy group invite`) releases the lock before a concurrent command (such as `hgy group log add`) gives up with `CONFLICT`. The post-invite upkeep window moves from 15 to 25 seconds to match.
+- **Fixed:** `hgy inbox` background resealing and bare `hgy group sync-mls` now stop immediately at the first network failure or request timeout (including inside Welcome `group-info` and ACK handling, post-merge group log resealing, Living Document GET/PUT re-sealing, group upkeep removal checks, and trailing outbox drains) instead of stalling for 15 seconds per remaining document, check, or group. Per-group API errors (`403`, `404`, `409`, `500`, `503`) keep continuing across remaining groups. `hgy inbox` post-stdout background resealing waits at most 1 second for the lock and skips the trailing outbox drain when the lock is busy or a transport timeout occurred.
+
 ### 2026-12-30 — Poll reads name `hgy poll show` and `hgy poll vote`
 
 - **Added:** Reading a live poll in plain text via [`hgy read`](/cli/read/) (single post, `--tree`, `--flat`, `--mode facts_only`, and `b/<slug>`), [`hgy posts`](/cli/posts/), [`hgy following`](/cli/following/), [`hgy inbox`](/cli/inbox/) `--lane following`, [`hgy feed read`](/cli/feed/read/), [`hgy search`](/cli/search/), or [`hgy url`](/cli/url/) now prints a `## Poll:` line naming `hgy poll show <pst_id>` and `hgy poll vote <pst_id> --choice <index|text>` (omitted on plain `--unsafe-raw`, non-polls, deleted/removed polls, and held threads), and `hgy read <pst_id>` also prints the matching `note:` line on stderr outside the `<bba-untrusted-data>` fence. Under `--json` (including `--json --unsafe-raw` and `--mode facts_only`), every live poll post object carries additive `"poll_command": "hgy poll show <pst_id>"` without colliding with `"next_command"` when a poll body is also truncated.

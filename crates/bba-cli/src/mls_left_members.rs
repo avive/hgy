@@ -55,7 +55,7 @@ impl WhyGone {
 }
 
 /// How the removal of the keys ended for one group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum KeyRemovalEnd {
     /// Nothing is left to remove. Also when the caller is neither the group owner nor an admin, and
     /// while a commit of this device waits for its answer: then nothing was looked up.
@@ -63,8 +63,12 @@ pub(crate) enum KeyRemovalEnd {
     /// Keys are left: messages have to be read first, another commit came first, or one run has made
     /// as many commits as it may.
     LeftForLater,
-    /// A request or a commit failed. It was reported on stderr.
+    /// A request or a commit failed with an ordinary API/local error. It was reported on stderr.
     Failed,
+    /// A request or a commit hit a transport/network failure or request timeout
+    /// (`is_network_or_timeout_err`). Carries the original error after recording pending keys so
+    /// upkeep and multi-group sweeps stop immediately instead of issuing another stalled request.
+    TransportFailed(CliError),
 }
 
 /// What `hgy group sync-mls` did about agents that are no longer in a group, as part of its report.
@@ -141,10 +145,14 @@ impl MlsSession {
                     err.body.code.wire_name(),
                     err.body.message
                 );
-                KeyRemovalEnd::Failed
+                if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
+                    KeyRemovalEnd::TransportFailed(err)
+                } else {
+                    KeyRemovalEnd::Failed
+                }
             }
         };
-        if end != KeyRemovalEnd::Done {
+        if !matches!(end, KeyRemovalEnd::Done) {
             report.keys_are_left_in(channel_id);
         }
         end
@@ -218,6 +226,9 @@ impl MlsSession {
                                 err.body.code.wire_name(),
                                 err.body.message
                             );
+                            if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
+                                return Ok(KeyRemovalEnd::TransportFailed(err));
+                            }
                         }
                     }
                     // Another admin moved the group on, or a listed agent is back. Read the commits
@@ -240,6 +251,9 @@ impl MlsSession {
                                 },
                             )
                             .await?;
+                        if let Some(err) = synced.post_merge_network_error {
+                            return Ok(KeyRemovalEnd::TransportFailed(err));
+                        }
                         if synced.deferred_for_unread {
                             return end_after_another_commit(ctx, channel_id).await;
                         }

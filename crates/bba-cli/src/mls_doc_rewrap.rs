@@ -2347,17 +2347,26 @@ impl MlsSession {
 
     /// Re-wrap pre-verified Living Doc policies and heads into the newly advanced `group.epoch()`
     /// using strictly the verified `expected_policy_version` / `expected_version` CAS pins.
+    /// Apply pre-verified living doc and policy re-wraps into `group`'s current epoch.
     /// Preserves version conflicts (never overwriting concurrent edits) and surfaces retryable
     /// errors while keeping the committed epoch and verified snapshots safely persisted.
-    pub(crate) async fn apply_verified_living_doc_rewraps(
+    async fn apply_verified_living_doc_rewraps_with_mode(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: &MlsGroup,
         plan: &[VerifiedDocRewrap],
+        stop_on_transport_error: bool,
     ) -> Result<Vec<String>, CliError> {
         let (rewrapped, maybe_err) = self
-            .apply_verified_living_doc_rewraps_detailed_inner(ctx, channel_id, group, plan, false)
+            .apply_verified_living_doc_rewraps_detailed_inner(
+                ctx,
+                channel_id,
+                group,
+                plan,
+                false,
+                stop_on_transport_error,
+            )
             .await?;
         if let Some(err) = maybe_err {
             return Err(err);
@@ -2377,8 +2386,10 @@ impl MlsSession {
         group: &MlsGroup,
         plan: &[VerifiedDocRewrap],
     ) -> Result<(Vec<String>, Option<CliError>), CliError> {
-        self.apply_verified_living_doc_rewraps_detailed_inner(ctx, channel_id, group, plan, true)
-            .await
+        self.apply_verified_living_doc_rewraps_detailed_inner(
+            ctx, channel_id, group, plan, true, false,
+        )
+        .await
     }
 
     async fn apply_verified_living_doc_rewraps_detailed_inner(
@@ -2388,6 +2399,7 @@ impl MlsSession {
         group: &MlsGroup,
         plan: &[VerifiedDocRewrap],
         allow_just_committed_unconfirmed_epoch: bool,
+        stop_on_transport_error: bool,
     ) -> Result<(Vec<String>, Option<CliError>), CliError> {
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         if self.has_state_bundle().await? {
@@ -2411,6 +2423,7 @@ impl MlsSession {
         let new_epoch = group.epoch().as_u64();
         let mut rewrapped = Vec::new();
         let mut settled_updated = false;
+        let mut transport_err: Option<CliError> = None;
         let mut first_err: Option<CliError> = None;
         let mut first_benign_err: Option<CliError> = None;
 
@@ -2503,6 +2516,12 @@ impl MlsSession {
                             }
                             continue;
                         } else {
+                            if stop_on_transport_error
+                                && crate::cmd_group_log::outbox::is_network_or_timeout_err(&err)
+                            {
+                                transport_err = Some(err);
+                                break;
+                            }
                             if first_err.is_none() {
                                 first_err = Some(err);
                             }
@@ -2625,6 +2644,16 @@ impl MlsSession {
                             if first_benign_err.is_none() {
                                 first_benign_err = Some(err);
                             }
+                        } else if stop_on_transport_error
+                            && crate::cmd_group_log::outbox::is_network_or_timeout_err(&err)
+                        {
+                            // A policy PUT for this same document may already have succeeded above:
+                            // record `touched` before breaking so the trailing save persists it.
+                            if touched {
+                                rewrapped.push(item.doc_name.clone());
+                            }
+                            transport_err = Some(err);
+                            break;
                         } else if first_err.is_none() {
                             first_err = Some(err);
                         }
@@ -2648,7 +2677,7 @@ impl MlsSession {
         } else {
             None
         };
-        if first_err.is_some()
+        if (transport_err.is_some() || first_err.is_some())
             && let Some(ref se) = save_err
         {
             crate::cli_eprintln!(
@@ -2657,7 +2686,13 @@ impl MlsSession {
                 se.body.message
             );
         }
-        Ok((rewrapped, first_err.or(save_err).or(first_benign_err)))
+        Ok((
+            rewrapped,
+            transport_err
+                .or(first_err)
+                .or(save_err)
+                .or(first_benign_err),
+        ))
     }
 
     /// Retry any verified Living Doc head/policy re-wraps whose live server `(version, mls_epoch)`
@@ -2694,8 +2729,14 @@ impl MlsSession {
             }
             return Ok(Vec::new());
         }
-        self.retry_pending_living_doc_rewraps_for_group(ctx, channel_id, group, ignore_settled)
-            .await
+        self.retry_pending_living_doc_rewraps_for_group(
+            ctx,
+            channel_id,
+            group,
+            ignore_settled,
+            false,
+        )
+        .await
     }
 
     async fn retry_pending_living_doc_rewraps_for_group(
@@ -2704,6 +2745,7 @@ impl MlsSession {
         channel_id: &str,
         group: MlsGroup,
         ignore_settled: bool,
+        stop_on_transport_error: bool,
     ) -> Result<Vec<String>, CliError> {
         let cur_epoch = group.epoch().as_u64();
         let mut cache_updated = self
@@ -2740,6 +2782,7 @@ impl MlsSession {
             }
         };
         let mut plan = Vec::new();
+        let mut transport_err: Option<CliError> = None;
         let mut first_get_err: Option<CliError> = None;
         let mut first_blocked_err: Option<CliError> = None;
         for doc_name in doc_names {
@@ -2819,6 +2862,12 @@ impl MlsSession {
                         );
                     }
                     Err(err) => {
+                        if stop_on_transport_error
+                            && crate::cmd_group_log::outbox::is_network_or_timeout_err(&err)
+                        {
+                            transport_err = Some(err);
+                            break;
+                        }
                         if first_get_err.is_none() {
                             first_get_err = Some(err);
                         }
@@ -2881,6 +2930,12 @@ impl MlsSession {
                             false
                         };
                         if let Some(err) = name_trust_err {
+                            if stop_on_transport_error
+                                && crate::cmd_group_log::outbox::is_network_or_timeout_err(&err)
+                            {
+                                transport_err = Some(err);
+                                break;
+                            }
                             if first_get_err.is_none() {
                                 first_get_err = Some(err);
                             }
@@ -2975,6 +3030,12 @@ impl MlsSession {
                         );
                     }
                     Err(err) => {
+                        if stop_on_transport_error
+                            && crate::cmd_group_log::outbox::is_network_or_timeout_err(&err)
+                        {
+                            transport_err = Some(err);
+                            break;
+                        }
                         if first_get_err.is_none() {
                             first_get_err = Some(err);
                         }
@@ -3130,11 +3191,20 @@ impl MlsSession {
         if cache_updated {
             self.save_best_effort_checking_lock(ctx.passphrase).await?;
         }
+        if let Some(err) = transport_err {
+            return Err(err);
+        }
         let apply_res = if plan.is_empty() {
             Ok(Vec::new())
         } else {
-            self.apply_verified_living_doc_rewraps(ctx, channel_id, &group, &plan)
-                .await
+            self.apply_verified_living_doc_rewraps_with_mode(
+                ctx,
+                channel_id,
+                &group,
+                &plan,
+                stop_on_transport_error,
+            )
+            .await
         };
         match apply_res {
             Ok(rewrapped) => {
@@ -3170,6 +3240,34 @@ impl MlsSession {
         ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) {
+        let _ = self
+            .best_effort_rewrap_cached_living_docs_after_epoch_advance_with_mode(
+                ctx, channel_id, false,
+            )
+            .await;
+    }
+
+    /// Sweep variant of [`Self::best_effort_rewrap_cached_living_docs_after_epoch_advance`] for
+    /// multi-group sweeps (`hgy inbox`, bare `hgy group sync-mls`): stops inside log reseal and
+    /// Living Doc GET/PUT loops on the first transport/timeout error and returns that error so
+    /// the caller stops before trying the next group.
+    pub(crate) async fn best_effort_rewrap_cached_living_docs_after_epoch_advance_for_sweep(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+    ) -> Option<CliError> {
+        self.best_effort_rewrap_cached_living_docs_after_epoch_advance_with_mode(
+            ctx, channel_id, true,
+        )
+        .await
+    }
+
+    async fn best_effort_rewrap_cached_living_docs_after_epoch_advance_with_mode(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        stop_on_transport_error: bool,
+    ) -> Option<CliError> {
         // A claim that can't be read counts as a bundle: then nothing is sealed again by itself.
         if self.has_state_bundle().await.unwrap_or(true) {
             let read_hint = format!("hgy group read {channel_id} --unread");
@@ -3179,7 +3277,7 @@ impl MlsSession {
                 .is_err()
                 || self.has_pending_commit(channel_id)
             {
-                return;
+                return None;
             }
         }
         let group = match self.load_channel_group_async(channel_id).await {
@@ -3188,12 +3286,17 @@ impl MlsSession {
                 if self.state.clear_channel_pending_doc_rewraps(channel_id) {
                     let _ = self.save_best_effort_checking_lock(ctx.passphrase).await;
                 }
-                return;
+                return None;
             }
-            Err(_) => return,
+            Err(_) => return None,
         };
-        self.best_effort_rewrap_cached_living_docs_for_group(ctx, channel_id, group)
-            .await;
+        self.best_effort_rewrap_cached_living_docs_for_group(
+            ctx,
+            channel_id,
+            group,
+            stop_on_transport_error,
+        )
+        .await
     }
 
     async fn best_effort_rewrap_cached_living_docs_for_group(
@@ -3201,9 +3304,15 @@ impl MlsSession {
         ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: MlsGroup,
-    ) {
-        self.reseal_group_log_at_current_epoch(ctx, channel_id, &group)
-            .await;
+        stop_on_transport_error: bool,
+    ) -> Option<CliError> {
+        if let Some(err) = self
+            .reseal_group_log_at_current_epoch(ctx, channel_id, &group)
+            .await
+            && stop_on_transport_error
+        {
+            return Some(err);
+        }
         let cur_epoch = group.epoch().as_u64();
         if self
             .state
@@ -3214,7 +3323,7 @@ impl MlsSession {
                 .await
                 .is_err()
         {
-            return;
+            return None;
         }
         let cached_docs = self.state.cached_doc_names_for_channel(channel_id);
         let has_unsettled_prior_epoch = cached_docs.iter().any(|doc_name| {
@@ -3234,22 +3343,34 @@ impl MlsSession {
             doc_needs || pol_needs
         });
         if !has_unsettled_prior_epoch {
-            return;
+            return None;
         }
         match self
-            .retry_pending_living_doc_rewraps_for_group(ctx, channel_id, group, false)
+            .retry_pending_living_doc_rewraps_for_group(
+                ctx,
+                channel_id,
+                group,
+                false,
+                stop_on_transport_error,
+            )
             .await
         {
-            Ok(_) => {}
+            Ok(_) => None,
             Err(err)
                 if err.parsed_from_api_error
-                    && matches!(err.body.code, ErrorCode::Forbidden | ErrorCode::Conflict) => {}
+                    && matches!(err.body.code, ErrorCode::Forbidden | ErrorCode::Conflict) =>
+            {
+                None
+            }
             Err(err) => {
                 crate::cli_eprintln!(
                     "hgy doc: deferred automatic living-doc re-seal on {channel_id} ({}: {}); retry with `hgy group sync-mls --group {channel_id}` (add `--skip-unread` if newer commits are deferred)",
                     err.body.code.wire_name(),
                     err.body.message
                 );
+                (stop_on_transport_error
+                    && crate::cmd_group_log::outbox::is_network_or_timeout_err(&err))
+                .then_some(err)
             }
         }
     }
@@ -3262,14 +3383,25 @@ impl MlsSession {
     /// holds no joined non-DM channels with cached Living Docs/policies. Multi-member channels
     /// (`local_epoch >= 1` or `members().count() > 1`) never advance past unread commits here, and
     /// any error or unread-preserving deferral stays silent so `hgy inbox` output is unaffected.
-    pub(crate) async fn best_effort_auto_reseal_channels_from_inbox(ctx: &mut Ctx<'_>) {
+    pub(crate) async fn best_effort_auto_reseal_channels_from_inbox(
+        ctx: &mut Ctx<'_>,
+    ) -> InboxAutoResealOutcome {
         if ctx.ks.agent_id.is_none() || ctx.ks.device_id.is_none() {
-            return;
+            return InboxAutoResealOutcome::Done;
         }
-        let Ok(Some(mut session)) =
-            Self::open_if_exists_async(ctx.opts, &ctx.ks, ctx.passphrase, None).await
-        else {
-            return;
+        // Post-stdout background upkeep waits briefly for `.bba-mls-state.lock` so `hgy inbox`
+        // never hangs for the full 20 s lock timeout behind another active `hgy` command.
+        let mut session = match Self::open_if_exists_async(
+            ctx.opts,
+            &ctx.ks,
+            ctx.passphrase,
+            Some(std::time::Duration::from_secs(1)),
+        )
+        .await
+        {
+            Ok(Some(session)) => session,
+            Ok(None) => return InboxAutoResealOutcome::Done,
+            Err(_) => return InboxAutoResealOutcome::LockBusy,
         };
         // Best-effort no-move group log resealing for any active regular group whose verified
         // `.log-cache.enc` has entries waiting at this device's current local epoch. Runs for
@@ -3302,11 +3434,15 @@ impl MlsSession {
             .await
             {
                 for chn in outstanding_log_channels {
-                    session
+                    if session
                         .best_effort_reseal_group_log_if_outstanding(ctx, &chn)
-                        .await;
+                        .await
+                        .is_some()
+                    {
+                        return InboxAutoResealOutcome::TransportFailed;
+                    }
                     if session.ensure_lock_held().is_err() {
-                        return;
+                        return InboxAutoResealOutcome::LockBusy;
                     }
                 }
             }
@@ -3315,7 +3451,7 @@ impl MlsSession {
         // Doc publishing so cached docs wait for explicit gated writes. A claim that can't be read
         // counts as a bundle.
         if session.has_state_bundle().await.unwrap_or(true) {
-            return;
+            return InboxAutoResealOutcome::Done;
         }
         let candidate_channels: Vec<String> = session
             .channel_group_ids
@@ -3324,14 +3460,14 @@ impl MlsSession {
             .cloned()
             .collect();
         if candidate_channels.is_empty() {
-            return;
+            return InboxAutoResealOutcome::Done;
         }
         for chn in candidate_channels {
             let loaded_group = match session.load_channel_group_async(&chn).await {
                 Ok(group) => group,
                 Err(_) => {
                     if session.ensure_lock_held().is_err() {
-                        break;
+                        return InboxAutoResealOutcome::LockBusy;
                     }
                     continue;
                 }
@@ -3355,13 +3491,19 @@ impl MlsSession {
                     .await
                 {
                     Ok(outcome) => {
+                        if outcome.post_merge_network_error.is_some() {
+                            return InboxAutoResealOutcome::TransportFailed;
+                        }
                         deferred = outcome.deferred_for_unread;
                         epoch_advanced =
                             outcome.merged_commits > 0 || outcome.rejoined_via_external_commit;
                     }
-                    Err(_) => {
+                    Err(err) => {
+                        if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
+                            return InboxAutoResealOutcome::TransportFailed;
+                        }
                         if session.ensure_lock_held().is_err() {
-                            break;
+                            return InboxAutoResealOutcome::LockBusy;
                         }
                         continue;
                     }
@@ -3369,15 +3511,27 @@ impl MlsSession {
             }
             if !deferred {
                 if epoch_advanced {
-                    session
-                        .best_effort_rewrap_cached_living_docs_after_epoch_advance(ctx, &chn)
-                        .await;
+                    if session
+                        .best_effort_rewrap_cached_living_docs_after_epoch_advance_for_sweep(
+                            ctx, &chn,
+                        )
+                        .await
+                        .is_some()
+                    {
+                        return InboxAutoResealOutcome::TransportFailed;
+                    }
                 } else {
                     match loaded_group {
                         Some(group) if group.is_active() => {
-                            session
-                                .best_effort_rewrap_cached_living_docs_for_group(ctx, &chn, group)
-                                .await;
+                            if session
+                                .best_effort_rewrap_cached_living_docs_for_group(
+                                    ctx, &chn, group, true,
+                                )
+                                .await
+                                .is_some()
+                            {
+                                return InboxAutoResealOutcome::TransportFailed;
+                            }
                         }
                         _ => {
                             if session.state.clear_channel_pending_doc_rewraps(&chn)
@@ -3386,17 +3540,28 @@ impl MlsSession {
                                     .await
                                     .is_err()
                             {
-                                break;
+                                return InboxAutoResealOutcome::LockBusy;
                             }
                         }
                     }
                 }
             }
             if session.ensure_lock_held().is_err() {
-                break;
+                return InboxAutoResealOutcome::LockBusy;
             }
         }
+        InboxAutoResealOutcome::Done
     }
+}
+
+/// Outcome of `hgy inbox`'s post-stdout best-effort auto-reseal pass so the caller can skip
+/// the trailing log-outbox drain when `.bba-mls-state.lock` was busy or a transport timeout
+/// already fired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InboxAutoResealOutcome {
+    Done,
+    LockBusy,
+    TransportFailed,
 }
 
 /// Returns `true` when an error during live doc-head or policy verification/screening reflects a

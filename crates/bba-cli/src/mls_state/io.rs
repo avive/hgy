@@ -203,7 +203,8 @@ impl From<Option<Duration>> for LockWait {
 }
 
 /// Acquire the exclusive advisory OS lock on sibling `.bba-mls-state.lock`, refusing symlinks,
-/// non-regular files, and group/world-accessible modes, with a 10-second bounded wait.
+/// non-regular files, and group/world-accessible modes, with a [`MLS_STATE_LOCK_TIMEOUT`]
+/// (20-second) bounded wait.
 pub fn acquire_mls_state_lock(mls_state_path: &Path) -> Result<MlsStateLock, MlsStateError> {
     acquire_mls_state_lock_within(mls_state_path, MLS_STATE_LOCK_TIMEOUT)
 }

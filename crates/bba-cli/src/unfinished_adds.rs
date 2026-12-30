@@ -157,6 +157,9 @@ impl MlsSession {
                 .report_stopped_add(ctx.passphrase, channel_id, missing, error)
                 .await?;
             if this_one == OwedAdds::Failed {
+                if crate::cmd_group_log::outbox::is_network_or_timeout_err(error) {
+                    return Err(error.clone());
+                }
                 ended = OwedAdds::Failed;
                 // Only the agent without KeyPackages has to wait, and not the ones after it.
                 if error.body.code != ErrorCode::NotFound {

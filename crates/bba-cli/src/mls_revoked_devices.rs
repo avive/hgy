@@ -50,15 +50,22 @@ impl MlsSession {
         let removed = self
             .remove_revoked_devices(ctx, group, upkeep, report, commits_left)
             .await;
-        let end = removed.unwrap_or_else(|err| {
-            crate::cli_eprintln!(
-                "hgy mls: could not remove the revoked devices from {channel_id} ({}: {}); run `hgy group sync-mls {channel_id}` again",
-                err.body.code.wire_name(),
-                err.body.message
-            );
-            KeyRemovalEnd::Failed
-        });
-        if end != KeyRemovalEnd::Done {
+        let end = match removed {
+            Ok(end) => end,
+            Err(err) => {
+                crate::cli_eprintln!(
+                    "hgy mls: could not remove the revoked devices from {channel_id} ({}: {}); run `hgy group sync-mls {channel_id}` again",
+                    err.body.code.wire_name(),
+                    err.body.message
+                );
+                if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
+                    KeyRemovalEnd::TransportFailed(err)
+                } else {
+                    KeyRemovalEnd::Failed
+                }
+            }
+        };
+        if !matches!(end, KeyRemovalEnd::Done) {
             report.keys_are_left_in(channel_id);
         }
         end
@@ -135,6 +142,9 @@ impl MlsSession {
                             err.body.code.wire_name(),
                             err.body.message
                         );
+                        if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
+                            return Ok(KeyRemovalEnd::TransportFailed(err));
+                        }
                     }
                     continue;
                 }
@@ -161,6 +171,9 @@ impl MlsSession {
             let synced = self
                 .sync_channel_commits_defer_unread(ctx, channel_id, options)
                 .await?;
+            if let Some(err) = synced.post_merge_network_error {
+                return Ok(KeyRemovalEnd::TransportFailed(err));
+            }
             if synced.deferred_for_unread {
                 return Ok(KeyRemovalEnd::LeftForLater);
             }

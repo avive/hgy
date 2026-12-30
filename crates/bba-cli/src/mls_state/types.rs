@@ -146,7 +146,10 @@ pub const HKDF_SALT_GROUP_LOG_OUTBOX_V1: &[u8] = b"bba-mls-group-log-outbox-hkdf
 pub const HKDF_SALT_BUNDLE_CLAIM_V1: &[u8] = b"bba-mls-bundle-claim-hkdf-v1";
 
 /// Maximum wall-clock wait acquiring the sibling `.bba-mls-state.lock` advisory OS lock.
-pub const MLS_STATE_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+/// Exceeds `DEFAULT_REQUEST_TIMEOUT` (15 s) by 5 s so a single stalled HTTP request by another
+/// `hgy` process never causes a waiting command (such as `hgy group log add`) to fail with
+/// `CONFLICT` before the holder's own timeout releases the lock.
+pub const MLS_STATE_LOCK_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Maximum distinct living docs cached per channel in the local Living Doc rollback cache
 /// (matching the server's 64-doc-per-channel limit so one channel's small docs never exhaust

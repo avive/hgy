@@ -51,9 +51,9 @@ const NEXT_RUN_AFTER_MS: u64 = 60 * 60 * 1_000;
 /// The same after a run that failed.
 const NEXT_RUN_AFTER_FAILURE_MS: u64 = 5 * 60 * 1_000;
 
-/// How long a command that comes back for the upkeep keeps it for itself: the 10 seconds that it waits
-/// for the lock, and some time for what it does before that.
-const OWN_UPKEEP_FOR_MS: u64 = 15 * 1_000;
+/// How long a command that comes back for the upkeep keeps it for itself: the 20 seconds that it
+/// waits for the lock (`MLS_STATE_LOCK_TIMEOUT`), and some time for what it does before that.
+const OWN_UPKEEP_FOR_MS: u64 = 25 * 1_000;
 
 /// Which command asks for the upkeep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,19 +165,20 @@ impl MlsSession {
     }
 
     /// Do what waits for a group. Every failure is one line on stderr, and the command that calls
-    /// this keeps its result.
+    /// this keeps its result. Returns `Some(err)` when upkeep hit a transport/network failure or
+    /// request timeout (`is_network_or_timeout_err`) so multi-group sweeps can stop immediately.
     pub(crate) async fn keep_up_group(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
         upkeep: Upkeep,
         report: &mut LeftMemberKeys,
-    ) {
+    ) -> Option<CliError> {
         if !self.is_in_group(channel_id)
             || self.dm_of(channel_id).is_some()
             || self.require_not_stopped(channel_id).await.is_err()
         {
-            return;
+            return None;
         }
         // Before the hour has passed, and with nothing waiting, this one file is all that is read:
         // `hgy watch` comes here after each page.
@@ -205,7 +206,7 @@ impl MlsSession {
             false
         };
         if !is_asked && !had_own_change && !has_rule_work && !is_due_with(has_staged_commit) {
-            return;
+            return None;
         }
         let bundle = self.bundle_standing(channel_id).await;
         let has_bundle = !matches!(bundle, Ok(BundleStanding::NoBundle));
@@ -217,19 +218,26 @@ impl MlsSession {
         let is_wanted =
             is_asked || has_rule_work || is_due_with(has_staged_commit && commits_left > 0);
         let mut has_unread = false;
+        let mut transport_err = None;
         if is_wanted {
-            let ended = self
+            let ended = match self
                 .run_upkeep(ctx, channel_id, upkeep, &mut commits_left, report)
                 .await
-                .unwrap_or_else(|err| {
+            {
+                Ok(ended) => ended,
+                Err(err) => {
                     let line = format!(
                         "hgy could not finish what waits for {channel_id} ({}: {}). It tries again after a later command, or now with `hgy group sync-mls {channel_id}`.",
                         err.body.code.wire_name(),
                         err.body.message
                     );
                     warn("group_upkeep_failed", &line);
+                    if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
+                        transport_err = Some(err);
+                    }
                     RunEnd::Failed
-                });
+                }
+            };
             let next_run_at_ms = match ended {
                 RunEnd::Finished => now_unix_ms() + NEXT_RUN_AFTER_MS,
                 RunEnd::FinishedUntil(until_ms) => until_ms.min(now_unix_ms() + NEXT_RUN_AFTER_MS),
@@ -261,6 +269,7 @@ impl MlsSession {
             };
             print_change_waits(channel_id, &next);
         }
+        transport_err
     }
 
     async fn run_upkeep(
@@ -283,11 +292,14 @@ impl MlsSession {
                 mode: PendingCommitReconcileMode::ReplayUnlessUnread,
                 ..PendingCommitReconcileOptions::default()
             };
-            if self
-                .reconcile_pending_commit(ctx, channel_id, options)
-                .await?
-            {
+            let rec = self
+                .reconcile_pending_commit_detailed(ctx, channel_id, options)
+                .await?;
+            if rec.promoted {
                 *commits_left -= 1;
+                if let Some(err) = rec.post_merge_network_error {
+                    return Err(err);
+                }
             } else if self.has_pending_commit(channel_id) {
                 return Ok(RunEnd::LeftForUnread);
             }
@@ -304,10 +316,18 @@ impl MlsSession {
         if self.has_unread_group_messages(ctx, channel_id).await? {
             // This removes nothing. It names the keys that wait, and the read that comes first.
             if catch_up {
-                self.sync_left_member_keys(ctx, channel_id, report, commits_left, catch_up)
-                    .await;
-                self.sync_revoked_devices(ctx, &group, upkeep, report, commits_left)
-                    .await;
+                if let KeyRemovalEnd::TransportFailed(err) = self
+                    .sync_left_member_keys(ctx, channel_id, report, commits_left, catch_up)
+                    .await
+                {
+                    return Err(err);
+                }
+                if let KeyRemovalEnd::TransportFailed(err) = self
+                    .sync_revoked_devices(ctx, &group, upkeep, report, commits_left)
+                    .await
+                {
+                    return Err(err);
+                }
             }
             return Ok(RunEnd::LeftForUnread);
         }
@@ -333,7 +353,7 @@ impl MlsSession {
         let mut removal = self
             .sync_left_member_keys(ctx, channel_id, report, commits_left, catch_up)
             .await;
-        if removal == KeyRemovalEnd::Done {
+        if matches!(removal, KeyRemovalEnd::Done) {
             removal = self
                 .sync_revoked_devices(ctx, &group, upkeep, report, commits_left)
                 .await;
@@ -341,6 +361,7 @@ impl MlsSession {
         match removal {
             KeyRemovalEnd::Done => {}
             KeyRemovalEnd::Failed => return Ok(RunEnd::Failed),
+            KeyRemovalEnd::TransportFailed(err) => return Err(err),
             // With a state bundle only a command for this group goes on, not the next one.
             KeyRemovalEnd::LeftForLater if self.has_state_bundle().await? => {
                 return Ok(RunEnd::Finished);

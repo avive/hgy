@@ -66,6 +66,14 @@ use std::pin::Pin;
 /// Documents to re-seal once the epoch has changed, as `(name, is_policy)`.
 pub(crate) type DocMarks = Vec<(String, bool)>;
 
+/// Result of an External Commit resync: the rejoined group plus any transport/timeout error hit
+/// during best-effort post-join group log resealing (so multi-group sweeps stop immediately
+/// without issuing another stalled request while keeping the committed rejoin persisted).
+pub(crate) struct ResyncOutcome {
+    pub(crate) group: MlsGroup,
+    pub(crate) post_merge_network_error: Option<CliError>,
+}
+
 /// Why this device can't follow the commits of its group and has to rejoin it.
 pub(crate) enum ResyncReason {
     /// The local group is inactive, for example because an earlier rejoin of ours was accepted and
@@ -211,7 +219,7 @@ impl MlsSession {
         reason: ResyncReason,
         allow_external_commit: bool,
         docs: OutgoingDocs<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<MlsGroup, CliError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<ResyncOutcome, CliError>> + 'a>> {
         Box::pin(async move {
             if !allow_external_commit {
                 return Err(CliError::local(
@@ -232,10 +240,15 @@ impl MlsSession {
             };
             crate::cli_eprintln!("hgy mls: {}", reason.notice(channel_id));
             let joined = self
-                .replace_group_by_external_commit(ctx, channel_id, &marks, ExternalJoin::default())
+                .replace_group_by_external_commit_detailed(
+                    ctx,
+                    channel_id,
+                    &marks,
+                    ExternalJoin::default(),
+                )
                 .await?;
             match joined {
-                Ok(group) => Ok(group),
+                Ok(outcome) => Ok(outcome),
                 Err(err) => {
                     // The words, the reason and the hint of a refused key check stay as they are,
                     // and so do those of an agent that waits for its place in the group.
@@ -301,6 +314,19 @@ impl MlsSession {
         marks: &[(String, bool)],
         join: ExternalJoin<'_>,
     ) -> Result<Result<MlsGroup, CliError>, CliError> {
+        Ok(self
+            .replace_group_by_external_commit_detailed(ctx, channel_id, marks, join)
+            .await?
+            .map(|outcome| outcome.group))
+    }
+
+    async fn replace_group_by_external_commit_detailed(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        marks: &[(String, bool)],
+        join: ExternalJoin<'_>,
+    ) -> Result<Result<ResyncOutcome, CliError>, CliError> {
         // A group whose file is missing or damaged can't be loaded. It has no keys to decrypt anything
         // with, and the join repairs it, so go on.
         let mut agents_before = None;
@@ -328,10 +354,15 @@ impl MlsSession {
         if self.apply_staged_doc_pending_marks(channel_id, marks) || decrypted {
             let _ = self.save_async(ctx.passphrase).await;
         }
-        if group.is_active() {
+        let post_merge_network_error = if group.is_active() {
             self.reseal_group_log_at_current_epoch(ctx, channel_id, &group)
-                .await;
-        }
-        Ok(Ok(group))
+                .await
+        } else {
+            None
+        };
+        Ok(Ok(ResyncOutcome {
+            group,
+            post_merge_network_error,
+        }))
     }
 }

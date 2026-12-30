@@ -60,8 +60,12 @@ enum ResealBatchOutcome {
     Completed,
     /// Server ignored or rejected non-retryably (`402`/`403`/`404`/`405`/`409`/`501`).
     Ignored,
-    /// Transient failure (`429`/`5xx`/network); caller should retry on a later command.
+    /// Local deferral (unsettled removal, unconfirmed bundle epoch) or non-transport transient
+    /// HTTP status (`429`/`5xx`); caller should retry on a later command.
     Deferred,
+    /// Transport/network failure or request timeout on `PUT /v1/groups/{id}/log/sealed`; carries
+    /// the original error so multi-group sweeps stop immediately without retrying another request.
+    TransportFailed(CliError),
 }
 
 /// Fetch one page from `GET /v1/groups/{id}/log` with the bounded 3 MiB + framing headroom cap,
@@ -339,6 +343,9 @@ async fn seal_and_put_group_log_batches(
                     "hgy group log: warning: deferred resealing log for {canon} at epoch {mls_epoch}: {}",
                     sanitize_single_line_warning(&err.body.message)
                 );
+                if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
+                    return Ok(ResealBatchOutcome::TransportFailed(err));
+                }
                 return Ok(ResealBatchOutcome::Deferred);
             }
         };
@@ -703,26 +710,30 @@ impl MlsSession {
     ///   are resealed (including when another member already resealed them all, so a second member
     ///   sends zero pieces and stops re-scanning until the next epoch change).
     /// - Silently ignores `402`/`403`/`404`/`405`/`409`/`501`.
+    /// - Returns `Some(err)` when `unread-meta` or `PUT /log/sealed` hit a transport/network
+    ///   failure or request timeout (`is_network_or_timeout_err`), preserving the actual error so
+    ///   multi-group sweeps stop immediately without issuing another stalled request; returns
+    ///   `None` otherwise (including on local deferrals and HTTP `4xx`/`5xx` replies).
     pub(crate) async fn reseal_group_log_at_current_epoch(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: &MlsGroup,
-    ) {
+    ) -> Option<CliError> {
         if !group.is_active() || self.is_dm_or_stream_channel(channel_id) {
-            return;
+            return None;
         }
         let Ok(chn_raw) = parse_typed_id(IdKind::Channel, channel_id) else {
-            return;
+            return None;
         };
         let canon = format_typed_id(IdKind::Channel, chn_raw);
         let local_epoch = group.epoch().as_u64();
 
         let Ok(Some(mut cache)) = self.read_group_log_cache_async(&canon).await else {
-            return;
+            return None;
         };
         if !cache.has_outstanding_reseal(local_epoch) {
-            return;
+            return None;
         }
         // Defer silently with zero HTTP traffic while a member-removal commit is still unsettled.
         if self
@@ -730,7 +741,7 @@ impl MlsSession {
             .await
             .is_err()
         {
-            return;
+            return None;
         }
         // Defer silently with zero HTTP traffic while a locally minted epoch on a bundle-managed
         // device is still unconfirmed (or if the bundle claim cannot be read).
@@ -738,18 +749,19 @@ impl MlsSession {
             self.bundle_standing(&canon).await,
             Ok(BundleStanding::NoBundle | BundleStanding::UpToDate)
         ) {
-            return;
+            return None;
         }
 
         let (newest, metas) = match fetch_group_log_unread_meta_all(ctx, &canon).await {
             Ok(Some(data)) => data,
-            Ok(None) => return,
+            Ok(None) => return None,
             Err(err) => {
                 crate::cli_eprintln!(
                     "hgy group log: warning: deferred resealing log for {canon} at epoch {local_epoch}: {}",
                     sanitize_single_line_warning(&err.body.message)
                 );
-                return;
+                return crate::cmd_group_log::outbox::is_network_or_timeout_err(&err)
+                    .then_some(err);
             }
         };
         let mut cache_dirty = false;
@@ -760,7 +772,7 @@ impl MlsSession {
             if cache_dirty {
                 let _ = self.write_group_log_cache_async(&canon, cache).await;
             }
-            return;
+            return None;
         }
         let oldest_meta = metas.first().map(|m| m.number);
         if cache.prune_to_window(oldest_meta, Some(newest)) {
@@ -785,14 +797,22 @@ impl MlsSession {
             }
         }
 
+        let mut transport_err = None;
         let outcome =
             match seal_and_put_group_log_batches(self, ctx, &canon, group, candidates).await {
+                Ok(ResealBatchOutcome::TransportFailed(err)) => {
+                    transport_err = Some(err);
+                    ResealBatchOutcome::Deferred
+                }
                 Ok(outcome) => outcome,
                 Err(err) => {
                     crate::cli_eprintln!(
                         "hgy group log: warning: skipped resealing log for {canon}: {}",
                         sanitize_single_line_warning(&err.body.message)
                     );
+                    if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
+                        transport_err = Some(err);
+                    }
                     ResealBatchOutcome::Deferred
                 }
             };
@@ -809,6 +829,7 @@ impl MlsSession {
                 sanitize_single_line_warning(&err.body.message)
             );
         }
+        transport_err
     }
 
     /// Retry outstanding group log resealing for `channel_id` at its current local epoch without
@@ -817,28 +838,30 @@ impl MlsSession {
     /// Performs zero group-state load and zero HTTP traffic when `channel_id` is a DM/stream or
     /// `<grp>.log-cache.enc` is absent/empty, and zero HTTP traffic when `last_resealed_epoch`
     /// already equals the group's epoch or an unsettled member-removal commit is staged.
+    ///
+    /// Returns `Some(err)` when resealing hit a transport/network failure or request timeout.
     pub(crate) async fn best_effort_reseal_group_log_if_outstanding(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-    ) {
+    ) -> Option<CliError> {
         if self.is_dm_or_stream_channel(channel_id) {
-            return;
+            return None;
         }
         let Ok(Some(cache)) = self.read_group_log_cache_async(channel_id).await else {
-            return;
+            return None;
         };
         if cache.entries.is_empty() {
-            return;
+            return None;
         }
         let Ok(Some(group)) = self.load_channel_group_async(channel_id).await else {
-            return;
+            return None;
         };
         if !group.is_active() || !cache.has_outstanding_reseal(group.epoch().as_u64()) {
-            return;
+            return None;
         }
         self.reseal_group_log_at_current_epoch(ctx, channel_id, &group)
-            .await;
+            .await
     }
 
     /// Best-effort repair of broken current-epoch group log pieces (`PUT /v1/groups/{id}/log/sealed`)
