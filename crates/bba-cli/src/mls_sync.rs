@@ -25,12 +25,12 @@ use crate::mls_epoch_drain::{EpochDrainProgress, EpochDrainShared};
 use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_state::{
     BundleClaimStateV1, ChannelGroupIndexFileV1, ChannelPendingCommitFileV1, KeyHash,
-    LeftOutReason, LoadedMlsState, LocalMlsStateV2, MlsGroupStore, MlsStateError, MlsStateLock,
-    PendingCommitReplayPayload, PendingKeyPackagesUploadV1, PendingLocalMlsCommit,
+    LeftOutReason, LoadedMlsState, LocalMlsStateV2, LockWait, MlsGroupStore, MlsStateError,
+    MlsStateLock, PendingCommitReplayPayload, PendingKeyPackagesUploadV1, PendingLocalMlsCommit,
     PersistedMlsGroupState, RememberedKeysFileV1, RememberedKeysStore, StateOwner,
-    acquire_mls_state_lock, acquire_mls_state_lock_within, canonical_group_id,
-    load_or_init_mls_state, open_remembered_keys, read_remembered_keys_readonly,
-    resolve_mls_state_path, run_with_mls_lock, save_mls_state_locked,
+    acquire_mls_state_lock_as, canonical_group_id, load_or_init_mls_state, open_remembered_keys,
+    read_remembered_keys_readonly, resolve_mls_state_path, run_with_mls_lock,
+    save_mls_state_locked,
 };
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{GlobalOpts, keystore_err, sign_request_in_worker, sign_request_parts_with_device};
@@ -1212,7 +1212,8 @@ impl ReadOnlyMlsSnapshot {
         load_log_cache_index: bool,
         max_wait: Option<Duration>,
     ) -> Result<Option<Self>, CliError> {
-        let Some(mut session) = MlsSession::open_if_exists_from_params(params, max_wait)? else {
+        let Some(mut session) = MlsSession::open_if_exists_from_params(params, max_wait.into())?
+        else {
             return Ok(None);
         };
         for grp_id in group_ids {
@@ -1368,7 +1369,7 @@ impl ReadOnlyMlsSnapshot {
         group_ids: &std::collections::BTreeSet<String>,
         now_ms: u64,
     ) -> Result<BTreeMap<String, LatestCachedMlsMessage>, CliError> {
-        let Some(session) = MlsSession::open_if_exists_from_params(params, None)? else {
+        let Some(session) = MlsSession::open_if_exists_from_params(params, None.into())? else {
             return Ok(BTreeMap::new());
         };
         let mut latest: BTreeMap<String, (u64, u64, LatestCachedMlsMessage)> = BTreeMap::new();
@@ -1602,21 +1603,18 @@ impl MlsSession {
             &opts.server_url,
             ks,
             passphrase,
-            None,
+            None.into(),
         )
     }
 
-    fn open_from_params(
-        params: &MlsOpenParams,
-        max_wait: Option<Duration>,
-    ) -> Result<Self, CliError> {
+    fn open_from_params(params: &MlsOpenParams, lock_wait: LockWait) -> Result<Self, CliError> {
         Self::open_inner(
             params.mls_state_path.as_deref(),
             &params.keystore_path,
             &params.server_url,
             &params.ks,
             &params.passphrase,
-            max_wait,
+            lock_wait,
         )
     }
 
@@ -1626,7 +1624,7 @@ impl MlsSession {
         server_url: &str,
         ks: &LocalKeystoreState,
         passphrase: &[u8],
-        max_wait: Option<Duration>,
+        lock_wait: LockWait,
     ) -> Result<Self, CliError> {
         let self_agent_id = ks
             .agent_id
@@ -1643,10 +1641,7 @@ impl MlsSession {
         let self_pk = device_signer.public_key_bytes().to_vec();
 
         let path = resolve_mls_state_path(explicit_mls_state_path, keystore_path);
-        let lock = match max_wait {
-            Some(wait) => acquire_mls_state_lock_within(&path, wait)?,
-            None => acquire_mls_state_lock(&path)?,
-        };
+        let lock = acquire_mls_state_lock_as(&path, lock_wait)?;
         let loaded = load_or_init_mls_state(
             &path,
             passphrase,
@@ -2180,14 +2175,14 @@ impl MlsSession {
 
     fn open_if_exists_from_params(
         params: &MlsOpenParams,
-        max_wait: Option<Duration>,
+        lock_wait: LockWait,
     ) -> Result<Option<Self>, CliError> {
         let path = resolve_mls_state_path(params.mls_state_path.as_deref(), &params.keystore_path);
         crate::mls_state::check_bundle_unpack_not_in_progress(&path)?;
         match std::fs::symlink_metadata(&path) {
-            Ok(_) => Self::open_from_params(params, max_wait).map(Some),
+            Ok(_) => Self::open_from_params(params, lock_wait).map(Some),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(_) => Self::open_from_params(params, max_wait).map(Some),
+            Err(_) => Self::open_from_params(params, lock_wait).map(Some),
         }
     }
 
@@ -2199,7 +2194,7 @@ impl MlsSession {
     ) -> Result<Self, CliError> {
         let params = MlsOpenParams::from_opts(opts, ks, passphrase);
         run_blocking("open mls state", move || {
-            Self::open_from_params(&params, None)
+            Self::open_from_params(&params, None.into())
         })
         .await
     }
@@ -2212,9 +2207,19 @@ impl MlsSession {
         passphrase: &[u8],
         max_wait: Option<Duration>,
     ) -> Result<Option<Self>, CliError> {
+        Self::open_if_exists_as(opts, ks, passphrase, max_wait.into()).await
+    }
+
+    /// [`Self::open_if_exists_async`] with the given way to wait for the lock.
+    pub(crate) async fn open_if_exists_as(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+        lock_wait: LockWait,
+    ) -> Result<Option<Self>, CliError> {
         let params = MlsOpenParams::from_opts(opts, ks, passphrase);
         run_blocking("open mls state", move || {
-            Self::open_if_exists_from_params(&params, max_wait)
+            Self::open_if_exists_from_params(&params, lock_wait)
         })
         .await
     }
@@ -2255,7 +2260,7 @@ impl MlsSession {
     ) -> Result<RememberedKeysStore, CliError> {
         let params = MlsOpenParams::from_opts(opts, ks, passphrase);
         run_blocking("make remembered keys", move || {
-            let mut session = Self::open_from_params(&params, None)?;
+            let mut session = Self::open_from_params(&params, None.into())?;
             if session.new_remembered_keys.is_some() {
                 session.save_core_only(&params.passphrase)?;
             }
@@ -2310,7 +2315,8 @@ impl MlsSession {
     {
         let params = MlsOpenParams::from_opts(opts, ks, passphrase);
         run_blocking(op_name, move || {
-            let Some(mut session) = Self::open_if_exists_from_params(&params, max_wait)? else {
+            let Some(mut session) = Self::open_if_exists_from_params(&params, max_wait.into())?
+            else {
                 return Ok(None);
             };
             f(&mut session, &params.passphrase).map(Some)
@@ -2583,7 +2589,8 @@ impl MlsSession {
         if finished.is_empty() {
             return;
         }
-        let Ok(Some(mut session)) = Self::open_if_exists_from_params(params, max_wait) else {
+        let Ok(Some(mut session)) = Self::open_if_exists_from_params(params, max_wait.into())
+        else {
             return;
         };
         if crate::mls_state::remove_burned_watch_pending_entries(&mut session.state, finished) {
@@ -7981,7 +7988,7 @@ pub mod epoch_decrypt_worker_for_test {
                 passphrase: Zeroizing::new(passphrase.to_vec()),
             };
             run_blocking("open mls state", move || {
-                MlsSession::open_from_params(&params, None)
+                MlsSession::open_from_params(&params, None.into())
             })
             .await
             .map(Self)

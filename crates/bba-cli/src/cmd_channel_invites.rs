@@ -14,7 +14,7 @@ use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_erro
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_channel_mls::join_channel_mls_group;
 use crate::ctx::Ctx;
-use crate::group_add::{AddAfterRequest, with_wait_hint};
+use crate::group_add::{AddAfterRequest, NextUpkeep, with_wait_hint};
 use crate::group_invite_check::{
     InviteChecks, InviteState, InviteUse, check_open_invite, no_open_invite,
 };
@@ -22,6 +22,7 @@ use crate::group_upkeep::keep_up_after;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::key_check::names::NamedAgent;
 use crate::key_check::recipients::show_code_once;
+use crate::mls_state::LockWait;
 use crate::mls_sync::MlsSession;
 use crate::mls_sync_commits::{ExternalJoin, waits_for_an_add};
 use crate::sender_statement;
@@ -243,7 +244,10 @@ pub(crate) async fn cmd_channel_invite(
     match add.invite(&mut ctx).await {
         Ok(resp) => {
             invitee.remember(&mut ctx).await;
-            let added = add.finish(&mut ctx, invitee.username.as_deref()).await;
+            let username = invitee.username.as_deref();
+            let added = add
+                .finish(&mut ctx, username, NextUpkeep::ByThisCommand)
+                .await;
             if opts.json_output {
                 let mut out = serde_json::to_value(&resp).internal_err()?;
                 if let Some(obj) = out.as_object_mut() {
@@ -283,7 +287,8 @@ pub(crate) async fn cmd_channel_invite(
             }
             // An add that has just failed waits for the next command.
             if added.is_in() {
-                keep_up_after(&mut ctx, &channel, "the invite is out").await;
+                let done = "the invite is out";
+                keep_up_after(&mut ctx, &channel, done, LockWait::AfterOthers).await;
             }
             crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &channel)
                 .await;

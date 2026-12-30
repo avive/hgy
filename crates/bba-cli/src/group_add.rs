@@ -355,6 +355,15 @@ impl AddOutcome {
     }
 }
 
+/// Which command does the group's upkeep once the agent is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NextUpkeep {
+    /// This one, with [`crate::group_upkeep::keep_up_after`].
+    ByThisCommand,
+    /// The next one for the group.
+    ByTheNextCommand,
+}
+
 /// The add of one agent that follows its invite or its approval.
 pub(crate) struct AddAfterRequest {
     ready: ReadyForRequest,
@@ -411,10 +420,21 @@ impl AddAfterRequest {
 
     /// Commit the add, now that the server took the request. The request stands when the add fails:
     /// a warning names the command that makes up for it.
-    pub(crate) async fn finish(mut self, ctx: &mut Ctx<'_>, username: Option<&str>) -> FinishedAdd {
+    pub(crate) async fn finish(
+        mut self,
+        ctx: &mut Ctx<'_>,
+        username: Option<&str>,
+        next_upkeep: NextUpkeep,
+    ) -> FinishedAdd {
         let agent = self.agent.let_in(ctx, username).await;
         let agents = [self.agent_id.clone()];
         let outcome = self.ready.add(ctx, &agents).await;
+        if next_upkeep == NextUpkeep::ByThisCommand && outcome.is_in(&self.agent_id) {
+            let session = &mut self.ready.session;
+            session
+                .keep_upkeep_for_this_command(ctx.passphrase, &self.ready.channel_id)
+                .await;
+        }
         if let Some(missing) = outcome.missing(&self.agent_id) {
             let (agent_id, group_id) = (&self.agent_id, &self.ready.channel_id);
             let state = match missing.what {

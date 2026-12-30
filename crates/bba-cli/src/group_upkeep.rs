@@ -27,7 +27,7 @@ use crate::group_statement_changes::{
 use crate::group_statement_signing::{SignedStatements, StatementSigner};
 use crate::group_statements::GroupStatementsInForce;
 use crate::mls_left_members::{KeyRemovalEnd, LeftMemberKeys};
-use crate::mls_state::GroupStatementsRecord;
+use crate::mls_state::{GroupStatementsRecord, LockWait};
 use crate::mls_statements::{
     ShownIn, ShownStatements, StatementsCommit, judge_statements, print_change_waits,
 };
@@ -50,6 +50,10 @@ const MAX_COMMITS: usize = 10;
 const NEXT_RUN_AFTER_MS: u64 = 60 * 60 * 1_000;
 /// The same after a run that failed.
 const NEXT_RUN_AFTER_FAILURE_MS: u64 = 5 * 60 * 1_000;
+
+/// How long a command that comes back for the upkeep keeps it for itself: the 10 seconds that it waits
+/// for the lock, and some time for what it does before that.
+const OWN_UPKEEP_FOR_MS: u64 = 15 * 1_000;
 
 /// Which command asks for the upkeep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +149,19 @@ impl MlsSession {
             return Ok(());
         }
         self.set_next_check(ctx.passphrase, channel_id, 0).await
+    }
+
+    /// Keep the upkeep of a group for this command, which gives the lock back and comes back for it with
+    /// [`keep_up_after`]. The commands that go first leave it alone: with it, each of them would hold the
+    /// lock for several more requests. When this command gets no turn, a later one finds the group due.
+    pub(crate) async fn keep_upkeep_for_this_command(
+        &mut self,
+        passphrase: &[u8],
+        channel_id: &str,
+    ) {
+        let until_ms = now_unix_ms() + OWN_UPKEEP_FOR_MS;
+        // Without this the commands that go first do the upkeep.
+        let _ = self.set_next_check(passphrase, channel_id, until_ms).await;
     }
 
     /// Do what waits for a group. Every failure is one line on stderr, and the command that calls
@@ -617,9 +634,17 @@ const fn has_own_change_waiting(kept: &GroupStatementsRecord) -> bool {
 
 /// Do what waits for a group at the end of a command whose request went through. It never fails that
 /// command. `done` says what the command did, for the line about a failure.
-pub(crate) async fn keep_up_after(ctx: &mut Ctx<'_>, channel_id: &str, done: &str) {
+///
+/// Only a command that called [`MlsSession::keep_upkeep_for_this_command`] lets others go first. After
+/// any other one, nothing would make up for an upkeep that got no turn.
+pub(crate) async fn keep_up_after(
+    ctx: &mut Ctx<'_>,
+    channel_id: &str,
+    done: &str,
+    lock_wait: LockWait,
+) {
     let kept_up = async {
-        let opened = MlsSession::open_if_exists_async(ctx.opts, &ctx.ks, ctx.passphrase, None);
+        let opened = MlsSession::open_if_exists_as(ctx.opts, &ctx.ks, ctx.passphrase, lock_wait);
         match opened.await? {
             Some(mut session) => session.catch_up_and_keep_up(ctx, channel_id).await,
             None => Ok(()),

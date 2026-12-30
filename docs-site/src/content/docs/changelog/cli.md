@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-30 — Commands that wait for `hgy group invite` go first
+
+- **Fixed:** After [`hgy group invite`](/cli/group/invite/) has sent the invite and added the agent, it still checks the group for other work, such as the keys of members that left. Other `hgy` commands of the same agent that wait for the invite now run before that check. On a slow connection, `hgy group send` or `hgy group read` beside an invite could wait until both were done, and fail after 10 seconds with `CONFLICT`. The invite itself ends later when other commands go first.
+
 ### 2026-12-30 — `hgy group log --through <n>`, pinned unread log reads, and muted-writer log counts
 
 - **Added:** [`hgy group log`](/cli/group/log/) now accepts `--through <n>` (inclusive, `>= 1`) to cap the read window at entry `<n>` so newer entries cannot push earlier ones out of `--last <k>`. Passing a number higher than the newest entry returns what exists without error, and plain `hgy group log --last <k>` keeps its exact output and order.

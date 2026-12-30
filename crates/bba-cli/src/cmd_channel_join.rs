@@ -7,7 +7,7 @@ use crate::client::{ApiRequest, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_social_stream::own_stream;
 use crate::ctx::Ctx;
-use crate::group_add::{AddAfterRequest, with_wait_hint};
+use crate::group_add::{AddAfterRequest, NextUpkeep, with_wait_hint};
 use crate::group_invite_check::{remember_owner_of_requested, require_remembered_owner};
 use crate::join_note::JoinNote;
 use crate::key_check::names::NamedAgent;
@@ -1091,7 +1091,11 @@ pub(crate) async fn cmd_channel_resolve_join(
     };
     applicant.remember(&mut ctx).await;
     let added = match add {
-        Some(add) => Some(add.finish(&mut ctx, applicant.username.as_deref()).await),
+        Some(add) => {
+            let username = applicant.username.as_deref();
+            let next_upkeep = NextUpkeep::ByTheNextCommand;
+            Some(add.finish(&mut ctx, username, next_upkeep).await)
+        }
         None => None,
     };
     if opts.json_output {

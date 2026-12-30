@@ -22,6 +22,7 @@ use crate::group_upkeep::keep_up_after;
 use crate::key_check::names::{
     NamedAgent, ensure_distinct_name_limit, remember_named_agents, resolve_named_agents_sorted,
 };
+use crate::mls_state::{LockWait, MLS_STATE_LOCK_TIMEOUT};
 use crate::mls_statements::ShownIn;
 use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
 use crate::stream_places::learn_streams;
@@ -1532,7 +1533,9 @@ async fn cmd_channel_update(
     }
     if takes_link_back {
         // The members take joins by the link until the join rule no longer names it.
-        keep_up_after(&mut ctx, &canonical_group_id, "the link is taken back").await;
+        let lock_wait = LockWait::AtMost(MLS_STATE_LOCK_TIMEOUT);
+        let done = "the link is taken back";
+        keep_up_after(&mut ctx, &canonical_group_id, done, lock_wait).await;
     }
     crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &canonical_group_id)
         .await;

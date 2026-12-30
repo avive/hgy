@@ -137,9 +137,26 @@ pub(crate) fn sync_dir(dir: &Path) -> Result<(), PrivateFileError> {
     Ok(())
 }
 
+/// How often a waiting command tries a lock.
+const LOCK_TRY_EVERY: Duration = Duration::from_millis(5);
+/// The same for work that lets waiting commands go first: they try ten times in this time.
+const LOCK_TRY_EVERY_AFTER_OTHERS: Duration = Duration::from_millis(50);
+
 /// Tries to lock the open `file` every 5 ms until `max_wait` is over. `false` means that another
 /// process still holds the lock.
 pub(crate) fn wait_for_lock(file: &File, max_wait: Duration) -> std::io::Result<bool> {
+    try_lock_every(file, max_wait, LOCK_TRY_EVERY)
+}
+
+/// [`wait_for_lock`] for work that follows a finished command. A process that gives a lock back and
+/// takes it again at once is faster than any process that waits for it. So this lets a moment pass
+/// before the first try, and tries less often than the commands that wait.
+pub(crate) fn wait_for_lock_after_others(file: &File, max_wait: Duration) -> std::io::Result<bool> {
+    std::thread::park_timeout(LOCK_TRY_EVERY_AFTER_OTHERS);
+    try_lock_every(file, max_wait, LOCK_TRY_EVERY_AFTER_OTHERS)
+}
+
+fn try_lock_every(file: &File, max_wait: Duration, every: Duration) -> std::io::Result<bool> {
     let deadline = Instant::now() + max_wait;
     loop {
         match file.try_lock() {
@@ -149,7 +166,7 @@ pub(crate) fn wait_for_lock(file: &File, max_wait: Duration) -> std::io::Result<
                 if remaining.is_zero() {
                     return Ok(false);
                 }
-                std::thread::park_timeout(Duration::from_millis(5).min(remaining));
+                std::thread::park_timeout(every.min(remaining));
             }
             Err(std::fs::TryLockError::Error(e)) => return Err(e),
         }

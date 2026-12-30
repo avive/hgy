@@ -12,7 +12,7 @@ use super::types::{
     NORMAL_MLS_STATE_FILE_BYTES, canonical_channel_cache_id,
 };
 use crate::cli_app::posix_shell_quote_if_needed;
-use crate::private_file::{rename_into_place, sync_dir, wait_for_lock};
+use crate::private_file::{rename_into_place, sync_dir, wait_for_lock, wait_for_lock_after_others};
 use bba_crypto::{
     EXTERNAL_STORE_KEY_LEN, MlsAgentClient, MlsGroup, PersistedMlsClientSnapshot, RootIdentity,
     SealedKeystore, open_mls_state, random_bytes, seal_mls_state,
@@ -187,6 +187,21 @@ pub(crate) fn decode_mls_state_sealed_bytes_for_bundle(
     })
 }
 
+/// How a session waits for `.bba-mls-state.lock`, at most [`MLS_STATE_LOCK_TIMEOUT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LockWait {
+    /// A command waits for its turn, at most this long.
+    AtMost(Duration),
+    /// Work that follows a finished command. Commands that wait for the lock go first.
+    AfterOthers,
+}
+
+impl From<Option<Duration>> for LockWait {
+    fn from(max_wait: Option<Duration>) -> Self {
+        Self::AtMost(max_wait.unwrap_or(MLS_STATE_LOCK_TIMEOUT))
+    }
+}
+
 /// Acquire the exclusive advisory OS lock on sibling `.bba-mls-state.lock`, refusing symlinks,
 /// non-regular files, and group/world-accessible modes, with a 10-second bounded wait.
 pub fn acquire_mls_state_lock(mls_state_path: &Path) -> Result<MlsStateLock, MlsStateError> {
@@ -198,6 +213,14 @@ pub fn acquire_mls_state_lock(mls_state_path: &Path) -> Result<MlsStateLock, Mls
 pub fn acquire_mls_state_lock_within(
     mls_state_path: &Path,
     max_wait: Duration,
+) -> Result<MlsStateLock, MlsStateError> {
+    acquire_mls_state_lock_as(mls_state_path, LockWait::AtMost(max_wait))
+}
+
+/// [`acquire_mls_state_lock`] with the given way to wait.
+pub(crate) fn acquire_mls_state_lock_as(
+    mls_state_path: &Path,
+    how: LockWait,
 ) -> Result<MlsStateLock, MlsStateError> {
     let parent = mls_state_path
         .parent()
@@ -275,8 +298,17 @@ pub fn acquire_mls_state_lock_within(
             ));
         }
     }
-    let wait = max_wait.min(MLS_STATE_LOCK_TIMEOUT);
-    let locked = wait_for_lock(&file, wait).map_err(|e| {
+    let (wait, locked) = match how {
+        LockWait::AtMost(max_wait) => {
+            let wait = max_wait.min(MLS_STATE_LOCK_TIMEOUT);
+            (wait, wait_for_lock(&file, wait))
+        }
+        LockWait::AfterOthers => (
+            MLS_STATE_LOCK_TIMEOUT,
+            wait_for_lock_after_others(&file, MLS_STATE_LOCK_TIMEOUT),
+        ),
+    };
+    let locked = locked.map_err(|e| {
         MlsStateError::new(
             ErrorCode::InternalError,
             format!("lock mls-state {}: {e}", lock_path.display()),
