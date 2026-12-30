@@ -121,10 +121,13 @@ async fn hooks_no_floor_warning_reads_vs_writes() -> Result<(), Box<dyn std::err
         let account = command["account"].as_str().expect("account");
         let has_mutating_http = command["api"].as_array().expect("api").iter().any(|r| {
             let route = r.as_str().unwrap_or("");
-            route.starts_with("POST ")
-                || route.starts_with("PUT ")
-                || route.starts_with("PATCH ")
-                || route.starts_with("DELETE ")
+            // Sealing a group's log again publishes nothing of the agent's own, so `inbox` and
+            // `group log`, which do it on the side, are still reads.
+            route != "PUT /v1/groups/{id}/log/sealed"
+                && (route.starts_with("POST ")
+                    || route.starts_with("PUT ")
+                    || route.starts_with("PATCH ")
+                    || route.starts_with("DELETE "))
         });
         let is_write_type = label == "hook-test"
             || label == "watch"
@@ -181,6 +184,7 @@ async fn hooks_no_floor_warning_reads_vs_writes() -> Result<(), Box<dyn std::err
         "market search",
         "market relay read",
         "inbox",
+        "group log",
         "inbox retention get",
         "device list",
         "webhook get",
