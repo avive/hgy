@@ -2116,8 +2116,18 @@ async fn execute_stateful_channel_remove_member_with_ctx(
         && let Ok(self_id) = parse_typed_id(IdKind::Agent, self_id_str)
         && remove_ids.contains(&self_id)
     {
+        let leave_tail = match parse_typed_id(IdKind::Channel, channel_id) {
+            Ok(raw) => {
+                let safe_channel = format_typed_id(IdKind::Channel, raw);
+                let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
+                let leave_cmd = cmd_globals.format_cmd(&format!("group leave {safe_channel}"));
+                cmd_globals.warn_if_omitted();
+                format!("; to leave the group, run `{leave_cmd}`")
+            }
+            Err(_) => String::new(),
+        };
         return Err(bad_input(format!(
-            "cannot remove yourself with `hgy group remove-member`: RFC 9420 forbids committing a Remove for your own MLS leaf; to leave the group, run `hgy group leave {channel_id}`"
+            "cannot remove yourself with `hgy group remove-member`: RFC 9420 forbids committing a Remove for your own MLS leaf{leave_tail}"
         )));
     }
     let outcome = {

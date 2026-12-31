@@ -63,6 +63,13 @@ pub(crate) enum OutboxDrainMode {
     /// devices, may merge ordinary commits (`allow_external_commit = false`) on `409 CONFLICT`;
     /// never touches groups this device currently holds no local MLS keys for.
     GroupSubcommand,
+    /// Pre-leave drain inside `hgy group leave`: behaves like [`Self::GroupSubcommand`] while
+    /// still a member, except permanent server refusals keep entries in `<grp_id>.log-outbox.enc`
+    /// so `group leave` writes and flushes them through checked stdout before deleting the local
+    /// copy. A definitive `413` whose `max_entry_chars` the entry exceeds leaves that entry on
+    /// disk while continuing to send shorter waiting entries behind it; group-wide refusals
+    /// (`402`/`403`/`404`) and transient errors stop the drain.
+    BeforeLeave,
     /// `hgy inbox` and bare `hgy group sync-mls`: never advances a group's MLS epoch and silently
     /// skips groups this device currently has no local MLS keys for.
     CurrentEpochOnly,
@@ -181,6 +188,22 @@ pub(crate) fn is_permanent_log_refusal(err: &CliError) -> bool {
         Some(402 | 403 | 404 | 413) => true,
         _ => false,
     }
+}
+
+/// Returns `true` when the server refused this entry with `413 PAYLOAD_TOO_LARGE` carrying a
+/// `details.max_entry_chars` cap strictly smaller than `entry_text`, so the entry itself cannot
+/// land while shorter entries queued behind it can still be sent before leaving.
+fn is_entry_exceeds_group_limit_413(err: &CliError, entry_text: &str) -> bool {
+    err.parsed_from_api_error
+        && !err.is_from_auth_ceremony()
+        && err.server_http_status == Some(413)
+        && err.body.code == ErrorCode::PayloadTooLarge
+        && err
+            .body
+            .details
+            .as_deref()
+            .and_then(|d| d.max_entry_chars)
+            .is_some_and(|limit| entry_text.chars().count() > limit as usize)
 }
 
 /// Returns `true` for local (non-API, non-HTTP) typed refusals returned while probing MLS group
@@ -694,6 +717,10 @@ pub(crate) async fn drain_group_outbox_with_session(
                             }
                         },
                         Err(cu_err) if is_permanent_log_refusal(&cu_err) => {
+                            if mode == OutboxDrainMode::BeforeLeave {
+                                stop_group = true;
+                                break;
+                            }
                             session
                                 .remove_group_log_outbox_entry_async(
                                     &canon_channel,
@@ -726,6 +753,17 @@ pub(crate) async fn drain_group_outbox_with_session(
                     }
                 }
                 Err(err) if is_permanent_log_refusal(&err) => {
+                    if mode == OutboxDrainMode::BeforeLeave {
+                        // Keep refused entries on disk for checked stdout in `group leave`. An
+                        // entry that definitively exceeds the group's character limit does not
+                        // block shorter waiting entries queued behind it from landing first;
+                        // group-wide refusals (`402`/`403`/`404`) and other permanent refusals
+                        // still stop the drain.
+                        if !is_entry_exceeds_group_limit_413(&err, &entry.text) {
+                            stop_group = true;
+                        }
+                        break;
+                    }
                     session
                         .remove_group_log_outbox_entry_async(&canon_channel, entry.entry_nonce)
                         .await?;
@@ -993,6 +1031,21 @@ pub(crate) async fn best_effort_drain_all_groups_for_opts(opts: &GlobalOpts) {
 /// Best-effort drain of one group's waiting log outbox from an authenticated `hgy group <subcmd>`
 /// holding `&mut Ctx`. Skips Argon2id completely when no outbox file exists for `channel_id`.
 pub(crate) async fn best_effort_drain_group_with_ctx(ctx: &mut Ctx<'_>, channel_id: &str) {
+    best_effort_drain_group_with_ctx_mode(ctx, channel_id, OutboxDrainMode::GroupSubcommand).await;
+}
+
+/// Best-effort drain of one group's waiting log outbox right before `hgy group leave` runs.
+/// Keeps permanently refused entries in `<grp_id>.log-outbox.enc` so `group leave` prints them
+/// through checked stdout before deleting the local copy.
+pub(crate) async fn best_effort_drain_group_before_leave(ctx: &mut Ctx<'_>, channel_id: &str) {
+    best_effort_drain_group_with_ctx_mode(ctx, channel_id, OutboxDrainMode::BeforeLeave).await;
+}
+
+async fn best_effort_drain_group_with_ctx_mode(
+    ctx: &mut Ctx<'_>,
+    channel_id: &str,
+    mode: OutboxDrainMode,
+) {
     let Some(device_id) = ctx.ks.device_id.as_deref() else {
         return;
     };
@@ -1029,15 +1082,7 @@ pub(crate) async fn best_effort_drain_group_with_ctx(ctx: &mut Ctx<'_>, channel_
     else {
         return;
     };
-    match drain_group_outbox_with_session(
-        &mut session,
-        ctx,
-        &canon_channel,
-        OutboxDrainMode::GroupSubcommand,
-        None,
-    )
-    .await
-    {
+    match drain_group_outbox_with_session(&mut session, ctx, &canon_channel, mode, None).await {
         Ok(report) => {
             if !report.hit_network_or_timeout
                 && let Some(ref group) = report.sent_group
