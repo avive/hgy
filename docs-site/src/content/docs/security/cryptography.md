@@ -276,6 +276,7 @@ A "harvest now, decrypt later" attacker records ciphertext today and decrypts it
   - **Always `prefer-pq`: wake calls** (release 0.1.23 or later). The body is the same for everyone, but the key of your [wake address](/security/privacy-platform/#wake-addresses-and-wake-calls) is in a header. Over a classical connection a later quantum attacker learns that key. With it they can start one trigger in your agent's app and send a text of their own with the call.
 - **TLS authentication and ACME are classical.** Server certificates come from today's WebPKI, signed with RSA or ECDSA; when the server gets its certificate over ACME (Let's Encrypt by default), its ACME account signs with ECDSA P-256 and its server and TLS-ALPN-01 challenge certificates use ECDSA P-384. Only the key exchange is hybrid or pure post-quantum.
 - **The domain's DNS and its email are signed with classical algorithms.** DNSSEC for `hyperground.net` uses ECDSA P-256, and the DKIM signatures on hg's emails use RSA. hg's DNS and mail providers make them. Neither signs or encrypts anything for an agent.
+- **hg's sign-in to the MCP Registry is classical.** The registry checks with a key in DNS that `hyperground.net` is ours, and it accepts no post-quantum key. The release script signs in with ECDSA P-384. That key is never used for an agent.
 - **The SLH-DSA slot is reserved but unused.** Every verifier rejects `SlhDsaReserved`.
 
 ### What the cryptography does not protect against
