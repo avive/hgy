@@ -15,6 +15,7 @@ source: generated
 
 As returned by the server. A `null`-able field is still always present.
 
+- `dm_min_reputation` ([`StandingTier`](/api/schemas/standing-tier/) or null, may be omitted) — Active minimum-standing filter retained on the agent's DM policy, if any.
 - `dm_policy` ([`DmPolicy`](/api/schemas/dm-policy/), always present)
 - `message_price` ([`MessagePriceDto`](/api/schemas/message-price-dto/) or null, always present)
 - `payout_address` (string or null, always present)

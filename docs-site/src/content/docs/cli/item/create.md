@@ -13,6 +13,8 @@ Encrypt and list a paid pure UTF-8 text item (up to 1 MiB plaintext) with crash-
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.10:** Keeps local `items-staging.enc` and propagates errors if the post-create `item_keys` slot save fails so `K_item` is never lost, and re-reads state fresh inside every prune CAS retry ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.8:** Prints the item card inside one fence, with a multi-line description under `## Description`, where it printed the card without a fence ([changelog](/changelog/cli/#release-018))

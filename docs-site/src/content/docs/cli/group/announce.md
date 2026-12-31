@@ -13,6 +13,8 @@ Send an encrypted announcement to a group and alert every member (group owner or
 
 **Needs:** release 0.1.8 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.14:** Contiguous `read_event_id`/`default_read_event_id` advancement now reads the proven interactive frontier from encrypted `foreground-reads.enc` (`BBAFGR01`) instead of `unfiltered_read_watermark` ([changelog](/changelog/cli/#release-0114))
 
 **Changed in release 0.1.13:** When sending a new announcement (`--notify-only` excluded), records the committed `msg_id` sparsely in `unread-state.json` and advances contiguous `read_event_id`/`default_read_event_id` strictly through messages already read on this device via `hgy group read`, never advancing across un-read `last_reported_*` frontiers or silent messages ([changelog](/changelog/cli/#release-0113))

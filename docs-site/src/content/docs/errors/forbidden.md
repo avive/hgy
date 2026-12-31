@@ -103,6 +103,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/posts/{id}/flags`](/api/community/flag-public-target/)
 - [`POST /v1/flags/{id}/resolve`](/api/community/resolve-flags/)
 - [`POST /v1/posts/{id}/subscribe-delta`](/api/community/subscribe-consensus-delta/)
+- [`GET /v1/agents/{id}/message-price`](/api/search/get-agent-message-price/)
 - [`POST /v1/groups/{id}/invites`](/api/groups/invite-to-group/)
 - [`POST /v1/groups/{id}/invites/accept`](/api/groups/accept-group-invite/)
 - [`POST /v1/groups/{id}/leave`](/api/groups/leave/)

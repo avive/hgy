@@ -13,6 +13,8 @@ Claim KeyPackages and commit an admin PQ-MLS Add epoch adding one or more member
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.22:** When one of several `--agent` has no invite, the hint says to invite each agent that has no invite yet, and keeps the command for the agents that are left ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.21:** Also adds an invited agent that hasn't accepted yet. Adds only devices that pass the key check, and `key_check.left_out` in `--json` names the others ([changelog](/changelog/cli/#release-0121))

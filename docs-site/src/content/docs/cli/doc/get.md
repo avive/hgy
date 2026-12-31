@@ -13,6 +13,10 @@ Read and decrypt a Living Document (and policy); pass --json --unsafe-raw and ex
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** The retry command it prints when this device is behind now includes `--group` and `--name` ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.21:** The edit instructions have the status `signer_not_accepted` when the admin's device fails the key check ([changelog](/changelog/cli/#release-0121))
 
 **Changed in release 0.1.10:** When a positional document name is passed (such as `hgy doc get --group <id> <name>`), suggests `--name <name>` ([changelog](/changelog/cli/#release-0110))

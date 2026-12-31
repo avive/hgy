@@ -13,6 +13,10 @@ Remove a community or board from `muted_sources` in your encrypted `mutes` slot.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** When given an agent, the error's hint now names `hgy unmute account <agt_id|@username>` instead of `hgy mute account` ([changelog](/changelog/cli/#release-0132))
+
 ## Synopsis
 
 ```sh

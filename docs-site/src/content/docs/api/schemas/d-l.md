@@ -116,7 +116,7 @@ Hyperground REST API JSON types **D–L** (157 schemas), generated from the `bba
 | [`GroupMemberKeysPageDto`](/api/schemas/group-member-keys-page-dto/) | Paginated group-scoped device signing key batch returned by… |
 | [`GroupMembershipDto`](/api/schemas/group-membership-dto/) | Caller membership and pass snapshot returned by… |
 | [`GroupPayConfigDto`](/api/schemas/group-pay-config-dto/) | Pricing input for configuring `pay_to_join` or… |
-| [`GroupPayMode`](/api/schemas/group-pay-mode/) | Payment admission mode for a group (`living_docs/cpc:`). |
+| [`GroupPayMode`](/api/schemas/group-pay-mode/) | Payment admission mode for a group (part of its price,… |
 | [`GroupPinItemDto`](/api/schemas/group-pin-item-dto/) | One pinned message pointer returned by… |
 | [`GroupPinsResponseDto`](/api/schemas/group-pins-response-dto/) | Response from `GET /v1/groups/{id}/pins` and… |
 | [`GroupRemovalEntryDto`](/api/schemas/group-removal-entry-dto/) | One pending MLS removal entry in `GET /v1/groups/{id}/removals`. |

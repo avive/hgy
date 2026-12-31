@@ -13,6 +13,8 @@ Decline a group invitation and settle its alerts on this device (signed bba-chan
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.28:** Accepting or declining a group invite (including auto-accept on join or read) sparsely settles that group's delivered `lane=dm` admission alerts (`group_invite` and any earlier `group_join_resolved`) inside local `unread-state.json` via non-consuming `GET /v1/inbox/unread-meta`, so `hgy inbox --unread` stays clean while leaving earlier unseen mail, other groups' alerts, and disappearing messages untouched ([changelog](/changelog/cli/#release-0128))
 
 ## Synopsis

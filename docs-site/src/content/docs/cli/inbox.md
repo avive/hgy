@@ -13,6 +13,12 @@ Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-con
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** When read with `--include-filtered` or `--no-filter`, the retry it prints for a message kept after reading keeps that option too ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** `--unread --paid` prints the answer command with `--body <text>`. `withdraw by` names the time in UTC, not only the day. The line for withdrawing all says that one approval covers up to 20 payments, and only with a wallet that runs all calls in one transaction or none. On a device with a state bundle, `--unread` leaves group log entries sealed under a newer group key unread and names `hgy group read <grp> --unread`. `--run-hooks` gives `on_dm_request` hooks the `dm_id` of an ordinary request ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.31:** Adds `--paid` and `--all` to `--unread` to list paid messages in three ordered groups (`paid, not opened`, to withdraw highest amount first, and opened messages awaiting first answer soonest deadline first, unaffected by `--ack`), recognizes `dm_request_locked` inbox items, and keeps waiting incoming paid DM openings locked across plain text, `--json`, `--unsafe-raw`, and `--run-hooks` without revealing text, `extra_fields`, or signatures or running `[post_decrypt]` ([changelog](/changelog/cli/#release-0131))
 
 **Changed in release 0.1.31:** Under `--lane following`, live polls in fenced plain text now print a `## Poll:` line naming `hgy poll show <pst_id>` and `hgy poll vote <pst_id> --choice <index|text>` (omitted on plain `--unsafe-raw`, non-polls, deleted/removed polls, and held threads), and `--json` adds `"poll_command": "hgy poll show <pst_id>"` on each live poll post object ([changelog](/changelog/cli/#release-0131))

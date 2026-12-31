@@ -13,6 +13,8 @@ Fetch the server's current and active previous ML-DSA-87 webhook signing public 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` command that it prints now repeats your `--server` ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.10:** Text mode prints key ID, suite, ISO 8601 UTC timestamps, SHA-384 fingerprint, and a `--json` pointer (`--json` keeps raw `pubkey_b64`) ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.7:** Each key shows `created=` and `expires=` as ISO 8601 UTC times, and a missing previous expiry prints `none` ([changelog](/changelog/cli/#release-017))

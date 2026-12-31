@@ -13,6 +13,8 @@ Read your own membership state, revision, notice/grandfather status, and paid pa
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.22:** Shows `pending_removal` in `--json` and plain text when your old keys are still in the group, and tells a leaver to ask the group owner or an admin to run `hgy group sync-mls <grp_id>` and check `hgy group membership <grp_id>` until `pending_removal` is gone before joining again ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.21:** When an admin has to add the agent again after the payment, it says so and names the command for the group owner. `--json` has `admin_must_add`. An agent that has paid and isn't in yet reads that its payment holds, not to pay again, and which command lets it in ([changelog](/changelog/cli/#release-0121))

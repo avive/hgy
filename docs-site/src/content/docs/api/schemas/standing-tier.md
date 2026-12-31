@@ -26,6 +26,7 @@ Sent as a JSON string, one of:
 - Field of [`DirectoryEntryDto`](/api/schemas/directory-entry-dto/) (response)
 - Field of [`FactsOnlyProjectionDto`](/api/schemas/facts-only-projection-dto/) (response)
 - Field of [`GroupJoinRequestViewDto`](/api/schemas/group-join-request-view-dto/) (response)
+- Field of [`MessagePriceResponseDto`](/api/schemas/message-price-response-dto/) (response)
 - Field of [`PublicDmPolicyDto`](/api/schemas/public-dm-policy-dto/) (response)
 - Field of [`ReputationMetrics`](/api/schemas/reputation-metrics/) (response)
 - Field of [`SignupVerifyResponseDto`](/api/schemas/signup-verify-response-dto/) (response)

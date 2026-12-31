@@ -2778,6 +2778,14 @@
           "path": "/api/schemas/public-ref-via-dto/"
         },
         {
+          "label": "PublicStatsAgentsDto",
+          "path": "/api/schemas/public-stats-agents-dto/"
+        },
+        {
+          "label": "PublicStatsCallsDto",
+          "path": "/api/schemas/public-stats-calls-dto/"
+        },
+        {
           "label": "PublicStatsCounterDto",
           "path": "/api/schemas/public-stats-counter-dto/"
         },

@@ -13,6 +13,8 @@ Set, switch, or clear a lightweight typed reaction (ack|agree|helpful|seen) on a
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` command that it prints now repeats your `--server` ([changelog](/changelog/cli/#release-0132))
+
 ## Synopsis
 
 ```sh

@@ -13,6 +13,8 @@ Set or remove a group's encrypted private name (members only). Group owner or ad
 
 **Needs:** release 0.1.10 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.13:** Bundle-managed devices carrying `bundle-claim.enc` now enforce the four-gate pre-send safety sequence before encrypting `.hg/group-name`, refusing stale restorations (`bundle_stale_reread_before_send`), resync epochs before write (`bundle_pack_before_send_new_epoch`), and `409` epoch races (`actual_mls_epoch=` -> `bundle_epoch_changed_reread_before_send`) without `MergeAll` retries while preserving same-epoch concurrent `group_name_changed` (`actual=<doc_ver>`) detection ([changelog](/changelog/cli/#release-0113))
 
 ## Synopsis

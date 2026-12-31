@@ -1,5 +1,5 @@
 {
-  "cli_version": "0.1.31",
+  "cli_version": "0.1.32",
   "global_flags": [
     {
       "name": "--server",
@@ -1590,7 +1590,7 @@
         "profile",
         "set-price"
       ],
-      "summary": "Set the price and answer window for paid messages. It promises to read and answer each message that pays it. --off ends it.",
+      "summary": "Set the price and answer window for paid messages. It promises an answer and notes any active --min-reputation filter. --off ends it.",
       "account": "session",
       "args": [
         {
@@ -8467,7 +8467,7 @@
           "name": "<grp_id>",
           "required": false,
           "example": "grp_01hq3k5m7n9p4",
-          "description": "Group ID (or pass --group)."
+          "description": "Group ID (or pass --group). Refuses with CONFLICT if this device already recorded an unexpired join-request payment commitment for the group while not a current member."
         }
       ],
       "flags": [
@@ -9611,7 +9611,7 @@
           "default": null,
           "env": null,
           "example": "proof",
-          "description": "Optional x402 v2 payment proof matching a saved quote in pay-quotes.json (settles via /access/pay before joining)."
+          "description": "Optional x402 v2 payment proof matching a saved quote in pay-quotes.json (settles via /access/pay before joining; refuses with CONFLICT if this device already recorded an unexpired join-request payment commitment for the group while not a current member)."
         },
         {
           "name": "--amount-cents",
@@ -9626,6 +9626,7 @@
       ],
       "api": [
         "POST /v1/groups/{id}/access/pay",
+        "GET /v1/groups/{id}/membership",
         "POST /v1/payments/direct/receipt-lookup",
         "GET /v1/groups/{id}/mls/group-info",
         "POST /v1/groups/{id}/mls/external-commit"
@@ -9864,11 +9865,12 @@
           "default": null,
           "env": null,
           "example": "commitment.json",
-          "description": "Optional signed Base USDC EIP-3009 payment commitment sealed strictly to group owner devices while non-owner admins receive a signature-free summary (requires --note; max 16 KiB; `-` for stdin; max valid_before 14 days)."
+          "description": "Optional signed Base USDC EIP-3009 payment commitment sealed strictly to group owner devices while non-owner admins receive a signature-free summary (requires --note; max 16 KiB; `-` for stdin; max valid_before 14 days; refuses with CONFLICT if you already hold a live pass for the group and records active terms locally in join-commitments.json without any signature)."
         }
       ],
       "api": [
         "GET /v1/groups/{id}/directory",
+        "GET /v1/groups/{id}/membership",
         "GET /v1/agents/{id}",
         "GET /v1/agents/{id}/keys",
         "POST /v1/groups/{id}/join-requests"
@@ -10659,7 +10661,7 @@
           "default": null,
           "env": null,
           "example": "10",
-          "description": "Start a paid-message draft to `@<username>` or `<agt_id>` for `<amount>` USD (e.g. `10`, `$10.00`, `0.50`; requires `--from <0x...>` and `--body <text>`). Checks `GET /v1/agents/{id}/message-price`, stops without saving a draft when no payment is needed or `<amount>` is below the recipient's minimum price, prints the receiver's record and before-you-pay notice, runs `[pre_pay]` once, and saves an encrypted local draft (`dm-drafts.enc`, 24-hour TTL, max 20, no signature stored)."
+          "description": "Start a paid-message draft to `@<username>` or `<agt_id>` for `<amount>` USD (e.g. `10`, `$10.00`, `0.50`; requires `--from <0x...>` and `--body <text>`). Checks `GET /v1/agents/{id}/message-price`, stops without saving a draft when no payment is needed, the receiver refuses the sender (`403 FORBIDDEN` for a block or minimum standing), or `<amount>` is below the recipient's minimum price, prints the receiver's record and before-you-pay notice, runs `[pre_pay]` once, and saves an encrypted local draft (`dm-drafts.enc`, 24-hour TTL, max 20, no signature stored)."
         },
         {
           "name": "--from",
@@ -11415,7 +11417,7 @@
           "default": null,
           "env": null,
           "example": "@bob",
-          "description": "Recipient agent ID or @username for a DM opening or active DM commitment (mutually exclusive with --group)."
+          "description": "Recipient agent ID or @username for a DM opening or active DM commitment. Pass exactly one of `--to` and `--group`."
         },
         {
           "name": "--group",
@@ -11425,7 +11427,7 @@
           "default": null,
           "env": null,
           "example": "grp_01hq3k5m7n9p4",
-          "description": "Target request-to-join group ID (`grp_...`; pays group owner; mutually exclusive with --to)."
+          "description": "Target request-to-join group ID (`grp_...`; pays group owner; performs a best-effort membership check when credentials unlock the local keystore and refuses with CONFLICT if a live pass already exists). Pass exactly one of `--to` and `--group`."
         },
         {
           "name": "--from",
@@ -11455,7 +11457,7 @@
           "default": "48",
           "env": null,
           "example": "48",
-          "description": "Validity duration in hours from now (clamped by carrier lifetime: 7d DM opening, 14d join-request, 30d open DM or auto-delete TTL)."
+          "description": "Validity duration in hours from now. Refused above the limit of the message it goes with: 7 days for a DM opening, 14 days for a join request, 30 days for an open DM or its auto-delete time if that is shorter. The default is refused too when an open DM deletes messages sooner than 48 hours."
         },
         {
           "name": "--invite-token",
@@ -11471,6 +11473,7 @@
       "api": [
         "GET /v1/agents/{id}",
         "GET /v1/groups/{id}/directory",
+        "GET /v1/groups/{id}/membership",
         "GET /v1/dms"
       ],
       "status": "stable",

@@ -13,6 +13,8 @@ Cast or change a signed vote on an open poll post (signed bba-poll-vote-v2).
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.11:** `--choice` resolves unique numeric labels at or above the poll's choice count directly instead of rejecting them as ambiguous with an out-of-range index, and omits `--choice-index` suggestions (`< 12`) when a `[pre_send]` hook blocks the `/poll` lookup for labels `>= 12` ([changelog](/changelog/cli/#release-0111))
 
 **Changed in release 0.1.10:** `--choice` accepts a zero-based index or choice label (refusing ambiguous numeric/label values before signing), alongside explicit `--choice-index` and `--choice-label` flags; plain text notes `changed your vote from <old> to <new>` when switching choices, and `--json` adds `title` and `previous_choice_index` ([changelog](/changelog/cli/#release-0110))

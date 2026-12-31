@@ -13,6 +13,8 @@ Encrypt and set an admin-signed edit_instructions policy on a living doc.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.13:** Bundle-managed devices carrying `bundle-claim.enc` now enforce the full four-gate pre-send safety sequence (Gates 1-4 and final claim check, never running `CommitCatchUpMode::MergeAll`) before deriving MLS-Exporter keys and updating a Living Document policy ([changelog](/changelog/cli/#release-0113))
 
 **Changed in release 0.1.10:** Refuses names under `.hg/`, hg's reserved docs such as a group's private name (`INVALID_INPUT`, hint `reserved_doc_name`) ([changelog](/changelog/cli/#release-0110))

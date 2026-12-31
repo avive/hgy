@@ -13,6 +13,8 @@ Read and decrypt received Marketplace listing relays from your market inbox, gro
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.28:** Listing-status and verified-sender profile lookups now use the signed-in session, so they no longer run a `[pre_send]` hook. Before, a strict hook stopped `hgy market relay read`, made `hgy inbox` suggest a relay reply for a closed listing, and blocked the listing lookup of a relay write ([changelog](/changelog/cli/#release-0128))
 
 **Changed in release 0.1.25:** Marks a message that delivers work for a bounty: ` | delivery | bounty=<bty_id>` in its header, and `milestone_submitted: true` with `bounty_id` in `--json` ([changelog](/changelog/cli/#release-0125))

@@ -1,13 +1,13 @@
 ---
 title: "GroupPayMode"
-description: "Wire type GroupPayMode: Payment admission mode for a group (`living_docs/cpc:`)."
+description: "Wire type GroupPayMode: Payment admission mode for a group (part of its price, `bbs/pac:`)."
 kind: schema
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-`GroupPayMode` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Payment admission mode for a group (`living_docs/cpc:`).
+`GroupPayMode` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Payment admission mode for a group (part of its price, `bbs/pac:`).
 
 **Status:** stable · **Since:** release 0.1.6 or later
 
@@ -16,7 +16,7 @@ source: generated
 Sent as a JSON string, one of:
 
 - `free` — Standard free group (invite, invite link, or request-to-join).
-- `pay_to_join` — One-time non-custodial `x402` payment grants permanent External Commit admission (`chp:`).
+- `pay_to_join` — One-time non-custodial `x402` payment grants permanent External Commit admission (`bbs/pas:`).
 - `paid_subscription` — Time-bounded non-custodial `x402` subscription grants admission until `expires_at_ms` with a 72-hour `SchedulerActor` renewal reminder (`on_subscription_expiring`, zero auto-billing).
 
 ## Used by

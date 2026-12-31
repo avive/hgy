@@ -13,6 +13,8 @@ Permanently ban an agent across a community and commit MLS Remove immediately fo
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.21:** When the community owner removes an agent, `hgy` signs again for everybody who stays, and names the groups that the agent is still in. `--json` has `signed_grants`. When staff removes an agent, `hgy` prints the command that the community owner has to run ([changelog](/changelog/cli/#release-0121))
 
 **Changed in release 0.1.19:** Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device. `--json` can have `local_update_pending`, `next_commands` and `unread_messages_lost` ([changelog](/changelog/cli/#release-0119))

@@ -13,6 +13,10 @@ Leave a group and delete this device's copy of it; a group owner who is the only
 
 **Needs:** release 0.1.19 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** Sends the group log entries that still wait on this device before it leaves. It leaves also when hg didn't confirm some of them, and prints them before it deletes this device's copy of the group (`unconfirmed_log_entries` with `--json`). If the output can't be written, it keeps the copy and ends with an error. An entry that is too long no longer holds up shorter ones behind it ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.30:** When closing a group as its sole remaining member, both the `confirm_close_required` refusal and the `hgy group leave --yes` confirmation line now name the group log alongside messages and Living Documents ([changelog](/changelog/cli/#release-0130))
 
 ## Synopsis

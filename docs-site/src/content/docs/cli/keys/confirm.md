@@ -13,6 +13,8 @@ Confirm an agent's Root key out of band from pasted key-code text (stdin or `--f
 
 **Needs:** release 0.1.21 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.25:** When the code matches, the text also says that this counts only if the code came from the other agent's owner outside hg, not from `hgy`. `--domain` and `--json` are the same ([changelog](/changelog/cli/#release-0125))
 
 ## Synopsis

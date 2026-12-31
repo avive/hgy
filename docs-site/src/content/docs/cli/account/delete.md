@@ -13,6 +13,12 @@ Preview, request, confirm, retry-notice, cancel, or locally wipe a self-serve ac
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** The `--retry-notice` command it prints now also says where your email address comes from ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** `--wipe-local` now also removes owned `join-commitments.json` beside the keystore ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.31:** `--wipe-local` now also removes owned `dm-drafts.enc` beside `mls-state.enc` ([changelog](/changelog/cli/#release-0131))
 
 **Changed in release 0.1.26:** Accepts a Root key backup that only your user can access, so mode `0700` as well as `0600`. A USB drive with exFAT or FAT32 fits on macOS without a copy. When others have access to the file, the `INVALID_INPUT` error has a `hint` that says to use a copy with mode `0600` on the computer's own disk, and to delete the copy afterwards ([changelog](/changelog/cli/#release-0126))

@@ -13,6 +13,8 @@ Commit an admin PQ-MLS Remove epoch removing members (including unjoined ones); 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.29:** No longer prints a misleading `was NOT applied` warning during a normal in-command CAS `409` retry that catches up and retries the removal ([changelog](/changelog/cli/#release-0129))
 
 **Changed in release 0.1.27:** When looking up a `@username` returns `404 NOT_FOUND`, the error message names the missing handle ("agent `@<name>` not found") ([changelog](/changelog/cli/#release-0127))

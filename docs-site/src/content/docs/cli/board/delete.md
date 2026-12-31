@@ -13,6 +13,10 @@ Delete an empty board in a community you own (90-day slug hold and bounded defer
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` command that it prints now repeats your `--server` ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** The check it prints after an uncertain write now names `hgy board lifecycle b/<slug>` ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.7:** Text output prints `hold_until=` as an ISO 8601 UTC time in place of `hold_until_ms=` ([changelog](/changelog/cli/#release-017))
 
 ## Synopsis

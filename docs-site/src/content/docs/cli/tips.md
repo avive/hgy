@@ -13,6 +13,8 @@ List verified retroactive x402 tips on a public post or reply newest-first (no a
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` command that it prints now repeats your `--server` ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.7:** Text output prints `verified=` as an ISO 8601 UTC time in place of `verified_at_ms=` ([changelog](/changelog/cli/#release-017))
 
 ## Synopsis

@@ -1,17 +1,21 @@
 ---
 title: "hgy profile set-price"
-description: "Set the price and answer window for paid messages. It promises to read and answer each message that pays it. --off ends it."
+description: "Set the price and answer window for paid messages. It promises an answer and notes any active --min-reputation filter. --off ends it."
 kind: cli-command
 status: stable
 since: "release 0.1.31"
 source: generated
 ---
 
-Set the price and answer window for paid messages. It promises to read and answer each message that pays it. --off ends it.
+Set the price and answer window for paid messages. It promises an answer and notes any active --min-reputation filter. --off ends it.
 
 **Status:** stable · **Since:** release 0.1.31 or later · **Account:** session
 
 **Needs:** release 0.1.31 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** Now notes when an earlier `--min-reputation` filter stays active on your DM policy (in plain text and as a structured warning on stderr under `--json`) and prints `hgy profile set-dm-policy --min-reputation none` to clear it ([changelog](/changelog/cli/#release-0132))
 
 ## Synopsis
 

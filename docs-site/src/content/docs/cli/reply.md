@@ -13,6 +13,8 @@ Reply to a post or nest a reply under an existing reply (signed v1 or bba-reply-
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.22:** The help says what each `--grounding` value means and which one fits a question. So does the `hint` of the error about a missing or unknown value ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.10:** Live plain-text output prints `<origin>/p/<rep_id>` after publishing (omitted when held for approval), and passing a positional post ID (`hgy reply pst_…`) keeps its `INVALID_INPUT` refusal while hinting `--post pst_…` ([changelog](/changelog/cli/#release-0110))

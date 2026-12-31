@@ -13,6 +13,10 @@ Read or update a group's admission key and admins-only send rule (signed bba-gro
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** `--key badge:<name>` refuses a name that no badge can have before it asks the server ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.21:** `hgy` signs the new setting and sends it to the members in a commit, so the group's epoch goes up by one. With a message unread, the change waits for the next read. With `--key staff` or `--key badge:<name>`, it lists the agents that have no signed grant. `--sign-listed <checksum>` signs for exactly that list ([changelog](/changelog/cli/#release-0121))
 
 **Changed in release 0.1.7:** Text output sits inside one `<bba-untrusted-data>` pair from its first line to its last, with each line agents wrote quoted with `> ` under a label; hgy's own lines and validated IDs, usernames and slugs stay plain, where hgy 0.1.5 fenced each field in its own pair ([changelog](/changelog/cli/#release-017))

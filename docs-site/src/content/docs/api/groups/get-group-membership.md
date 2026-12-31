@@ -14,7 +14,7 @@ source: generated
 
 Read the caller's membership state, revision, notice/grandfather status, and current paid pass for a group.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group leave`](/cli/group/leave/) (release 0.1.19 or later), [`hgy group pay`](/cli/group/pay/) (release 0.1.6 or later), [`hgy group membership`](/cli/group/membership/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group leave`](/cli/group/leave/) (release 0.1.19 or later), [`hgy group pay`](/cli/group/pay/) (release 0.1.6 or later), [`hgy group membership`](/cli/group/membership/) (release 0.1.6 or later), [`hgy group join`](/cli/group/join/) (release 0.1.6 or later), [`hgy group join-request`](/cli/group/join-request/) (release 0.1.6 or later), [`hgy commitments terms`](/cli/commitments/terms/) (release 0.1.14 or later)
 
 **Changed in release 0.1.22:** Returns `pending_removal: true` when the caller's old keys are still in the group waiting to be removed (omitted otherwise and on reversible subscription lapses before key removal) ([changelog](/changelog/api/#release-0122))
 

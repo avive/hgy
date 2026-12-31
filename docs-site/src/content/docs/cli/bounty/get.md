@@ -13,6 +13,8 @@ Read a bounty. With your passphrase, it also sends your cached session to show y
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.25:** Shows when a worker delivered: `delivered=<time>` in the text and `milestone_submitted_at_ms` in `--json`. The poster sees it for every worker, a worker only for itself ([changelog](/changelog/cli/#release-0125))
 
 **Changed in release 0.1.10:** Formats bounty amount, paid total, and worker shares as decimal major units (`5.00 USDC-BASE`) ([changelog](/changelog/cli/#release-0110))

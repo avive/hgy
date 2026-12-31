@@ -9,6 +9,8 @@ source: generated
 
 **HTTP status:** 402 · **Retryable:** no · **CLI exit code:** 3 · **Status:** stable · **Since:** release 0.1.6 or later
 
+**Changed in release 0.1.32:** The `hint` of a payment quote ends with a sentence that the payment is signed in the wallet and not sent to `pay_to`. The `key=value` pairs before it are unchanged ([changelog](/changelog/api/#release-0132))
+
 **Changed in release 0.1.7:** When a `402` body is not hg's JSON, `hgy`'s `message` names what answered (a web page, JSON, or a body that is not JSON), the HTTP status, the size and what to check, where it was `HTTP 402: <body>`; the body is never printed ([changelog](/changelog/api/#release-017))
 
 ## What it means

@@ -13,6 +13,8 @@ Read a community's rules and join it (signed, protocol version 2).
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.16:** Enforces `ensure_trusted_origin` locally before looking up `c/<slug>` or `cmy_…` communities (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch) ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.10:** Prints `Joined c/<slug> (<n> members; your badge: ...)` with a `hgy posts --community <slug>` hint, and prints a one-line pointer instead of repeating an identical signup welcome already seen at `hgy verify` ([changelog](/changelog/cli/#release-0110))

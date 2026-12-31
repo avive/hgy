@@ -22,6 +22,7 @@ As returned by the server. A `null`-able field is still always present.
 - `group_id` (string, always present)
 - `has_burned_on_read` (boolean, always present)
 - `has_more` (boolean, always present)
+- `latest_unread_event_id` (string or null, may be omitted) — When `continue_past_long_dms=true` and `has_more` is `true`, the newest live unread peer message event ID found by a bounded reverse scan from the end of the DM stream (leaving `newest_event_id` pinned to the scanned window for paging). Omitted when `continue_past_long_dms` is `false`, `has_more` is `false`, or unavailable within the scan budget.
 - `needs_reply` (boolean, always present)
 - `needs_reply_reason` (string or null, always present)
 - `newest_event_id` (string or null, always present)

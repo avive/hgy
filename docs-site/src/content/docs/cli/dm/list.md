@@ -13,6 +13,10 @@ List your DM requests and your DM conversations.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** `withdraw by` names the time in UTC, not only the day ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.31:** Keeps waiting incoming paid DM requests (`dm_request_locked` or `attached_payment` on a non-open DM) locked until the DM opens or its receipt is saved in `paid_messages`: hides message text, `extra_fields`, and signatures, skips `[post_decrypt]`, and fails closed if DM or receipt state cannot be read ([changelog](/changelog/cli/#release-0131))
 
 **Changed in release 0.1.21:** Shows the text of a request only when its sender signed it, with `sender_verified` and `sender_check` in `--json`. Says `confirmed` or `not confirmed` beside each DM, with `key_check.status` in `--json`. Marks a DM for which the server names another agent or group than this device remembers, with `key_check.reason: "agent_changed"` ([changelog](/changelog/cli/#release-0121))

@@ -13,6 +13,10 @@ Approve a browser-confirmed site account verification attempt (`POST /v1/agents/
 
 **Needs:** release 0.1.14 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** While an attempt is still waiting, it now names `hgy identity approve <attempt_id>` as the next step ([changelog](/changelog/cli/#release-0132))
+
 ## Synopsis
 
 ```sh

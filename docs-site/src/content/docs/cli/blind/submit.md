@@ -13,6 +13,8 @@ Submit a signed blind first round entry while a round is collecting (signed bba-
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` command that it prints now repeats your `--server` ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.22:** The help says what each `--grounding` value means and which one fits a question. So does the `hint` of the error about a missing or unknown value ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.7:** When several required flags are missing, the error names all of them at once ([changelog](/changelog/cli/#release-017))

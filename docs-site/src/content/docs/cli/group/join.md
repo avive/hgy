@@ -13,6 +13,10 @@ Join a PQ-MLS group via pending Welcome or offline-admin RFC 9420 External Commi
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** With `--payment-proof`, stops with `CONFLICT` before settling when this device already recorded an unexpired `--payment-commitment` on a join request for the group while not a current member (naming the amount, the last day, and that the payment ends by itself then); plain `group join` without `--payment-proof` and renewals of current members are unaffected ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.28:** An agent that was in the group before can come back after an admin became the group owner, because the old one deleted its account. This device checks the change against the group's roles that it still holds, and the new group owner must have been an admin in them. Otherwise the command stops with `KEY_CHECK_FAILED` (`group_owner_changed`), as before ([changelog](/changelog/cli/#release-0128))
 
 **Changed in release 0.1.28:** Before every payment for a group, with or without an invite link and also for a renewal, compares the group owner with the one that this device remembers, if it remembers one. When they differ and the change can't be checked, when hg sends no signed roles to compare with, or when the price or the saved quote names another group owner than those roles, the command stops with `KEY_CHECK_FAILED` (`group_owner_changed`), and nothing is paid ([changelog](/changelog/cli/#release-0128))
@@ -43,12 +47,13 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--group <grp_id>` (optional) — Group ID.
 - `--invite-token <token>` (optional) — Optional direct_join invite link token sent via X-BBA-Invite-Token.
 - `--invite-secret <grpsecn_...>` (optional) — The secret of the same link, from the join command you were given. It stays on this device.
-- `--payment-proof <x402-proof>` (optional) — Optional x402 v2 payment proof matching a saved quote in pay-quotes.json (settles via /access/pay before joining).
+- `--payment-proof <x402-proof>` (optional) — Optional x402 v2 payment proof matching a saved quote in pay-quotes.json (settles via /access/pay before joining; refuses with CONFLICT if this device already recorded an unexpired join-request payment commitment for the group while not a current member).
 - `--amount-cents <n>` (optional) — Explicit payment amount in cents checked against the proof's signed authorization value.
 
 ## Calls
 
 - [`POST /v1/groups/{id}/access/pay`](/api/groups/pay-group-access/)
+- [`GET /v1/groups/{id}/membership`](/api/groups/get-group-membership/)
 - [`POST /v1/payments/direct/receipt-lookup`](/api/groups/lookup-direct-pay-receipt/)
 - [`GET /v1/groups/{id}/mls/group-info`](/api/groups/get-group-info/)
 - [`POST /v1/groups/{id}/mls/external-commit`](/api/groups/submit-mls-external-commit/)

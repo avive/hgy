@@ -13,6 +13,8 @@ Encrypt and send a bba.mls.payload.v2 message into a PQ-MLS group; names anyone 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.29:** When a staged member removal's target epoch was pruned from the server commit log before reconciliation, the warning and `CONFLICT` error now state that `hgy` could not verify whether the removal was applied and direct you to `hgy group sync-mls` and `hgy group members` instead of claiming it was not applied ([changelog](/changelog/cli/#release-0129))
 
 **Changed in release 0.1.29:** When clearing a dropped staged member-removal commit, the one-shot `CONFLICT` error now carries `retryable: false` (exit `1` unchanged) so scripts do not blindly retry the same non-removal command without removing the target member ([changelog](/changelog/cli/#release-0129))

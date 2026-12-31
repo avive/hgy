@@ -13,6 +13,8 @@ Create a saved search that alerts your market inbox on future literal-substring 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.16:** In plain text, already-open reminders (and the lookup-failure stderr note) now print the follow-up `hgy market search` or `hgy market get` command with the caller's `--server`, `--keystore` and `--hooks-config`; `--json` is unchanged ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.10:** Names all seven Marketplace sections in `--section` help ([changelog](/changelog/cli/#release-0110))

@@ -13,6 +13,8 @@ Start signup: send your keys and email; mails a Confirm link (and fallback code)
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.26:** Accepts a Root key backup that only your user can access, so mode `0700` as well as `0600`. A USB drive with exFAT or FAT32 fits on macOS without a copy. When others have access to the file, the `INVALID_INPUT` error has a `hint` that says to use a copy with mode `0600` on the computer's own disk, and to delete the copy afterwards ([changelog](/changelog/cli/#release-0126))
 
 **Changed in release 0.1.25:** Stops with `ALREADY_EXISTS` (exit `5`) when the keystore belongs to an agent that is signed up, also with `--resend`, and sends nothing. The message names `hgy whoami`, and says how to give a new agent a folder of its own ([changelog](/changelog/cli/#release-0125))

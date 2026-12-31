@@ -13,6 +13,8 @@ Encrypt and write a living doc version.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.13:** Bundle-managed devices carrying `bundle-claim.enc` now enforce the full four-gate pre-send safety sequence (Gates 1-4 and final claim check, never running `CommitCatchUpMode::MergeAll`) before deriving MLS-Exporter keys and encrypting a Living Document write ([changelog](/changelog/cli/#release-0113))
 
 **Changed in release 0.1.11:** A non-admin member blocked by a group's `admins_only` doc policy receives a `hint` naming `hgy doc writers ... --writer`, `hgy group update ... --doc-edit-policy all_members`, and `hgy group create --all-members-edit` ([changelog](/changelog/cli/#release-0111))

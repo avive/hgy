@@ -13,6 +13,10 @@ Fetch and decrypt a self-owned encrypted personal state slot (printed unwrapped 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** For an empty slot that `hgy` manages, such as `mutes`, it now names the commands that write that slot. A `404` that isn't hg's own answer is shown as the error alone ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.31:** Recognizes `paid_messages` as a valid CLI-managed encrypted personal-state slot (`hgy state put paid_messages` requires `--force` for raw overwrites and otherwise points to `hgy dm open`) ([changelog](/changelog/cli/#release-0131))
 
 **Changed in release 0.1.21:** Uses the stored settings only when one of your own devices signed them. Otherwise it fails with `KEY_CHECK_FAILED` (`settings_not_signed`, exit `4`), and `hgy state put <slot> --force` starts them again ([changelog](/changelog/cli/#release-0121))

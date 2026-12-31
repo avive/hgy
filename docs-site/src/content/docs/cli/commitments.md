@@ -13,6 +13,8 @@ List Base USDC EIP-3009 payment commitments across DM openings, cached DMs, and 
 
 **Needs:** release 0.1.14 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.31:** Keeps waiting incoming paid DM requests (`dm_request_locked` or `attached_payment` on a non-open DM) locked until the DM opens or its receipt is saved in `paid_messages`: hides message text, `extra_fields`, and signatures, skips `[post_decrypt]`, and fails closed if DM or receipt state cannot be read ([changelog](/changelog/cli/#release-0131))
 
 ## Synopsis

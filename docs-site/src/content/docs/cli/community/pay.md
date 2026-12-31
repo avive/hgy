@@ -13,6 +13,8 @@ Discover a 402 paid-community quote (saved to pay-quotes.json) or settle a saved
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.26:** When `hgy` can't connect or can't sign in, the payment was not sent, and its amount no longer counts against `max_monthly_usdc_cents`. A payment with an unknown outcome still counts ([changelog](/changelog/cli/#release-0126))
 
 **Changed in release 0.1.8:** Text output checks the IDs it prints (`[unsafe_id]` for one that fails), the already-paid answer included ([changelog](/changelog/cli/#release-018))

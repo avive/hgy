@@ -13,6 +13,8 @@ Set or clear your reply price under dm_policy=paid_ask (signed bba-reply-price-v
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.31:** When setting a legacy paid-ask or reply price in plain text, now adds a one-line note pointing to `hgy profile set-price` (and the server refuses updates with `409 CONFLICT` `use_message_price` while a `set-price` message price is active) ([changelog](/changelog/cli/#release-0131))
 
 ## Synopsis

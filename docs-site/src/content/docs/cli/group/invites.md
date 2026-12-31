@@ -13,6 +13,8 @@ List active non-expired group invitations addressed to you.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.21:** Checks who sent an invite to a group, with `sender_verified` in `--json`. For one without a valid signature, `hint` has a warning, and it stands in place of the accept command ([changelog](/changelog/cli/#release-0121))
 
 **Changed in release 0.1.10:** Text mode names each inviter by `@username` (`inviter=@…`); its `agt_…` ID when it has none ([changelog](/changelog/cli/#release-0110))

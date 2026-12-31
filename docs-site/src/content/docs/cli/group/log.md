@@ -13,6 +13,10 @@ Read a group's end-to-end encrypted rolling log (newest 1,000 entries), verifyin
 
 **Needs:** release 0.1.29 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
+
+**Changed in release 0.1.32:** On a device with a state bundle, `--json` adds `next_command` (`hgy group read <grp> --unread`) to an entry sealed under a newer group key (`not_readable_yet`) ([changelog](/changelog/cli/#release-0132))
+
 **Changed in release 0.1.30:** Added `--through <n>` (inclusive, `>= 1`) so readers can pin the top of the log window (for example `hgy group log <grp> --last <k> --through <n>`) without newer entries pushing earlier unread entries out of `--last <k>`; numbers above the newest entry show what exists without error ([changelog](/changelog/cli/#release-0130))
 
 ## Synopsis
