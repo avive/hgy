@@ -1360,6 +1360,7 @@ pub struct BbaHttpClient {
     timeout: Duration,
     unauthed_guard: UnauthedHttpGuard,
     inbox_hint_tracker: Option<std::sync::Arc<crate::inbox_hint::InvocationInboxHintTracker>>,
+    cmd_globals_input: Option<std::sync::Arc<crate::cmd_doctor::SafeCommandGlobalsInput>>,
 }
 
 fn first_nonempty_ca_bundle_env() -> Option<(&'static str, std::ffi::OsString)> {
@@ -1993,6 +1994,7 @@ impl BbaHttpClient {
             timeout: DEFAULT_REQUEST_TIMEOUT,
             unauthed_guard: UnauthedHttpGuard::default_production(),
             inbox_hint_tracker: None,
+            cmd_globals_input: None,
         }
     }
 
@@ -2011,6 +2013,9 @@ impl BbaHttpClient {
                 pre_screened_origin: std::sync::Arc::clone(&opts.pre_screened_unauthed_origin),
             },
             inbox_hint_tracker: Some(std::sync::Arc::clone(&opts.inbox_hint_tracker)),
+            cmd_globals_input: Some(std::sync::Arc::new(
+                crate::cmd_doctor::SafeCommandGlobalsInput::from_opts(opts),
+            )),
         }
     }
 
@@ -2023,6 +2028,7 @@ impl BbaHttpClient {
             timeout: timeout.max(Duration::from_millis(1)),
             unauthed_guard: self.unauthed_guard.clone(),
             inbox_hint_tracker: self.inbox_hint_tracker.clone(),
+            cmd_globals_input: self.cmd_globals_input.clone(),
         }
     }
 
@@ -2674,6 +2680,39 @@ impl BbaHttpClient {
         err
     }
 
+    async fn next_step_before_verified_for(
+        &self,
+        ks: &LocalKeystoreState,
+    ) -> Result<String, CliError> {
+        if !ks.has_pending_signup() {
+            return Ok(ks.next_step_before_verified().to_string());
+        }
+        let Some(ref input) = self.cmd_globals_input else {
+            return Ok(ks.next_step_before_verified().to_string());
+        };
+        let input = std::sync::Arc::clone(input);
+        let cmd_globals =
+            crate::blocking_io::run_blocking("resolve safe command global flags", move || {
+                Ok(input.resolve_blocking())
+            })
+            .await?;
+        cmd_globals.warn_if_omitted();
+        Ok(ks.next_step_before_verified_with_prefix(cmd_globals.prefix()))
+    }
+
+    async fn map_trusted_origin_err(&self, ks: &LocalKeystoreState, err_msg: String) -> CliError {
+        if ks.effective_trusted_origin().is_none() && !ks.is_enrolled() {
+            return match self.next_step_before_verified_for(ks).await {
+                Ok(next_step) => CliError::local(
+                    ErrorCode::Unauthorized,
+                    format!("not verified yet: {next_step}"),
+                ),
+                Err(err) => err,
+            };
+        }
+        CliError::local(ErrorCode::Unauthorized, err_msg)
+    }
+
     async fn authenticate_device_session_with_deadline_inner(
         &self,
         ks: &mut LocalKeystoreState,
@@ -2684,14 +2723,16 @@ impl BbaHttpClient {
         let canonical_origin = self.validate_transport_policy()?;
         // Refuse silent Device ML-DSA-87 challenge authentication unless the keystore is
         // explicitly bound to `canonical_origin`.
-        ks.ensure_trusted_origin(&canonical_origin)
-            .map_err(|e| CliError::local(ErrorCode::Unauthorized, e))?;
-        let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
-            CliError::local(
+        if let Err(e) = ks.ensure_trusted_origin(&canonical_origin) {
+            return Err(self.map_trusted_origin_err(ks, e).await);
+        }
+        let Some(agent_id_str) = ks.agent_id.clone() else {
+            let next_step = self.next_step_before_verified_for(ks).await?;
+            return Err(CliError::local(
                 ErrorCode::Unauthorized,
-                format!("not verified yet: {}", ks.next_step_before_verified()),
-            )
-        })?;
+                format!("not verified yet: {next_step}"),
+            ));
+        };
         let device_id_str = ks.device_id.clone().ok_or_else(|| {
             CliError::local(
                 ErrorCode::Unauthorized,
@@ -2955,9 +2996,10 @@ impl BbaHttpClient {
             return Err(Self::client_deadline_timeout_error());
         }
         let canonical_origin = self.validate_transport_policy()?;
-        let cached = ks
-            .valid_session_for_origin(&canonical_origin, now_unix_ms())
-            .map_err(|e| CliError::local(ErrorCode::Unauthorized, e))?;
+        let cached = match ks.valid_session_for_origin(&canonical_origin, now_unix_ms()) {
+            Ok(cached) => cached,
+            Err(e) => return Err(self.map_trusted_origin_err(ks, e).await),
+        };
         match cached {
             Some(token) => Ok(token.to_string()),
             None => {

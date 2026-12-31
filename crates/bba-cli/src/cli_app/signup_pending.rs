@@ -545,8 +545,16 @@ pub(super) fn no_pending_signup_error(has_active_override: bool) -> CliError {
 }
 
 /// Local exit-2 error when a stored pending signup has expired (after clearing it from the keystore).
-pub(super) fn signup_expired_error(has_active_override: bool) -> CliError {
-    let mut msg = "pending signup expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to send a new email (ask your owner to press Confirm, then run `hgy verify --wait`, or use the emailed fallback code)".to_string();
+pub(super) fn signup_expired_error(
+    has_active_override: bool,
+    global_flags: &str,
+    omitted_path_flags: &[&'static str],
+) -> CliError {
+    let verify_cmd = format!("hgy {global_flags}verify --wait");
+    let omitted_suffix = repass_flags_note(omitted_path_flags);
+    let mut msg = format!(
+        "pending signup expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to send a new email (ask your owner to press Confirm, then run `{verify_cmd}`, or use the emailed fallback code){omitted_suffix}"
+    );
     if has_active_override {
         msg.push_str(
             "; an earlier `--token` / `--signup-token` verification attempt is still in its recovery window—repeat with `--token <your-signup-token>` to retry or recover it",

@@ -5386,7 +5386,11 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         signup_pending::VerifyPrepOutcome::ExpiredPendingSignup {
             has_active_override,
         } => {
-            return Err(signup_pending::signup_expired_error(has_active_override));
+            return Err(signup_pending::signup_expired_error(
+                has_active_override,
+                cmd_globals.prefix(),
+                cmd_globals.omitted_path_flags(),
+            ));
         }
         signup_pending::VerifyPrepOutcome::InvalidStoredToken(err) => return Err(err),
     };

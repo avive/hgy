@@ -99,8 +99,23 @@ impl DoctorCommandGlobals {
         include_mls_state: bool,
         include_passphrase: bool,
     ) -> String {
+        self.format_prefix_with_server(
+            true,
+            include_keystore,
+            include_mls_state,
+            include_passphrase,
+        )
+    }
+
+    pub(super) fn format_prefix_with_server(
+        &self,
+        include_server: bool,
+        include_keystore: bool,
+        include_mls_state: bool,
+        include_passphrase: bool,
+    ) -> String {
         let mut parts: Vec<&str> = Vec::with_capacity(5);
-        if let Some(srv) = self.server_flag.as_deref() {
+        if include_server && let Some(srv) = self.server_flag.as_deref() {
             parts.push(srv);
         }
         if include_keystore && let Some(ks) = self.keystore_flag.as_deref() {
@@ -266,6 +281,8 @@ impl SafeCommandGlobalsInput {
         }
         let prefix = globals.format_prefix(include_keystore, include_mls_state, true);
         let prefix_without_keystore = globals.format_prefix(false, include_mls_state, true);
+        let prefix_without_server =
+            globals.format_prefix_with_server(false, include_keystore, include_mls_state, true);
         let include_read_keystore = self.snapshot.has_explicit_keystore_arg;
         let mut omitted_read_path_flags = Vec::new();
         if include_read_keystore && globals.keystore_flag.is_none() {
@@ -284,6 +301,7 @@ impl SafeCommandGlobalsInput {
         ResolvedCommandGlobals {
             prefix,
             prefix_without_keystore,
+            prefix_without_server,
             read_prefix,
             server_prefix,
             omitted_path_flags,
@@ -305,6 +323,7 @@ impl SafeCommandGlobalsInput {
 pub(crate) struct ResolvedCommandGlobals {
     prefix: String,
     prefix_without_keystore: String,
+    prefix_without_server: String,
     read_prefix: String,
     server_prefix: String,
     omitted_path_flags: Vec<&'static str>,
@@ -331,6 +350,31 @@ impl ResolvedCommandGlobals {
     #[must_use]
     pub(crate) fn prefix_without_keystore(&self) -> &str {
         &self.prefix_without_keystore
+    }
+
+    /// [`Self::prefix`] without `--server`, for retries after an invalid or redirecting server
+    /// URL where repeating the bad origin would reproduce the failure.
+    #[must_use]
+    pub(crate) fn prefix_without_server(&self) -> &str {
+        &self.prefix_without_server
+    }
+
+    /// [`Self::prefix`] with `--server` replaced by `origin` (validated as a legal `https://` or
+    /// loopback `http://` origin without control characters), or [`Self::prefix_without_server`]
+    /// if `origin` is invalid so an invalid origin is never repeated.
+    #[must_use]
+    pub(crate) fn prefix_with_server_origin(&self, origin: &str) -> String {
+        let Ok(canonical) = crate::client::validate_server_origin_url(origin) else {
+            return self.prefix_without_server.clone();
+        };
+        if canonical
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return self.prefix_without_server.clone();
+        }
+        let quoted = crate::cli_app::posix_shell_quote_if_needed(&canonical);
+        format!("--server {quoted} {}", self.prefix_without_server)
     }
 
     /// Leading read-relevant global flags (`--server` plus explicit `--keystore` and

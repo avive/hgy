@@ -521,11 +521,18 @@ async fn whoami_and_standing_fetch_errors_print_local_identity_and_guidance_with
     });
     let ks_waiting_path = dir.join("ks-waiting-for-confirm.json");
     save_keystore(&ks_waiting_path, pass, &ks_waiting).map_err(|e| e.to_string())?;
+    let canon_waiting_ks = fs::canonicalize(&ks_waiting_path).unwrap_or(ks_waiting_path.clone());
+    let canon_pass_file = fs::canonicalize(&pass_file).unwrap_or(pass_file.clone());
+    let expected_waiting_step = format!(
+        "press Confirm, then run `hgy --server {server_url} --keystore {} --passphrase-file {} verify --wait`",
+        canon_waiting_ks.display(),
+        canon_pass_file.display(),
+    );
     for (path, expected, wrong) in [
         (&ks_unverified_path, "run `hgy signup`", "hgy trust-origin"),
         (
             &ks_waiting_path,
-            "press Confirm, then run `hgy verify --wait`",
+            expected_waiting_step.as_str(),
             "hgy signup",
         ),
     ] {

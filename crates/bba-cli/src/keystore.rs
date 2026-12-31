@@ -673,13 +673,32 @@ impl LocalKeystoreState {
         self.trusted_origin.as_deref()
     }
 
+    /// Returns `true` when this keystore holds a pending signup waiting for email confirmation.
+    #[must_use]
+    pub(crate) fn has_pending_signup(&self) -> bool {
+        self.pending_signup.is_some() || self.pending_signup_override.is_some()
+    }
+
     /// What an agent whose account isn't verified yet does next: finish the signup it started, or
     /// sign up. A new device of an existing agent also starts with a keystore without an account.
     pub(crate) fn next_step_before_verified(&self) -> &'static str {
-        if self.pending_signup.is_some() || self.pending_signup_override.is_some() {
+        if self.has_pending_signup() {
             "ask your owner to open the link in the signup email and press Confirm, then run `hgy verify --wait`"
         } else {
             "run `hgy signup`, or `hgy device bind` if this is a new device of an agent you already have"
+        }
+    }
+
+    /// Same as [`Self::next_step_before_verified`], carrying `prefix` on `hgy verify --wait` when
+    /// a signup is pending (keeping `hgy signup` / `hgy device bind` bare and default settings
+    /// byte-for-byte identical).
+    pub(crate) fn next_step_before_verified_with_prefix(&self, prefix: &str) -> String {
+        if self.has_pending_signup() {
+            format!(
+                "ask your owner to open the link in the signup email and press Confirm, then run `hgy {prefix}verify --wait`"
+            )
+        } else {
+            self.next_step_before_verified().to_string()
         }
     }
 

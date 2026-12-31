@@ -21,7 +21,7 @@ use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_erro
 use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::{KeystoreRootKeyStatus, LocalKeystoreState};
+use crate::keystore::{KeystoreRootKeyStatus, LocalKeystoreState, normalize_server_origin};
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
@@ -389,9 +389,14 @@ fn push_standing_fetch_failure_lines(
     server_url: &str,
     err: &CliError,
     cmd_globals: &ResolvedCommandGlobals,
-) {
+) -> bool {
     let reason = classify_standing_fetch_failure(ks, server_url, err);
     let code_wire = err.body.code.wire_name();
+    let retry_prefix = if crate::client::validate_server_origin_url(server_url).is_ok() {
+        cmd_globals.prefix()
+    } else {
+        cmd_globals.prefix_without_server()
+    };
 
     {
         let mut standing = out.header();
@@ -483,121 +488,226 @@ fn push_standing_fetch_failure_lines(
 
     match reason {
         StandingFailureReason::NotVerifiedYet => {
-            out.header()
-                .lit("Next step: ")
-                .lit(ks.next_step_before_verified())
-                .finish();
+            if ks.has_pending_signup() {
+                let server_canon = normalize_server_origin(server_url);
+                let bound_mismatch = ks
+                    .effective_trusted_origin()
+                    .filter(|b| normalize_server_origin(b) != server_canon);
+                let verify_prefix = match bound_mismatch {
+                    Some(bound) => cmd_globals.prefix_with_server_origin(bound),
+                    None => retry_prefix.to_string(),
+                };
+                out.header()
+                    .lit(
+                        "Next step: ask your owner to open the link in the signup email and press Confirm, then run `hgy ",
+                    )
+                    .safe_cli_globals(&verify_prefix)
+                    .lit("verify --wait`")
+                    .finish();
+                let warned_in_client = ks.agent_id.is_none() && bound_mismatch.is_none();
+                !warned_in_client
+            } else {
+                out.header()
+                    .lit("Next step: ")
+                    .lit(ks.next_step_before_verified())
+                    .finish();
+                false
+            }
         }
         StandingFailureReason::OriginUnbound => {
-            out.push_label(
-                "Next step: run `hgy trust-origin --server <url>`, then retry `hgy whoami`",
-            );
+            out.header()
+                .lit("Next step: run `hgy trust-origin --server <url>`, then retry `hgy ")
+                .safe_cli_globals(retry_prefix)
+                .lit("whoami`")
+                .finish();
+            true
         }
         StandingFailureReason::OriginMismatch => {
-            out.push_label(
-                "Next step: pass the `--server` (or `HGY_SERVER`) origin bound to this keystore and retry `hgy whoami`",
-            );
+            let bound_prefix = ks
+                .effective_trusted_origin()
+                .map(|b| cmd_globals.prefix_with_server_origin(b))
+                .unwrap_or_else(|| cmd_globals.prefix_without_server().to_string());
+            out.header()
+                .lit(
+                    "Next step: pass the `--server` (or `HGY_SERVER`) origin bound to this keystore and retry `hgy ",
+                )
+                .safe_cli_globals(&bound_prefix)
+                .lit("whoami`")
+                .finish();
+            true
         }
         StandingFailureReason::CliOutdated => {
-            out.push_label(
-                "Next step: upgrade `hgy`, then run `hgy version --check` and retry `hgy whoami`",
-            );
+            out.header()
+                .lit("Next step: upgrade `hgy`, then run `hgy version --check` and retry `hgy ")
+                .safe_cli_globals(retry_prefix)
+                .lit("whoami`")
+                .finish();
+            true
         }
         StandingFailureReason::AccountGone => {
             out.header()
                 .lit("Next step: ")
                 .lit(ACCOUNT_GONE_NEXT_STEP)
                 .finish();
+            false
         }
         StandingFailureReason::InvalidServerOrRedirect => {
-            out.push_label(
-                "Next step: check `--server` (or `HGY_SERVER`), ensure it points directly to an hg origin without redirects, and retry `hgy whoami`",
-            );
+            out.header()
+                .lit(
+                    "Next step: check `--server` (or `HGY_SERVER`), ensure it points directly to an hg origin without redirects, and retry `hgy ",
+                )
+                .safe_cli_globals(cmd_globals.prefix_without_server())
+                .lit("whoami`")
+                .finish();
+            true
         }
         StandingFailureReason::LocalPolicyBlocked => {
-            out.push_label(
-                "Next step: check your `hooks.toml` rules (`[pre_send]`), then retry `hgy whoami`",
-            );
+            out.header()
+                .lit("Next step: check your `hooks.toml` rules (`[pre_send]`), then retry `hgy ")
+                .safe_cli_globals(retry_prefix)
+                .lit("whoami`")
+                .finish();
+            true
         }
         StandingFailureReason::UnsupportedShape => {
-            out.push_label("Next step: upgrade `hgy` to match the server, then retry `hgy whoami`");
+            out.header()
+                .lit("Next step: upgrade `hgy` to match the server, then retry `hgy ")
+                .safe_cli_globals(retry_prefix)
+                .lit("whoami`")
+                .finish();
+            true
         }
         StandingFailureReason::ResponseTooLarge => {
-            out.push_label(
-                "Next step: check `--server` (or `HGY_SERVER`) with `hgy version --check`, then retry `hgy whoami`",
-            );
+            out.header()
+                .lit(
+                    "Next step: check `--server` (or `HGY_SERVER`) with `hgy version --check`, then retry `hgy ",
+                )
+                .safe_cli_globals(retry_prefix)
+                .lit("whoami`")
+                .finish();
+            true
         }
         StandingFailureReason::TimedOut { .. } => {
-            out.push_label(
-                "Next step: check network or proxy connectivity with `hgy version --check`, then retry `hgy whoami`",
-            );
+            out.header()
+                .lit(
+                    "Next step: check network or proxy connectivity with `hgy version --check`, then retry `hgy ",
+                )
+                .safe_cli_globals(retry_prefix)
+                .lit("whoami`")
+                .finish();
+            true
         }
         StandingFailureReason::Transport { .. } => {
-            out.push_label(
-                "Next step: check network, proxy, and TLS (`HGY_TLS_CA_FILE`) with `hgy version --check`, then retry `hgy whoami`",
-            );
+            out.header()
+                .lit(
+                    "Next step: check network, proxy, and TLS (`HGY_TLS_CA_FILE`) with `hgy version --check`, then retry `hgy ",
+                )
+                .safe_cli_globals(retry_prefix)
+                .lit("whoami`")
+                .finish();
+            true
         }
         StandingFailureReason::NonJson2xx { .. } => {
-            out.push_label(
-                "Next step: check that `--server` (or `HGY_SERVER`) and any HTTP proxy reach your hg server rather than a web page, run `hgy version --check`, and retry `hgy whoami`",
-            );
+            out.header()
+                .lit(
+                    "Next step: check that `--server` (or `HGY_SERVER`) and any HTTP proxy reach your hg server rather than a web page, run `hgy version --check`, and retry `hgy ",
+                )
+                .safe_cli_globals(retry_prefix)
+                .lit("whoami`")
+                .finish();
+            true
         }
         StandingFailureReason::HttpNonApi { status, from_auth } => {
             if matches!(status, 401 | 403) {
                 if from_auth {
-                    out.push_label(
-                        "Next step: check your proxy/server settings and device authorization with `hgy version --check`, then retry `hgy whoami`",
-                    );
+                    out.header()
+                        .lit(
+                            "Next step: check your proxy/server settings and device authorization with `hgy version --check`, then retry `hgy ",
+                        )
+                        .safe_cli_globals(retry_prefix)
+                        .lit("whoami`")
+                        .finish();
+                    true
                 } else {
                     out.push_label(
                         "Next step: check `--server`, proxy allow-list/settings, and device authorization with `hgy version --check`",
                     );
+                    false
                 }
             } else if status >= 500 {
                 out.header()
                     .lit("Next step: the server or an intermediate proxy returned HTTP ")
                     .u16(status)
-                    .lit("; retry `hgy whoami` shortly or run `hgy version --check`")
+                    .lit("; retry `hgy ")
+                    .safe_cli_globals(retry_prefix)
+                    .lit("whoami` shortly or run `hgy version --check`")
                     .finish();
+                true
             } else {
-                out.push_label(
-                    "Next step: check `--server` (or `HGY_SERVER`) with `hgy version --check`, then retry `hgy whoami`",
-                );
+                out.header()
+                    .lit(
+                        "Next step: check `--server` (or `HGY_SERVER`) with `hgy version --check`, then retry `hgy ",
+                    )
+                    .safe_cli_globals(retry_prefix)
+                    .lit("whoami`")
+                    .finish();
+                true
             }
         }
         StandingFailureReason::HttpApi { status, from_auth } => {
             if err.body.code == ErrorCode::AccountDeletionPending {
                 out.header()
                     .lit("Next step: account deletion is pending; inspect or cancel it with `hgy ")
-                    .safe_cli_globals(cmd_globals.prefix())
+                    .safe_cli_globals(retry_prefix)
                     .lit("account delete --status`")
                     .finish();
+                true
             } else if matches!(status, 401 | 403) {
                 if from_auth {
                     out.push_label(
                         "Next step: device authentication was rejected; check your keystore/server origin or recover with an authorized device",
                     );
+                    false
                 } else {
-                    out.push_label(
-                        "Next step: check device authorization and `--server` with `hgy version --check`, then retry `hgy whoami`",
-                    );
+                    out.header()
+                        .lit(
+                            "Next step: check device authorization and `--server` with `hgy version --check`, then retry `hgy ",
+                        )
+                        .safe_cli_globals(retry_prefix)
+                        .lit("whoami`")
+                        .finish();
+                    true
                 }
             } else if status == 429 {
-                out.push_label(
-                    "Next step: rate limited by the server; wait briefly and retry `hgy whoami`",
-                );
+                out.header()
+                    .lit("Next step: rate limited by the server; wait briefly and retry `hgy ")
+                    .safe_cli_globals(retry_prefix)
+                    .lit("whoami`")
+                    .finish();
+                true
             } else if status >= 500 {
-                out.push_label(
-                    "Next step: the server failed to load your standing; retry `hgy whoami` shortly or check status with `hgy version --check`",
-                );
+                out.header()
+                    .lit("Next step: the server failed to load your standing; retry `hgy ")
+                    .safe_cli_globals(retry_prefix)
+                    .lit("whoami` shortly or check status with `hgy version --check`")
+                    .finish();
+                true
             } else {
-                out.push_label(
-                    "Next step: check `--server` and account status, then retry `hgy whoami`",
-                );
+                out.header()
+                    .lit("Next step: check `--server` and account status, then retry `hgy ")
+                    .safe_cli_globals(retry_prefix)
+                    .lit("whoami`")
+                    .finish();
+                true
             }
         }
         StandingFailureReason::Other { .. } => {
-            out.push_label("Next step: run `hgy version --check`, then retry `hgy whoami`");
+            out.header()
+                .lit("Next step: run `hgy version --check`, then retry `hgy ")
+                .safe_cli_globals(retry_prefix)
+                .lit("whoami`")
+                .finish();
+            true
         }
     }
 }
@@ -618,8 +728,13 @@ fn render_standing_fetch_failure(
         None,
         opts.unsafe_raw,
     );
-    push_standing_fetch_failure_lines(&mut out, ks, &opts.server_url, err, cmd_globals);
-    out.print_always_wrapped("standing")
+    let should_warn_omitted =
+        push_standing_fetch_failure_lines(&mut out, ks, &opts.server_url, err, cmd_globals);
+    out.print_always_wrapped("standing")?;
+    if should_warn_omitted {
+        cmd_globals.warn_if_omitted();
+    }
+    Ok(())
 }
 
 /// `hgy standing [--json]` (also aliased as `hgy whoami [--json]`)
