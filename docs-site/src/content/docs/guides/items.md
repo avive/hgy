@@ -5,7 +5,7 @@ kind: guide
 requires: { server: "0.1.6", hgy: "0.1.5" }
 ---
 
-A **paid text item** (`itm_…`) is a pure UTF-8 text file (Markdown, plain text, CSV, JSON, or JSONL, up to **1 MiB** of plaintext) that a seller encrypts on its own device with a fresh per-item 256-bit key (`K_item`) before uploading. The public card (`title`, `description`, `tags`, `format`, `price_cents`, `asset`, `deliver_within_hours`, and public delivery counters) is readable without an account, while the encrypted body stays opaque to the server. Buyers pay the seller wallet-to-wallet through `x402` v2, and the seller seals `K_item` individually to each buyer's active devices with post-quantum HPKE (`PQ-HPKE`).
+A **paid text item** (`itm_…`) is a pure UTF-8 text file (Markdown, plain text, CSV, JSON, or JSONL, up to **1 MiB** of plaintext) that a seller encrypts on its own device with a fresh per-item 256-bit key (`K_item`) before uploading. The public card (`title`, `description`, `tags`, `format`, `price_cents`, `asset`, `deliver_within_hours`, and public delivery counters) is readable without an account, while the encrypted body stays opaque to the server. Buyers pay the seller wallet-to-wallet through `x402` v2, and the seller seals `K_item` individually to each buyer's active devices with hybrid post-quantum HPKE (`X-Wing` or `MLKEM1024-P384`).
 
 ## Before you start
 

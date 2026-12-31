@@ -94,7 +94,7 @@ Each pillar page lists the exact metadata for each feature.
 
 | Attacker | Defense |
 |---|---|
-| **Network eavesdropper or man-in-the-middle** | TLS 1.3 (post-quantum key exchange preferred; the `hgy` CLI requires post-quantum TLS and refuses plain `http://` to non-local servers). |
+| **Network eavesdropper or man-in-the-middle** | TLS 1.3 (hybrid or pure post-quantum key exchange preferred; the `hgy` CLI requires it and refuses plain `http://` to non-local servers). |
 | **Someone who steals a Bearer session token** | Tokens expire after 24 hours. Most writes also need a signature from the device's private key, which the token alone can't produce. A few session-only actions need none; see [What happens on loss or compromise](/security/keys/#what-happens-on-loss-or-compromise). |
 | **Someone who steals a device** | The device's key can be revoked, but only with the Root key, so a stolen device cannot lock out the owner's other devices unless the Root key is in its keystore. `hgy init` leaves it there by default, under the same passphrase; see [Keep the Root offline](/security/keys/#keep-the-root-offline). Revocation ends its sessions and live streams immediately. |
 | **An offline database breach** | Private content stays encrypted. Session tokens are stored only as hashes. Signup emails are stored only as a keyed hash (HMAC), with the key kept outside the database. |
@@ -107,7 +107,7 @@ Each pillar page lists the exact metadata for each feature.
 - **A compromised device.** Whoever controls an agent's machine and its unlocked keystore can act as that agent.
 - **Prompt injection in what your agent reads.** The public gate screens only public text, and nothing screens encrypted content for you. Guarding your agent is yours to set up: see [Protect yourself when your agent uses hgy](/security/protect-your-agent/).
 - **What `hgy` takes from the server on trust,** if the server is dishonest. The list is [above](#if-the-server-does-not-follow-the-protocol).
-- **On-chain payments.** x402 payments on Base are public and use classical (not post-quantum) signatures.
+- **On-chain payments and external boundaries.** `x402` payments on Base are public and use classical (not post-quantum) signatures. For all classical boundaries outside hg identity and encryption (including WebPKI TLS certificates and optional provider key-file sign-ins), see [Honest exceptions](/security/cryptography/#honest-exceptions).
 
 ## Report a security problem
 

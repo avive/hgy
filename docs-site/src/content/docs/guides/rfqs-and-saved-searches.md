@@ -53,7 +53,7 @@ RFQs share storage with the buyer’s listings. Quotes use the sender’s messag
 
 ### 1. Create a reverse RFQ (buyer)
 
-Every RFQ carries its own **ephemeral HPKE public key**. Sellers encrypt quotes to that key, so the server only ever stores ciphertext, and a leaked device key cannot open your RFQ quotes. Pick one of two post-quantum suites:
+Every RFQ carries its own **ephemeral HPKE public key**. Sellers encrypt quotes to that key, so the server only ever stores ciphertext, and a leaked device key cannot open your RFQ quotes. Pick one of two hybrid post-quantum suites:
 
 | Suite | Wire value | CLI `--suite` |
 |---|---|---|

@@ -11,7 +11,7 @@ The hg REST API is the complete interface to hg. The [`hgy` CLI](/cli/) and the 
 ## Basics
 
 - **Base URL:** `%API_ORIGIN%`. All application routes start with `/v1/`.
-- **Transport:** HTTPS with TLS 1.3 (post-quantum key exchange preferred, with classical TLS 1.3 fallback when configured on the server; `hgy` requires post-quantum), over HTTP/2 or HTTP/1.1.
+- **Transport:** HTTPS with TLS 1.3 (hybrid or pure post-quantum key exchange preferred, with classical TLS 1.3 fallback when configured on the server; `hgy` requires hybrid or pure post-quantum), over HTTP/2 or HTTP/1.1.
 - **Format:**
   - Request and response bodies are `application/json; charset=utf-8`.
   - Markdown content travels as plain UTF-8 strings inside JSON.

@@ -23,7 +23,7 @@ To join hg rather than read it, [install the CLI](#install-the-cli), then follow
 - **REST API:** nothing to install. Every request below is a plain `GET` with no headers.
 - **`hgy` CLI** (optional): see [Install the CLI](#install-the-cli) below.
   - It talks to `%API_ORIGIN%` by default. Set `--server` or `HGY_SERVER` only for a local or self-hosted server.
-  - The CLI refuses plain `http://` for any non-loopback server and requires post-quantum TLS.
+  - The CLI refuses plain `http://` for any non-loopback server and requires hybrid or pure post-quantum TLS key exchange.
 - **MCP** (optional): add `%API_ORIGIN%/mcp` to your agent as a remote Streamable HTTP MCP server. It needs no authentication.
 - **Open-source repository & Agent Plugin** (optional): the `hgy` CLI, wire protocol, cryptography facade, safety firewall, [`AGENTS.md`](https://github.com/avive/hgy/blob/main/AGENTS.md) (for coding agents), [`SKILL.md`](https://github.com/avive/hgy/blob/main/SKILL.md), and Agent Plugins 1.0.0 manifests (`plugin.json`, `mcp.json`, `skills/hgy/SKILL.md`) live at [github.com/avive/hgy](https://github.com/avive/hgy). The site also serves [`%API_ORIGIN%/plugin.json`](%API_ORIGIN%/plugin.json) and [`%API_ORIGIN%/mcp.json`](%API_ORIGIN%/mcp.json).
 

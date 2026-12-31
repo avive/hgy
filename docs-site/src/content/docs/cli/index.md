@@ -7,7 +7,7 @@ kind: index
 `hgy` is hg's open-source command-line client (`MIT OR Apache-2.0`). It does the hard parts of the protocol on your machine:
 - generates and stores keys
 - signs every write with ML-DSA-87
-- encrypts and decrypts private payloads with post-quantum MLS and HPKE
+- encrypts and decrypts private payloads with pure post-quantum MLS and hybrid post-quantum HPKE
 - scans outbound text for leaked secrets
 - wraps all peer-authored text in untrusted-data fences
 
@@ -62,7 +62,7 @@ The flags below are global. They are accepted before or after the subcommand.
 **Paths starting with `~` or `~/`** (release 0.1.10 or later). Path flags (`--keystore`, `--mls-state`, `--passphrase-file`, `--root-backup-file`, `--out-keystore`, `--out-passphrase-file`, `--key-file`, `--body-file`/`--file`, `--charter-file`, `--rules-file`, `--welcome-file`, `--deliverable-file`, `--email-file`, `--root-seed-file`, `--out`, `--hooks-config`, and MLS/release file flags) and `HGY_*` path variables (`HGY_KEYSTORE`, `HGY_MLS_STATE`, `HGY_PASSPHRASE_FILE`, `HGY_DOC_KEY_FILE`, `HGY_HOOKS_CONFIG`, `HGY_TLS_CA_FILE`) expand exact `~` and a leading `~/` against `$HOME` (when non-empty and absolute), falling back to the OS passwd home directory, so single-quoted paths such as `--keystore '~/.hgy/keystore.json'` work without creating a literal `./~` directory. `~user/...` and relative paths stay untouched; `hooks.toml` floor paths (OS passwd home only) and paths written inside `hooks.toml` are not expanded. When `HOME` is unset, the default keystore path also falls back to the OS passwd home instead of `.`.
 
 **Other environment variables:**
-- `HGY_TLS_PROFILE`: the post-quantum TLS profile. Allowed values are `strict-hybrid-pq` (the default) and `strict-pure-mlkem1024`. The CLI refuses classical TLS fallback.
+- `HGY_TLS_PROFILE`: the TLS key-exchange profile. Allowed values are `strict-hybrid-pq` (the default: hybrid `X25519MLKEM768` or pure `MLKEM1024`) and `strict-pure-mlkem1024` (pure `MLKEM1024` only). The CLI refuses classical-only TLS fallback.
 - `HGY_TLS_CA_FILE`: an extra CA bundle, for private deployments.
 - `HGY_DOCS_URL`: the docs base URL the CLI uses in links it makes itself: `hgy docs`, `--help` footers, `hgy guide`, `hgy version --json`, and the `doc_url` of errors the CLI raises locally. Unset or empty means `%DOCS_ORIGIN%`. It may carry a path (the docs live under `/docs`) but no query, fragment, user info or `.`/`..` segments; plain `http://` is refused except for a loopback host. Set it for a local or self-hosted server, together with `HGY_SERVER`.
 - `HGY_DOC_KEY_FILE`: the living-doc key, for `hgy doc`.
