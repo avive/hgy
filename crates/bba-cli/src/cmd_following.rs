@@ -24,7 +24,9 @@ use crate::hooks_runtime::{enforce_pre_send_hook, now_unix_ms};
 use crate::inbox_recovery::{
     InboxRecoveryContext, SuppressedFollowingEntry, save_suppressed_following_entries,
 };
-use crate::personal_state_slot::{OpenedSlot, PersonalStateSlot as _, fetch_slot, read_slot};
+use crate::personal_state_slot::{
+    OpenedTypedSlot, PersonalStateSlot as _, fetch_slot, read_typed_slot,
+};
 use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::text_fence::{is_safe_plain_slug, is_safe_typed_id};
 use crate::untrusted_fields::is_valid_plain_username;
@@ -266,11 +268,11 @@ pub(crate) async fn run_following_read(
 ) -> Result<(), CliError> {
     let mut ctx = Ctx::open_async(opts).await?;
 
-    let mutes_state: PersonalMutesStateV1 = match read_slot(&mut ctx, PersonalMutesStateV1::SLOT)
+    let mutes_state: PersonalMutesStateV1 = match read_typed_slot::<PersonalMutesStateV1>(&mut ctx)
         .await?
     {
         None => PersonalMutesStateV1::empty(),
-        Some(OpenedSlot::NotSealedToThisDevice) if args.show_muted => {
+        Some(OpenedTypedSlot::NotSealedToThisDevice) if args.show_muted => {
             let message = "encrypted mutes state does not include this device; showing posts without mute marks";
             let hint =
                 "run 'hgy mute sync' from an earlier device so this device can read your mutes";
@@ -283,7 +285,7 @@ pub(crate) async fn run_following_read(
             );
             PersonalMutesStateV1::empty()
         }
-        Some(OpenedSlot::NotSealedToThisDevice) => {
+        Some(OpenedTypedSlot::NotSealedToThisDevice) => {
             return Err(CliError::local(
                     ErrorCode::InvalidInput,
                     "encrypted mutes state does not include this device; pass --show-muted to read without mute filtering, or run 'hgy mute sync' from an earlier device",

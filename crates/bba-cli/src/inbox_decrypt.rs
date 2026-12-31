@@ -41,7 +41,7 @@ use bba_crypto::{
     CryptoError, HpkePrivateKey, MlsGroup, PqHpkeBox, SCHEDULED_DM_EXPORTER_MAGIC_V2,
     SavedDeviceSealSignItem, canonical_inner_market_payload_bytes, id_hash32,
     inspect_private_application_message_header, open_dm_request, open_sealed_inbox_alert,
-    saved_message_aead_aad, verify_ml_dsa_87,
+    saved_message_aead_aad, sealed_copy_sha384, verify_ml_dsa_87,
 };
 use bba_proto::{
     CipherSuiteId, DecodedMlsPayloadOutcome, DecodedSealedOpeningOrNote, DmListResponseDto,
@@ -616,6 +616,8 @@ pub enum InboxHpkeOpen {
     DmRequest {
         initiator_agent_id: u64,
         recipient_agent_id: u64,
+        /// `0` when the request had one envelope and no per-device copies.
+        sealed_device_id: u64,
     },
     SealedAlert {
         aad: Vec<u8>,
@@ -623,16 +625,30 @@ pub enum InboxHpkeOpen {
 }
 
 /// Open one PQ-HPKE sealed inbox envelope inside a blocking worker, wrapping decrypted plaintext
-/// in `Zeroizing` inside the worker and returning `enc` and `ct` unchanged so callers can verify
-/// sender statements without cloning them.
+/// in `Zeroizing` inside the worker and returning `enc` and `ct` unchanged (plus the sealed copy's
+/// SHA-384 digest when a `DmRequest` opened cleanly) so callers can verify sender statements off
+/// the async thread without re-hashing or cloning the copy.
+#[allow(
+    clippy::type_complexity,
+    reason = "returns open outcome, original enc/ct buffers, and optional DM copy digest from one worker"
+)]
 pub async fn open_inbox_hpke_in_worker(
     job: InboxHpkeOpen,
     suite: CipherSuiteId,
     sk: Zeroizing<Vec<u8>>,
     enc: Vec<u8>,
     ct: Vec<u8>,
-) -> Result<(Result<Zeroizing<Vec<u8>>, CryptoError>, Vec<u8>, Vec<u8>), CliError> {
+) -> Result<
+    (
+        Result<Zeroizing<Vec<u8>>, CryptoError>,
+        Vec<u8>,
+        Vec<u8>,
+        Option<[u8; 48]>,
+    ),
+    CliError,
+> {
     crate::blocking_io::run_blocking("open sealed inbox envelope", move || {
+        let mut dm_copy_sha384 = None;
         let open_res = match job {
             InboxHpkeOpen::Oneshot { info, aad } => PqHpkeBox::for_suite(suite).and_then(|hpke| {
                 hpke.open_oneshot(
@@ -646,20 +662,32 @@ pub async fn open_inbox_hpke_in_worker(
             InboxHpkeOpen::DmRequest {
                 initiator_agent_id,
                 recipient_agent_id,
-            } => open_dm_request(
-                initiator_agent_id,
-                recipient_agent_id,
-                suite,
-                &sk,
-                &enc,
-                &ct,
-            ),
+                sealed_device_id,
+            } => {
+                let res = open_dm_request(
+                    initiator_agent_id,
+                    recipient_agent_id,
+                    suite,
+                    &sk,
+                    &enc,
+                    &ct,
+                );
+                if res.is_ok() {
+                    dm_copy_sha384 = Some(sealed_copy_sha384(&SavedDeviceSealSignItem {
+                        device_id: sealed_device_id,
+                        cipher_suite: suite,
+                        encapsulated_key: &enc,
+                        ciphertext: &ct,
+                    }));
+                }
+                res
+            }
             InboxHpkeOpen::SealedAlert { aad } => {
                 open_sealed_inbox_alert(suite, &sk, &enc, &aad, &ct)
             }
         }
         .map(Zeroizing::new);
-        Ok((open_res, enc, ct))
+        Ok((open_res, enc, ct, dm_copy_sha384))
     })
     .await
 }
@@ -1171,6 +1199,7 @@ impl InboxDecryptContext {
                             InboxHpkeOpen::DmRequest {
                                 initiator_agent_id: init_id,
                                 recipient_agent_id: recip_id,
+                                sealed_device_id,
                             },
                             None,
                         ))
@@ -1194,23 +1223,18 @@ impl InboxDecryptContext {
                     ))
                 }
             };
-            let (open_res, enc, ct) = match open_plan {
+            let (open_res, _enc, _ct, dm_copy_sha384) = match open_plan {
                 Ok((job, custom_sk)) => {
                     let sk = custom_sk
                         .unwrap_or_else(|| Zeroizing::new(ctx.ks.device.hpke_private_key.clone()));
                     open_inbox_hpke_in_worker(job, suite, sk, enc, ct).await?
                 }
-                Err(err) => (Err(err), enc, ct),
+                Err(err) => (Err(err), enc, ct, None),
             };
-            if let (Ok(_), Some(agents)) = (&open_res, dm_agents) {
-                let copy = SavedDeviceSealSignItem {
-                    device_id: sealed_device_id,
-                    cipher_suite: suite,
-                    encapsulated_key: &enc,
-                    ciphertext: &ct,
-                };
+            if let (Ok(_), Some(agents), Some(copy_sha384)) = (&open_res, dm_agents, dm_copy_sha384)
+            {
                 let check = self
-                    .check_dm_sender(ctx, item, agents, &copy)
+                    .check_dm_sender(ctx, item, agents, copy_sha384)
                     .await
                     .map_err(OpenItemError::OwnFiles)?;
                 sender_verified = Some(check.is_verified());
@@ -1629,13 +1653,20 @@ impl InboxDecryptContext {
         ctx: &mut Ctx<'_>,
         item: &SealedInboxItemDto,
         agents: (u64, u64),
-        opened: &SavedDeviceSealSignItem<'_>,
+        opened_copy_sha384: [u8; 48],
     ) -> Result<SenderCheck, CliError> {
         if !self.cache_sender_keys {
             self.signers = Signers::default();
         }
         let statement = item.sender_proof.as_ref();
-        check_dm_request(ctx, &mut self.signers, statement, agents, opened).await
+        check_dm_request(
+            ctx,
+            &mut self.signers,
+            statement,
+            agents,
+            opened_copy_sha384,
+        )
+        .await
     }
 
     /// Best-effort cached username resolution for a cryptographically verified `rfq_quote` sender

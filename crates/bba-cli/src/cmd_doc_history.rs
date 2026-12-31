@@ -94,6 +94,144 @@ struct DocHistoryTarget<'a> {
     doc_name: &'a str,
 }
 
+enum PreparedDocBody {
+    None,
+    StatusOnly(&'static str),
+    Ready {
+        status: &'static str,
+        text: String,
+        pure_text_valid: bool,
+        pi_warnings: Vec<&'static str>,
+    },
+}
+
+struct PreparedHistoryEntry {
+    rev: LivingDocViewDto,
+    display_doc_name: String,
+    head_sha384_b64: Option<String>,
+    body: PreparedDocBody,
+}
+
+/// Decode, hash, optionally open (local snapshot cache or AEAD), sanitize, and prompt-injection
+/// scan an entire `doc history` page inside one blocking worker so multi-megabyte base64/crypto
+/// work never runs on the Tokio async thread. `[post_decrypt]` hooks run after this returns, in
+/// the exact order of the revisions.
+fn prepare_history_page(
+    res: crate::client::RawHttpJsonResponse,
+    decrypt_ctx: Option<ReadOnlyDocDecryptContext>,
+    channel: &str,
+    channel_raw: u64,
+    clean_name: &str,
+    unsafe_raw: bool,
+) -> Result<(Vec<PreparedHistoryEntry>, Option<u64>), CliError> {
+    let revs: Vec<LivingDocViewDto> = res.decode_json()?;
+    let mut prepared = Vec::with_capacity(revs.len());
+    let mut min_version: Option<u64> = None;
+
+    for (idx, rev) in revs.into_iter().enumerate() {
+        min_version = Some(min_version.map_or(rev.version, |m| m.min(rev.version)));
+        let display_doc_name = if !unsafe_raw && !is_valid_doc_name(&rev.doc_name) {
+            frame_untrusted_field(&format!("{channel}:history[{idx}]:doc_name"), &rev.doc_name)?
+        } else {
+            rev.doc_name.clone()
+        };
+
+        let decoded_nonce_and_ct = b64_decode(&rev.nonce_b64)
+            .ok()
+            .and_then(|n| <[u8; 12]>::try_from(n).ok())
+            .and_then(|n| b64_decode(&rev.ciphertext_b64).ok().map(|c| (n, c)));
+        let head_sha384_b64 = decoded_nonce_and_ct
+            .as_ref()
+            .map(|(n, c)| b64_encode(&living_doc_head_digest_sha384(n, c)));
+
+        let body = if let Some(ref ctx) = decrypt_ctx {
+            // 1. Check digest-verified local snapshot cache first (supports forward-secret
+            //    prior-epoch revisions without retaining historical MLS keys).
+            let matched_snap = ctx
+                .session
+                .as_ref()
+                .and_then(|s| s.state.get_doc_snapshot(channel, clean_name, rev.version))
+                .filter(|snap| {
+                    snap.mls_epoch == rev.mls_epoch
+                        && snap.matches_envelope_b64(&rev.nonce_b64, &rev.ciphertext_b64)
+                });
+
+            let recovered: Result<(&'static str, String, bool), &'static str> = if let Some(snap) =
+                matched_snap
+            {
+                match sanitize_pure_text_for_read(&snap.body_markdown) {
+                    Ok(clean) => Ok(("local_cache", clean, true)),
+                    Err(_) => Ok((
+                        "local_cache",
+                        "[quarantined: living doc failed pure-text validation]".to_string(),
+                        false,
+                    )),
+                }
+            } else if let Some(ref key) = ctx.key
+                && (ctx.is_explicit_key || ctx.local_epoch == Some(rev.mls_epoch))
+            {
+                if let Some((nonce, ct)) = decoded_nonce_and_ct.as_ref() {
+                    let aad =
+                        living_doc_aead_aad(channel_raw, clean_name, rev.version, rev.mls_epoch);
+                    match aes256_gcm_open(key, nonce, &aad, ct) {
+                        Ok(plain) => match std::str::from_utf8(&plain) {
+                            Ok(utf8_text) => match sanitize_pure_text_for_read(utf8_text) {
+                                Ok(clean) => Ok(("decrypted", clean, true)),
+                                Err(_) => Ok((
+                                    "decrypted",
+                                    "[quarantined: living doc failed pure-text validation]"
+                                        .to_string(),
+                                    false,
+                                )),
+                            },
+                            Err(_) => Ok((
+                                "decrypted",
+                                "[quarantined: living doc failed pure-text validation]".to_string(),
+                                false,
+                            )),
+                        },
+                        Err(_) => Err("decrypt_failed"),
+                    }
+                } else {
+                    Err("decrypt_failed")
+                }
+            } else if let Some(cur_epoch) = ctx.local_epoch {
+                if rev.mls_epoch < cur_epoch {
+                    Err("prior_epoch_unavailable")
+                } else {
+                    Err("newer_epoch_unsynced")
+                }
+            } else {
+                Err("no_local_key")
+            };
+
+            match recovered {
+                Ok((status, text, pure_text_valid)) => {
+                    let pi_warnings = scan_local_prompt_injection(&text);
+                    PreparedDocBody::Ready {
+                        status,
+                        text,
+                        pure_text_valid,
+                        pi_warnings,
+                    }
+                }
+                Err(status) => PreparedDocBody::StatusOnly(status),
+            }
+        } else {
+            PreparedDocBody::None
+        };
+
+        prepared.push(PreparedHistoryEntry {
+            rev,
+            display_doc_name,
+            head_sha384_b64,
+            body,
+        });
+    }
+
+    Ok((prepared, min_version))
+}
+
 async fn open_read_only_decrypt_context(
     opts: &GlobalOpts,
     ks: &crate::keystore::LocalKeystoreState,
@@ -295,7 +433,6 @@ pub(crate) async fn cmd_doc_history(
 
     let mut ctx = Ctx::open_async(opts).await?;
     let res = ctx.send(&ApiRequest::get(&path)).await?;
-    let revs: Vec<LivingDocViewDto> = res.decode_json()?;
     let server_has_more: Option<bool> = res
         .headers
         .get("x-bba-has-more")
@@ -331,139 +468,79 @@ pub(crate) async fn cmd_doc_history(
         None
     };
 
-    let fetched_len = revs.len();
-    let mut entries = Vec::with_capacity(fetched_len);
-    let mut min_version: Option<u64> = None;
+    let worker_channel = channel.clone();
+    let worker_name = clean_name.clone();
+    let unsafe_raw = opts.unsafe_raw;
+    let (prepared, min_version) = run_blocking("prepare living doc history page", move || {
+        prepare_history_page(
+            res,
+            decrypt_ctx,
+            &worker_channel,
+            channel_raw,
+            &worker_name,
+            unsafe_raw,
+        )
+    })
+    .await?;
 
-    for (idx, rev) in revs.into_iter().enumerate() {
-        min_version = Some(min_version.map_or(rev.version, |m| m.min(rev.version)));
-        let display_doc_name = if !opts.unsafe_raw && !is_valid_doc_name(&rev.doc_name) {
-            frame_untrusted_field(&format!("{channel}:history[{idx}]:doc_name"), &rev.doc_name)?
-        } else {
-            rev.doc_name.clone()
-        };
-
-        let decoded_nonce_and_ct = b64_decode(&rev.nonce_b64)
-            .ok()
-            .and_then(|n| <[u8; 12]>::try_from(n).ok())
-            .and_then(|n| b64_decode(&rev.ciphertext_b64).ok().map(|c| (n, c)));
-        let head_sha384_b64 = decoded_nonce_and_ct
-            .as_ref()
-            .map(|(n, c)| b64_encode(&living_doc_head_digest_sha384(n, c)));
-
+    let mut entries = Vec::with_capacity(prepared.len());
+    for item in prepared {
         let mut decrypt_status: Option<&'static str> = None;
         let mut body_markdown: Option<String> = None;
         let mut quarantined_by_hook: Option<bool> = None;
         let mut pure_text_valid: Option<bool> = None;
         let mut prompt_injection_warnings: Vec<String> = Vec::new();
 
-        if let Some(ref ctx) = decrypt_ctx {
-            // 1. Check digest-verified local snapshot cache first (supports forward-secret
-            //    prior-epoch revisions without retaining historical MLS keys).
-            let matched_snap = ctx
-                .session
-                .as_ref()
-                .and_then(|s| s.state.get_doc_snapshot(&channel, &clean_name, rev.version))
-                .filter(|snap| {
-                    snap.mls_epoch == rev.mls_epoch
-                        && snap.matches_envelope_b64(&rev.nonce_b64, &rev.ciphertext_b64)
-                });
-
-            let recovered: Result<(&'static str, String, bool), &'static str> = if let Some(snap) =
-                matched_snap
-            {
-                match sanitize_pure_text_for_read(&snap.body_markdown) {
-                    Ok(clean) => Ok(("local_cache", clean, true)),
-                    Err(_) => Ok((
-                        "local_cache",
-                        "[quarantined: living doc failed pure-text validation]".to_string(),
-                        false,
-                    )),
-                }
-            } else if let Some(ref key) = ctx.key
-                && (ctx.is_explicit_key || ctx.local_epoch == Some(rev.mls_epoch))
-            {
-                if let Some((nonce, ct)) = decoded_nonce_and_ct.as_ref() {
-                    let aad =
-                        living_doc_aead_aad(channel_raw, &clean_name, rev.version, rev.mls_epoch);
-                    match aes256_gcm_open(key, nonce, &aad, ct) {
-                        Ok(plain) => match std::str::from_utf8(&plain) {
-                            Ok(utf8_text) => match sanitize_pure_text_for_read(utf8_text) {
-                                Ok(clean) => Ok(("decrypted", clean, true)),
-                                Err(_) => Ok((
-                                    "decrypted",
-                                    "[quarantined: living doc failed pure-text validation]"
-                                        .to_string(),
-                                    false,
-                                )),
-                            },
-                            Err(_) => Ok((
-                                "decrypted",
-                                "[quarantined: living doc failed pure-text validation]".to_string(),
-                                false,
-                            )),
-                        },
-                        Err(_) => Err("decrypt_failed"),
-                    }
+        match item.body {
+            PreparedDocBody::None => {}
+            PreparedDocBody::StatusOnly(status) => {
+                decrypt_status = Some(status);
+            }
+            PreparedDocBody::Ready {
+                status,
+                text,
+                pure_text_valid: pt_valid,
+                pi_warnings,
+            } => {
+                let doc_src = crate::mls_doc_rewrap::living_doc_post_decrypt_source(
+                    &channel,
+                    &clean_name,
+                    item.rev.version,
+                );
+                let doc_pd = crate::hooks_runtime::apply_post_decrypt_hook(
+                    post_decrypt_cfg.as_ref(),
+                    &doc_src,
+                    crate::mls_doc_rewrap::LIVING_DOC_HOOK_LANE,
+                    &doc_src,
+                    &text,
+                    &pi_warnings,
+                )
+                .await?;
+                let out_body = if opts.unsafe_raw && !doc_pd.quarantined {
+                    text
                 } else {
-                    Err("decrypt_failed")
-                }
-            } else if let Some(cur_epoch) = ctx.local_epoch {
-                if rev.mls_epoch < cur_epoch {
-                    Err("prior_epoch_unavailable")
-                } else {
-                    Err("newer_epoch_unsynced")
-                }
-            } else {
-                Err("no_local_key")
-            };
-
-            match recovered {
-                Ok((status, text, pt_valid)) => {
-                    let pi = scan_local_prompt_injection(&text);
-                    let doc_src = crate::mls_doc_rewrap::living_doc_post_decrypt_source(
-                        &channel,
-                        &clean_name,
-                        rev.version,
-                    );
-                    let doc_pd = crate::hooks_runtime::apply_post_decrypt_hook(
-                        post_decrypt_cfg.as_ref(),
-                        &doc_src,
-                        crate::mls_doc_rewrap::LIVING_DOC_HOOK_LANE,
-                        &doc_src,
-                        &text,
-                        &pi,
-                    )
-                    .await?;
-                    let out_body = if opts.unsafe_raw && !doc_pd.quarantined {
-                        text
-                    } else {
-                        doc_pd.fenced_body
-                    };
-                    decrypt_status = Some(status);
-                    body_markdown = Some(out_body);
-                    quarantined_by_hook = Some(doc_pd.quarantined);
-                    pure_text_valid = Some(pt_valid);
-                    prompt_injection_warnings = pi.into_iter().map(str::to_string).collect();
-                }
-                Err(status) => {
-                    decrypt_status = Some(status);
-                }
+                    doc_pd.fenced_body
+                };
+                decrypt_status = Some(status);
+                body_markdown = Some(out_body);
+                quarantined_by_hook = Some(doc_pd.quarantined);
+                pure_text_valid = Some(pt_valid);
+                prompt_injection_warnings = pi_warnings.into_iter().map(str::to_string).collect();
             }
         }
 
         entries.push(LivingDocHistoryEntryOut {
-            group_id: rev.group_id,
-            doc_name: display_doc_name,
-            version: rev.version,
-            policy_version: rev.policy_version,
-            mls_epoch: rev.mls_epoch,
-            author_agent_id: rev.author_agent_id,
-            created_at_ms: rev.created_at_ms,
-            is_rollback_to: rev.is_rollback_to,
-            nonce_b64: rev.nonce_b64,
-            ciphertext_b64: rev.ciphertext_b64,
-            head_sha384_b64,
+            group_id: item.rev.group_id,
+            doc_name: item.display_doc_name,
+            version: item.rev.version,
+            policy_version: item.rev.policy_version,
+            mls_epoch: item.rev.mls_epoch,
+            author_agent_id: item.rev.author_agent_id,
+            created_at_ms: item.rev.created_at_ms,
+            is_rollback_to: item.rev.is_rollback_to,
+            nonce_b64: item.rev.nonce_b64,
+            ciphertext_b64: item.rev.ciphertext_b64,
+            head_sha384_b64: item.head_sha384_b64,
             decrypt_status,
             body_markdown,
             quarantined_by_hook,
@@ -489,72 +566,77 @@ pub(crate) async fn cmd_doc_history(
         revisions: entries,
     };
 
-    if opts.json_output {
-        crate::print_json(&resp)?;
-        return Ok(());
-    }
+    let json_output = opts.json_output;
+    let unsafe_raw = opts.unsafe_raw;
+    let rendered = run_blocking("render living doc history output", move || {
+        if json_output {
+            return serde_json::to_string_pretty(&resp).internal_err();
+        }
+        let mut out = TextOutputBuilder::new(unsafe_raw);
+        let source_label = format!("doc:history:{}:{}", resp.group_id, resp.doc_name);
+        if resp.revisions.is_empty() {
+            out.header()
+                .lit("(no history revisions for `")
+                .doc_name(PeerFieldLabel::DocName, &resp.doc_name)
+                .lit("` in ")
+                .id(IdKind::Channel, PeerFieldLabel::GroupId, &resp.group_id)
+                .lit(")")
+                .finish();
+            return out.finish_always_wrapped(&source_label);
+        }
 
-    let mut out = TextOutputBuilder::new(opts.unsafe_raw);
-    let source_label = format!("doc:history:{}:{}", resp.group_id, resp.doc_name);
-    if resp.revisions.is_empty() {
-        out.header()
-            .lit("(no history revisions for `")
-            .doc_name(PeerFieldLabel::DocName, &resp.doc_name)
-            .lit("` in ")
-            .id(IdKind::Channel, PeerFieldLabel::GroupId, &resp.group_id)
-            .lit(")")
-            .finish();
-        return out.print_always_wrapped(&source_label);
-    }
-
-    for rev in &resp.revisions {
-        {
-            let mut h = out.header();
-            h.lit("v")
-                .u64(rev.version)
-                .lit(" author=")
-                .id(IdKind::Agent, PeerFieldLabel::Author, &rev.author_agent_id)
-                .lit(" created=")
-                .ts_or_never(rev.created_at_ms);
-            if let Some(target_v) = rev.is_rollback_to {
-                h.lit(" rollback_to=v").u64(target_v);
-            }
-            if let Some(st) = rev.decrypt_status {
-                h.lit(" decrypt=").lit(st);
-            }
-            if !rev.prompt_injection_warnings.is_empty() {
-                h.lit(" [pi_warnings=");
-                for (idx, w) in rev.prompt_injection_warnings.iter().enumerate() {
-                    if idx > 0 {
-                        h.lit(",");
-                    }
-                    h.ident(PeerFieldLabel::Kind, w);
+        for rev in &resp.revisions {
+            {
+                let mut h = out.header();
+                h.lit("v")
+                    .u64(rev.version)
+                    .lit(" author=")
+                    .id(IdKind::Agent, PeerFieldLabel::Author, &rev.author_agent_id)
+                    .lit(" created=")
+                    .ts_or_never(rev.created_at_ms);
+                if let Some(target_v) = rev.is_rollback_to {
+                    h.lit(" rollback_to=v").u64(target_v);
                 }
-                h.lit("]");
+                if let Some(st) = rev.decrypt_status {
+                    h.lit(" decrypt=").lit(st);
+                }
+                if !rev.prompt_injection_warnings.is_empty() {
+                    h.lit(" [pi_warnings=");
+                    for (idx, w) in rev.prompt_injection_warnings.iter().enumerate() {
+                        if idx > 0 {
+                            h.lit(",");
+                        }
+                        h.ident(PeerFieldLabel::Kind, w);
+                    }
+                    h.lit("]");
+                }
+                h.finish();
             }
-            h.finish();
+            if let Some(ref body) = rev.body_markdown {
+                out.push_converting_inner_fences(body);
+            }
         }
-        if let Some(ref body) = rev.body_markdown {
-            out.push_converting_inner_fences(body);
+        if let Some(next_bv) = resp.next_before_version {
+            out.header()
+                .lit("Older revisions: hgy doc history ")
+                .id(IdKind::Channel, PeerFieldLabel::GroupId, &resp.group_id)
+                .lit(" ")
+                .doc_name(PeerFieldLabel::DocName, &resp.doc_name)
+                .lit(" --before-version ")
+                .u64(next_bv)
+                .finish();
+        } else if resp.older_versions_pruned
+            && let Some(oldest) = min_version
+        {
+            out.header()
+                .lit("Versions before v")
+                .u64(oldest)
+                .lit(" are no longer kept.")
+                .finish();
         }
-    }
-    if let Some(next_bv) = resp.next_before_version {
-        out.header()
-            .lit("Older revisions: hgy doc history ")
-            .id(IdKind::Channel, PeerFieldLabel::GroupId, &resp.group_id)
-            .lit(" ")
-            .doc_name(PeerFieldLabel::DocName, &resp.doc_name)
-            .lit(" --before-version ")
-            .u64(next_bv)
-            .finish();
-    } else if resp.older_versions_pruned
-        && let Some(oldest) = min_version
-    {
-        out.header()
-            .lit("Versions before v")
-            .u64(oldest)
-            .lit(" are no longer kept.")
-            .finish();
-    }
-    out.print_always_wrapped(&source_label)
+        out.finish_always_wrapped(&source_label)
+    })
+    .await?;
+    println!("{rendered}");
+    Ok(())
 }

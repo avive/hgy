@@ -23,7 +23,7 @@ use crate::sender_statement::{
 };
 use crate::text_fence::{PeerFieldLabel, SanitizedPeerText, TextOutputBuilder};
 use crate::{GlobalOpts, keystore_err};
-use bba_crypto::{SavedDeviceSealSignItem, open_dm_request};
+use bba_crypto::{SavedDeviceSealSignItem, open_dm_request, sealed_copy_sha384};
 use bba_proto::{
     CipherSuiteId, DmListResponseDto, DmStatus, DmViewDto, ErrorCode, IdKind, b64_decode,
     format_typed_id, parse_typed_id,
@@ -177,6 +177,12 @@ pub async fn open_dm_openings_batch_in_worker(
                     )
                     .ok()
                     .map(Zeroizing::new)?;
+                    let digest_sha384 = sealed_copy_sha384(&SavedDeviceSealSignItem {
+                        device_id: item.device_id,
+                        cipher_suite: item.suite,
+                        encapsulated_key: &key,
+                        ciphertext: &text,
+                    });
                     Some(OpenedDmBatchItem {
                         initiator_agent_id: item.initiator_agent_id,
                         recipient_agent_id: item.recipient_agent_id,
@@ -185,6 +191,7 @@ pub async fn open_dm_openings_batch_in_worker(
                             suite: item.suite,
                             key,
                             text,
+                            digest_sha384,
                         },
                         plain,
                     })
@@ -390,6 +397,9 @@ pub struct OwnDmCopy {
     pub suite: CipherSuiteId,
     pub key: Vec<u8>,
     pub text: Vec<u8>,
+    /// SHA-384 digest of this sealed copy, computed inside the open worker so
+    /// [`check_dm_request`] does not hash sealed copies on the Tokio async thread.
+    pub digest_sha384: [u8; 48],
 }
 
 impl OwnDmCopy {
@@ -417,16 +427,6 @@ impl OwnDmCopy {
         }
     }
 
-    pub(crate) fn of(dm: &DmViewDto, own_device_id: Option<&str>) -> Option<Self> {
-        let (device_id, suite, key, text) = Self::raw_seal_fields(dm, own_device_id)?;
-        Some(Self {
-            device_id,
-            suite,
-            key: b64_decode(key).ok()?,
-            text: b64_decode(text).ok()?,
-        })
-    }
-
     /// Check the statement of the DM's initiator about this copy.
     pub(crate) async fn check_sender(
         &self,
@@ -435,13 +435,14 @@ impl OwnDmCopy {
         dm: &DmViewDto,
         agents: (u64, u64),
     ) -> Result<SenderCheck, CliError> {
-        let opened = SavedDeviceSealSignItem {
-            device_id: self.device_id,
-            cipher_suite: self.suite,
-            encapsulated_key: &self.key,
-            ciphertext: &self.text,
-        };
-        check_dm_request(ctx, signers, dm.sender_proof.as_ref(), agents, &opened).await
+        check_dm_request(
+            ctx,
+            signers,
+            dm.sender_proof.as_ref(),
+            agents,
+            self.digest_sha384,
+        )
+        .await
     }
 }
 

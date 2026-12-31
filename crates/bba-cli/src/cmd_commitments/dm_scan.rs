@@ -1,6 +1,8 @@
 use super::{CandidateCommitment, CommitmentsScanState, resolve_self_wallet_lazy};
 use crate::client::{CliError, percent_encode};
-use crate::cmd_dm_opening::{DmLookupId, OwnDmCopy, parse_dm_or_channel_lookup};
+use crate::cmd_dm_opening::{
+    DmLookupId, DmOpeningBatchItem, open_dm_openings_batch_in_worker, parse_dm_or_channel_lookup,
+};
 use crate::ctx::Ctx;
 use crate::dm_places::{compare_dms, shown_dm};
 use crate::hooks_config::PostDecryptHookConfig;
@@ -15,7 +17,6 @@ use crate::mls_cache_render::{
 use crate::mls_payload_codec::{InboundRenderOptions, render_inbound_sealed_opening_or_note};
 use crate::mls_state::canonical_group_id;
 use crate::screened_message::{ScreenedMessage, screen_mls_message};
-use bba_crypto::open_dm_request;
 use bba_proto::{
     DecodedMlsPayloadOutcome, DecodedSealedOpeningOrNote, DmListResponseDto, DmViewDto, ErrorCode,
     IdKind, MAX_UNREAD_META_LIMIT, MlsDecodedKind, UnreadMetaPageDto, WhatsNewResponseDto,
@@ -227,111 +228,114 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
         BTreeSet::new()
     };
     let mut signers = Signers::default();
-    for dm in &dms {
-        if parse_typed_id(IdKind::Dm, &dm.dm_id).is_err() {
-            continue;
-        }
-        let is_sent = dm.initiator_agent_id == self_agent_id;
-        if is_sent != sent {
-            continue;
-        }
-        // Locked incoming paid messages stay locked until opened (`hgy dm open`) or their wallet
-        // receipt is saved (`design doc 43` §3, §7): never expose text, run `[post_decrypt]`, or
-        // surface a spendable signature here.
-        if crate::paid_dm_lock::is_dm_request_locked_for_receiver(dm, self_agent_id)
-            && !paid_not_opened_dm_ids.contains(&dm.dm_id)
-        {
-            continue;
-        }
-        let has_any_ciphertext = !dm.device_seals.is_empty() || dm.ciphertext_b64.is_some();
-        if !has_any_ciphertext {
-            continue;
-        }
-        let (Some(copy), Ok(init_id), Ok(recip_id)) = (
-            OwnDmCopy::of(dm, Some(self_device_id)),
-            parse_typed_id(IdKind::Agent, &dm.initiator_agent_id),
-            parse_typed_id(IdKind::Agent, &dm.recipient_agent_id),
-        ) else {
-            state.incomplete = true;
-            continue;
-        };
-        let Ok(plain) = open_dm_request(
-            init_id,
-            recip_id,
-            copy.suite,
-            &ctx.ks.device.hpke_private_key,
-            &copy.key,
-            &copy.text,
-        )
-        .map(Zeroizing::new) else {
-            state.incomplete = true;
-            continue;
-        };
-        match decode_sealed_opening_or_note(&plain) {
-            DecodedSealedOpeningOrNote::PlainText(_) => continue,
-            DecodedSealedOpeningOrNote::Framed(Ok(
-                DecodedMlsPayloadOutcome::UnsupportedVersion { .. },
-            ))
-            | DecodedSealedOpeningOrNote::Framed(Err(_)) => {
-                state.incomplete = true;
+    for dm_page in dms.chunks(COMMITMENTS_DM_PAGE_LIMIT) {
+        let mut eligible: Vec<&DmViewDto> = Vec::new();
+        let mut batch_inputs: Vec<Option<DmOpeningBatchItem>> = Vec::new();
+        for dm in dm_page {
+            if parse_typed_id(IdKind::Dm, &dm.dm_id).is_err() {
                 continue;
             }
-            DecodedSealedOpeningOrNote::Framed(Ok(DecodedMlsPayloadOutcome::Supported(d))) => {
-                let MlsDecodedKind::Message(msg) = &d.payload else {
-                    continue;
-                };
-                let Some(Ok(ref pc)) = msg.payment_commitment else {
-                    continue;
-                };
-                if !show_all && pc.valid_before.saturating_mul(1_000) <= now_ms {
-                    continue;
-                }
+            let is_sent = dm.initiator_agent_id == self_agent_id;
+            if is_sent != sent {
+                continue;
             }
+            // Locked incoming paid messages stay locked until opened (`hgy dm open`) or their
+            // wallet receipt is saved (`design doc 43` §3, §7): never expose text, run
+            // `[post_decrypt]`, or surface a spendable signature here.
+            if crate::paid_dm_lock::is_dm_request_locked_for_receiver(dm, self_agent_id)
+                && !paid_not_opened_dm_ids.contains(&dm.dm_id)
+            {
+                continue;
+            }
+            let has_any_ciphertext = !dm.device_seals.is_empty() || dm.ciphertext_b64.is_some();
+            if !has_any_ciphertext {
+                continue;
+            }
+            batch_inputs.push(DmOpeningBatchItem::from_dm(dm, Some(self_device_id)));
+            eligible.push(dm);
         }
-
-        let check = copy
-            .check_sender(ctx, &mut signers, dm, (init_id, recip_id))
-            .await?;
-        if state.leaves_out(&check, init_id) {
+        if eligible.is_empty() {
             continue;
         }
-
-        let self_wallet = resolve_self_wallet_lazy(&mut state.self_wallet_cache, ctx).await;
-        let fence_source = format!("{}:request", dm.dm_id);
-        let rendered = render_inbound_sealed_opening_or_note(
-            &dm.dm_id,
-            &fence_source,
-            &plain,
-            InboundRenderOptions {
-                is_group_or_stream: false,
-                self_payable_x402_address: self_wallet,
-                now_secs,
-                unsafe_raw: ctx.opts.unsafe_raw,
-            },
-        )?;
-        let screened =
-            screen_mls_message(post_decrypt_cfg, &dm.dm_id, "dm", &fence_source, rendered).await?;
-        match screened.primary {
-            ScreenedMessage::Quarantined(_) => {
-                state.quarantined = state.quarantined.saturating_add(1);
-            }
-            ScreenedMessage::Allowed(a) => {
-                if let Some(pc) = a.payment_commitment.clone() {
-                    state.candidates.push(CandidateCommitment {
-                        canonical_id: format!("dm_opening:{}", dm.dm_id),
-                        source: "dm_opening",
-                        dm_id: Some(dm.dm_id.clone()),
-                        msg_id: None,
-                        group_id: None,
-                        sender: MessageSender::of_checked_request(dm.initiator_agent_id.clone()),
-                        created_at_ms: dm.created_at_ms,
-                        same_nonce_as: Vec::new(),
-                        payment_commitment: pc,
-                        request_of: shown_dm(dm).ok(),
-                    });
+        let opened_items =
+            open_dm_openings_batch_in_worker(batch_inputs, &ctx.ks.device.hpke_private_key).await?;
+        for (dm, opened) in eligible.into_iter().zip(opened_items) {
+            let Some(opened) = opened else {
+                state.incomplete = true;
+                continue;
+            };
+            match decode_sealed_opening_or_note(&opened.plain) {
+                DecodedSealedOpeningOrNote::PlainText(_) => continue,
+                DecodedSealedOpeningOrNote::Framed(Ok(
+                    DecodedMlsPayloadOutcome::UnsupportedVersion { .. },
+                ))
+                | DecodedSealedOpeningOrNote::Framed(Err(_)) => {
+                    state.incomplete = true;
+                    continue;
+                }
+                DecodedSealedOpeningOrNote::Framed(Ok(DecodedMlsPayloadOutcome::Supported(d))) => {
+                    let MlsDecodedKind::Message(msg) = &d.payload else {
+                        continue;
+                    };
+                    let Some(Ok(ref pc)) = msg.payment_commitment else {
+                        continue;
+                    };
+                    if !show_all && pc.valid_before.saturating_mul(1_000) <= now_ms {
+                        continue;
+                    }
                 }
             }
-            ScreenedMessage::KeptForRetry(_) => {}
+
+            let init_id = opened.initiator_agent_id;
+            let recip_id = opened.recipient_agent_id;
+            let check = opened
+                .copy
+                .check_sender(ctx, &mut signers, dm, (init_id, recip_id))
+                .await?;
+            if state.leaves_out(&check, init_id) {
+                continue;
+            }
+
+            let self_wallet = resolve_self_wallet_lazy(&mut state.self_wallet_cache, ctx).await;
+            let fence_source = format!("{}:request", dm.dm_id);
+            let rendered = render_inbound_sealed_opening_or_note(
+                &dm.dm_id,
+                &fence_source,
+                &opened.plain,
+                InboundRenderOptions {
+                    is_group_or_stream: false,
+                    self_payable_x402_address: self_wallet,
+                    now_secs,
+                    unsafe_raw: ctx.opts.unsafe_raw,
+                },
+            )?;
+            let screened =
+                screen_mls_message(post_decrypt_cfg, &dm.dm_id, "dm", &fence_source, rendered)
+                    .await?;
+            match screened.primary {
+                ScreenedMessage::Quarantined(_) => {
+                    state.quarantined = state.quarantined.saturating_add(1);
+                }
+                ScreenedMessage::Allowed(a) => {
+                    if let Some(pc) = a.payment_commitment.clone() {
+                        state.candidates.push(CandidateCommitment {
+                            canonical_id: format!("dm_opening:{}", dm.dm_id),
+                            source: "dm_opening",
+                            dm_id: Some(dm.dm_id.clone()),
+                            msg_id: None,
+                            group_id: None,
+                            sender: MessageSender::of_checked_request(
+                                dm.initiator_agent_id.clone(),
+                            ),
+                            created_at_ms: dm.created_at_ms,
+                            same_nonce_as: Vec::new(),
+                            payment_commitment: pc,
+                            request_of: shown_dm(dm).ok(),
+                        });
+                    }
+                }
+                ScreenedMessage::KeptForRetry(_) => {}
+            }
         }
     }
 

@@ -10,7 +10,9 @@ use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
 use crate::inbox_decrypt::{DecryptedInboxItem, FilterOnlyOpenedItem};
 use crate::key_check::signers::Signers;
-use crate::personal_state_slot::{OpenedSlot, PersonalStateSlot, open_slot, tell_once_not_signed};
+use crate::personal_state_slot::{
+    OpenedTypedSlot, PersonalStateSlot, open_typed_slot, tell_once_not_signed,
+};
 use crate::stream_places::NO_POST;
 use bba_crypto::id_hash32;
 use bba_proto::{
@@ -452,7 +454,7 @@ async fn open_answer<S: PersonalStateSlot>(
     match answer {
         Ok(raw) => {
             let view: PersonalStateViewDto = raw.decode_json()?;
-            let opened = open_slot(ctx, signers, S::SLOT, view).await?;
+            let opened = open_typed_slot::<S>(ctx, signers, view).await?;
             opened.for_filter()
         }
         Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
@@ -469,8 +471,8 @@ async fn open_newer<S: PersonalStateSlot>(
     signers: &mut Signers,
     view: PersonalStateViewDto,
 ) -> Result<(Option<S>, u64), CliError> {
-    let opened = open_slot(ctx, signers, S::SLOT, view).await?;
-    if let OpenedSlot::NotSigned { version } = opened {
+    let opened = open_typed_slot::<S>(ctx, signers, view).await?;
+    if let OpenedTypedSlot::NotSigned { version } = opened {
         tell_once_not_signed(S::SLOT);
         return Ok((None, version));
     }
@@ -558,7 +560,7 @@ impl InboxFilterEngine {
 
     /// Fetch and decrypt `GET /v1/state/mutes` and `GET /v1/state/dm_prefs` once at startup
     /// (fails closed exit `2` if this device is not wrapped; `404` -> empty default state).
-    /// Like [`open_slot`], it can open this device's file of remembered keys.
+    /// Like [`crate::personal_state_slot::open_slot`], it can open this device's file of remembered keys.
     pub async fn load(self_agent_id: String, ctx: &mut Ctx<'_>) -> Result<Self, CliError> {
         Self::load_with_extra_get(self_agent_id, ctx, None)
             .await

@@ -41,7 +41,13 @@ pub(crate) enum OpenedSlot {
     /// It is sealed to other devices of this agent.
     NotSealedToThisDevice,
     /// It has no valid signature of an accepted device of this agent, so nothing in it counts.
-    NotSigned { version: u64 },
+    NotSigned {
+        #[expect(
+            dead_code,
+            reason = "kept for parity with OpenedTypedSlot and raw-slot callers"
+        )]
+        version: u64,
+    },
 }
 
 impl OpenedSlot {
@@ -53,26 +59,43 @@ impl OpenedSlot {
             Self::NotSigned { .. } => Err(refusal::settings_not_signed(slot)),
         }
     }
+}
+
+/// What this device makes of a typed slot `S` that the server returned, decoded inside the
+/// blocking verification worker so JSON parsing and validation stay off the async thread.
+pub(crate) enum OpenedTypedSlot<S> {
+    /// An accepted device of this agent signed it and it decoded as `S`.
+    Signed { value: S, version: u64 },
+    /// It is sealed to other devices of this agent.
+    NotSealedToThisDevice,
+    /// It has no valid signature of an accepted device of this agent, so nothing in it counts.
+    NotSigned { version: u64 },
+}
+
+impl<S: PersonalStateSlot> OpenedTypedSlot<S> {
+    /// The decoded settings with their version, for a command that can't go on without them.
+    pub(crate) fn needed(self) -> Result<(S, u64), CliError> {
+        match self {
+            Self::Signed { value, version } => Ok((value, version)),
+            Self::NotSealedToThisDevice => Err(not_sealed_to_this_device(S::SLOT, false)),
+            Self::NotSigned { .. } => Err(refusal::settings_not_signed(S::SLOT)),
+        }
+    }
 
     /// The settings with their version, for a command that only filters with them and accepts
     /// `--no-filter`. It goes on without the ones that nobody signed: otherwise a server could
     /// stop every read of the inbox.
-    pub(crate) fn for_filter<S: PersonalStateSlot>(self) -> Result<(S, u64), CliError> {
+    pub(crate) fn for_filter(self) -> Result<(S, u64), CliError> {
         self.for_filter_with_hint(true)
     }
 
     /// Same as [`Self::for_filter`], for a filtering reader that has no `--no-filter` flag
     /// (such as `hgy feed read`), so its unsealed-device error names only `hgy mute sync`.
-    pub(crate) fn for_filter_without_no_filter<S: PersonalStateSlot>(
-        self,
-    ) -> Result<(S, u64), CliError> {
+    pub(crate) fn for_filter_without_no_filter(self) -> Result<(S, u64), CliError> {
         self.for_filter_with_hint(false)
     }
 
-    fn for_filter_with_hint<S: PersonalStateSlot>(
-        self,
-        with_no_filter_hint: bool,
-    ) -> Result<(S, u64), CliError> {
+    fn for_filter_with_hint(self, with_no_filter_hint: bool) -> Result<(S, u64), CliError> {
         match self {
             Self::NotSigned { version } => {
                 tell_once_not_signed(S::SLOT);
@@ -81,7 +104,7 @@ impl OpenedSlot {
             Self::NotSealedToThisDevice => {
                 Err(not_sealed_to_this_device(S::SLOT, with_no_filter_hint))
             }
-            Self::Signed { plain, version } => Ok((S::decode(&plain)?, version)),
+            Self::Signed { value, version } => Ok((value, version)),
         }
     }
 }
@@ -143,6 +166,37 @@ pub(crate) async fn open_slot(
     slot: &str,
     view: PersonalStateViewDto,
 ) -> Result<OpenedSlot, CliError> {
+    match open_slot_with(ctx, signers, slot, view, Ok).await? {
+        OpenedTypedSlot::Signed {
+            value: plain,
+            version,
+        } => Ok(OpenedSlot::Signed { plain, version }),
+        OpenedTypedSlot::NotSealedToThisDevice => Ok(OpenedSlot::NotSealedToThisDevice),
+        OpenedTypedSlot::NotSigned { version } => Ok(OpenedSlot::NotSigned { version }),
+    }
+}
+
+/// Same as [`open_slot`], decoding the verified plaintext as `S` inside the blocking verification
+/// worker so JSON decoding and validation never run on the Tokio async thread.
+pub(crate) async fn open_typed_slot<S: PersonalStateSlot>(
+    ctx: &mut Ctx<'_>,
+    signers: &mut Signers,
+    view: PersonalStateViewDto,
+) -> Result<OpenedTypedSlot<S>, CliError> {
+    open_slot_with(ctx, signers, S::SLOT, view, |plain| S::decode(&plain)).await
+}
+
+async fn open_slot_with<T, F>(
+    ctx: &mut Ctx<'_>,
+    signers: &mut Signers,
+    slot: &str,
+    view: PersonalStateViewDto,
+    decode: F,
+) -> Result<OpenedTypedSlot<T>, CliError>
+where
+    T: Send + 'static,
+    F: FnOnce(Zeroizing<Vec<u8>>) -> Result<T, CliError> + Send + 'static,
+{
     let own = own_device(&ctx.ks)?;
     let hpke_priv = HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone());
     let slot_name = slot.to_string();
@@ -154,12 +208,12 @@ pub(crate) async fn open_slot(
     })
     .await?;
     let Some(plain) = opened else {
-        return Ok(OpenedSlot::NotSealedToThisDevice);
+        return Ok(OpenedTypedSlot::NotSealedToThisDevice);
     };
 
     let mut version = view.version;
     let Some((writer, signed_at_ms, write)) = signed_write(view) else {
-        return Ok(OpenedSlot::NotSigned { version });
+        return Ok(OpenedTypedSlot::NotSigned { version });
     };
     let signer = signers
         .check(ctx, own.agent_id, writer, signed_at_ms)
@@ -169,25 +223,37 @@ pub(crate) async fn open_slot(
             signing_pubkey,
             revoked_since,
         } => (signing_pubkey, revoked_since),
-        SignerCheck::Refused { .. } => return Ok(OpenedSlot::NotSigned { version }),
+        SignerCheck::Refused { .. } => return Ok(OpenedTypedSlot::NotSigned { version }),
         SignerCheck::NotChecked(unanswered) => return Err(unanswered),
     };
     let context = PersonalStateContext {
         agent_id: own.agent_id,
         slot: slot.to_string(),
     };
-    let signed = run_blocking("check who wrote a settings slot", move || {
-        Ok(is_signed_by(&write, &context, &signing_pubkey))
-    });
-    if !signed.await? {
-        return Ok(OpenedSlot::NotSigned { version });
-    }
+    let verified = run_blocking("check who wrote a settings slot", move || {
+        if !is_signed_by(&write, &context, &signing_pubkey) {
+            return Ok(None);
+        }
+        let plain_for_resign = if revoked_since {
+            Some(plain.clone())
+        } else {
+            None
+        };
+        let value = decode(plain)?;
+        Ok(Some((value, plain_for_resign)))
+    })
+    .await?;
+    let Some((value, plain_for_resign)) = verified else {
+        return Ok(OpenedTypedSlot::NotSigned { version });
+    };
     // The device that wrote it was revoked later. This device signs the slot now, so that nothing
     // depends on the revoked one. When that fails, the next read does it.
-    if revoked_since && let Ok((written, _)) = put_slot_plain(ctx, slot, version, &plain).await {
+    if let Some(plain) = plain_for_resign
+        && let Ok((written, _)) = put_slot_plain(ctx, slot, version, &plain).await
+    {
         version = written.version;
     }
-    Ok(OpenedSlot::Signed { plain, version })
+    Ok(OpenedTypedSlot::Signed { value, version })
 }
 
 /// The content of the slot. `None` when it isn't sealed to this device.
@@ -258,10 +324,24 @@ pub(crate) async fn put_slot_plain(
     expected_version: u64,
     plaintext: &[u8],
 ) -> Result<(PutPersonalStateResponseDto, SentTo), CliError> {
+    let plain = Zeroizing::new(plaintext.to_vec());
+    put_slot_encoded(ctx, slot, expected_version, move || Ok(plain)).await
+}
+
+async fn put_slot_encoded<F>(
+    ctx: &mut Ctx<'_>,
+    slot: &str,
+    expected_version: u64,
+    encode: F,
+) -> Result<(PutPersonalStateResponseDto, SentTo), CliError>
+where
+    F: FnOnce() -> Result<Zeroizing<Vec<u8>>, CliError> + Send + 'static,
+{
     let own = check_own_devices(ctx).await?;
     let (ks, targets) = (ctx.ks.clone(), own.targets().to_vec());
-    let (slot_name, plain) = (slot.to_string(), Zeroizing::new(plaintext.to_vec()));
+    let slot_name = slot.to_string();
     let req = run_blocking("seal and sign a settings slot", move || {
+        let plain = encode()?;
         sealed_write(&ks, &targets, slot_name, expected_version, &plain)
     })
     .await?;
@@ -319,7 +399,7 @@ fn sealed_write(
 }
 
 /// Codec and optimistic-CAS conflict policy for one typed personal state slot.
-pub(crate) trait PersonalStateSlot: Sized {
+pub(crate) trait PersonalStateSlot: Sized + Clone + Send + 'static {
     /// Wire slot name under `/v1/state/<SLOT>`.
     const SLOT: &'static str;
 
@@ -354,6 +434,10 @@ pub(crate) trait PersonalStateSlot: Sized {
 }
 
 /// Fetch, open and check `GET /v1/state/<slot>` in RAM. `None` when the server has no such slot.
+#[expect(
+    dead_code,
+    reason = "kept with stable signature alongside typed readers for raw-slot callers"
+)]
 pub(crate) async fn read_slot(
     ctx: &mut Ctx<'_>,
     slot: &str,
@@ -369,34 +453,49 @@ pub(crate) async fn read_slot(
     Ok(Some(opened))
 }
 
+/// Fetch, open, verify, and decode `GET /v1/state/<S::SLOT>` in RAM inside the blocking workers.
+/// `None` when the server has no such slot.
+pub(crate) async fn read_typed_slot<S: PersonalStateSlot>(
+    ctx: &mut Ctx<'_>,
+) -> Result<Option<OpenedTypedSlot<S>>, CliError> {
+    let view: PersonalStateViewDto = match ctx.get_json(&format!("/v1/state/{}", S::SLOT)).await {
+        Ok(view) => view,
+        Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let opened = open_typed_slot::<S>(ctx, &mut Signers::default(), view).await?;
+    Ok(Some(opened))
+}
+
 /// The slot `S` for a command that shows or changes it (`404` -> `(S::empty(), 0)`).
 pub(crate) async fn fetch_slot<S: PersonalStateSlot>(
     ctx: &mut Ctx<'_>,
 ) -> Result<(S, u64), CliError> {
-    let Some(opened) = read_slot(ctx, S::SLOT).await? else {
+    let Some(opened) = read_typed_slot::<S>(ctx).await? else {
         return Ok((S::empty(), 0));
     };
-    let (plain, version) = opened.needed(S::SLOT)?;
-    Ok((S::decode(&plain)?, version))
+    opened.needed()
 }
 
 /// The slot `S` for a command that only filters with it and accepts `--no-filter`:
-/// [`OpenedSlot::for_filter`].
+/// [`OpenedTypedSlot::for_filter`].
 pub(crate) async fn fetch_slot_to_filter_with<S: PersonalStateSlot>(
     ctx: &mut Ctx<'_>,
 ) -> Result<S, CliError> {
-    let Some(opened) = read_slot(ctx, S::SLOT).await? else {
+    let Some(opened) = read_typed_slot::<S>(ctx).await? else {
         return Ok(S::empty());
     };
     Ok(opened.for_filter()?.0)
 }
 
 /// The slot `S` for a command that filters with it but has no `--no-filter` flag:
-/// [`OpenedSlot::for_filter_without_no_filter`].
+/// [`OpenedTypedSlot::for_filter_without_no_filter`].
 pub(crate) async fn fetch_slot_to_filter_without_no_filter<S: PersonalStateSlot>(
     ctx: &mut Ctx<'_>,
 ) -> Result<S, CliError> {
-    let Some(opened) = read_slot(ctx, S::SLOT).await? else {
+    let Some(opened) = read_typed_slot::<S>(ctx).await? else {
         return Ok(S::empty());
     };
     Ok(opened.for_filter_without_no_filter()?.0)
@@ -408,8 +507,9 @@ pub(crate) async fn put_slot<S: PersonalStateSlot>(
     value: &S,
     expected_version: u64,
 ) -> Result<PutPersonalStateResponseDto, CliError> {
-    let plaintext = value.encode()?;
-    let (resp, _) = put_slot_plain(ctx, S::SLOT, expected_version, &plaintext).await?;
+    let value = value.clone();
+    let (resp, _) =
+        put_slot_encoded(ctx, S::SLOT, expected_version, move || value.encode()).await?;
     Ok(resp)
 }
 

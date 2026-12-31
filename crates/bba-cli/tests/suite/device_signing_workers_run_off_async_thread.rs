@@ -17,8 +17,9 @@ use bba_cli::{
 };
 use bba_crypto::{
     AccessPayContext, ChallengeContext, ExternalCommitContext, HpkePublicKey, MultiSignedRequest,
-    PqHpkeBox, SignedRequest, TargetContext, canonical_inner_market_payload_bytes, seal_dm_request,
-    seal_ephemeral_inbox_alert, verify_ml_dsa_87,
+    PqHpkeBox, SavedDeviceSealSignItem, SignedRequest, TargetContext,
+    canonical_inner_market_payload_bytes, seal_dm_request, seal_ephemeral_inbox_alert,
+    sealed_copy_sha384, verify_ml_dsa_87,
 };
 use bba_proto::{
     AccessAdmissionKind, AccessPlaceKind, AuthSessionRequestDto, BASE_MAINNET_CAIP2_NETWORK,
@@ -254,11 +255,12 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     )
     .expect("seal plain DM request");
 
-    let (open_res, returned_enc, returned_ct) = run_on_blocking_pool(
+    let (open_res, returned_enc, returned_ct, copy_sha384) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::DmRequest {
                 initiator_agent_id: init_id,
                 recipient_agent_id: recip_id,
+                sealed_device_id: 9,
             },
             suite,
             Zeroizing::new(ks.device.hpke_private_key.clone()),
@@ -271,18 +273,26 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     .expect("open worker join succeeds");
     assert_eq!(returned_enc, enc);
     assert_eq!(returned_ct, ct);
+    let expected_copy_sha384 = sealed_copy_sha384(&SavedDeviceSealSignItem {
+        device_id: 9,
+        cipher_suite: suite,
+        encapsulated_key: &enc,
+        ciphertext: &ct,
+    });
+    assert_eq!(copy_sha384, Some(expected_copy_sha384));
     let opened = open_res.expect("valid DM request opens");
     assert_eq!(opened.as_slice(), plain_note);
 
     // Tampered ciphertext and wrong participant AAD both stay inner CryptoError (not a worker
-    // failure) while returning enc and ct intact.
+    // failure) while returning enc and ct intact and no digest.
     let mut bad_ct = ct.clone();
     bad_ct[0] ^= 0xFF;
-    let (bad_res, bad_ret_enc, bad_ret_ct) = run_on_blocking_pool(
+    let (bad_res, bad_ret_enc, bad_ret_ct, bad_digest) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::DmRequest {
                 initiator_agent_id: init_id,
                 recipient_agent_id: recip_id,
+                sealed_device_id: 9,
             },
             suite,
             Zeroizing::new(ks.device.hpke_private_key.clone()),
@@ -296,12 +306,14 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     assert!(bad_res.is_err());
     assert_eq!(bad_ret_enc, enc);
     assert_eq!(bad_ret_ct, bad_ct);
+    assert_eq!(bad_digest, None);
 
-    let (wrong_aad_res, _, _) = run_on_blocking_pool(
+    let (wrong_aad_res, _, _, wrong_aad_digest) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::DmRequest {
                 initiator_agent_id: init_id,
                 recipient_agent_id: recip_id + 1,
+                sealed_device_id: 9,
             },
             suite,
             Zeroizing::new(ks.device.hpke_private_key.clone()),
@@ -313,6 +325,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     .await
     .expect("wrong-AAD open still completes worker cleanly");
     assert!(wrong_aad_res.is_err());
+    assert_eq!(wrong_aad_digest, None);
 
     let source_id = format_typed_id(IdKind::Dm, 303);
     let fence_source = format!("dm:{}", format_typed_id(IdKind::Event, 404));
@@ -554,6 +567,15 @@ async fn dm_opening_batch_worker_runs_off_async_thread_and_isolates_failures() {
     assert_eq!(first.copy.device_id, 7);
     assert_eq!(first.copy.key, enc1);
     assert_eq!(first.copy.text, ct1);
+    assert_eq!(
+        first.copy.digest_sha384,
+        sealed_copy_sha384(&SavedDeviceSealSignItem {
+            device_id: 7,
+            cipher_suite: suite,
+            encapsulated_key: &enc1,
+            ciphertext: &ct1,
+        })
+    );
     assert_eq!(first.plain.as_slice(), b"first opening");
     assert!(
         results[1].is_none(),
@@ -592,7 +614,7 @@ async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
         .expect("hpke box")
         .seal_oneshot(&pk, b"bba-listing-relay-v1", &relay_aad, relay_plain)
         .expect("seal listing relay");
-    let (opened_relay, ret_enc, ret_ct) = run_on_blocking_pool(
+    let (opened_relay, ret_enc, ret_ct, relay_digest) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::Oneshot {
                 info: b"bba-listing-relay-v1",
@@ -609,6 +631,7 @@ async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
     .expect("oneshot worker join succeeds");
     assert_eq!(ret_enc, relay_enc);
     assert_eq!(ret_ct, relay_ct);
+    assert_eq!(relay_digest, None);
     assert_eq!(
         opened_relay.expect("valid oneshot opens").as_slice(),
         relay_plain
@@ -616,7 +639,7 @@ async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
 
     let mut bad_relay_ct = relay_ct;
     bad_relay_ct[0] ^= 0xFF;
-    let (bad_relay, _, _) = run_on_blocking_pool(
+    let (bad_relay, _, _, bad_relay_digest) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::Oneshot {
                 info: b"bba-listing-relay-v1",
@@ -632,6 +655,7 @@ async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
     .await
     .expect("tampered oneshot still completes worker cleanly");
     assert!(bad_relay.is_err());
+    assert_eq!(bad_relay_digest, None);
 
     // 2. Sealed inbox alert opens off the async thread and preserves inner CryptoError on wrong AAD.
     let alert_aad = b"bba:inbox:agt_0000000000001:social:evt_0000000000001".to_vec();
@@ -643,7 +667,7 @@ async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
         Zeroizing::new(alert_plain.to_vec()),
     )
     .expect("seal alert");
-    let (opened_alert, _, _) = run_on_blocking_pool(
+    let (opened_alert, _, _, alert_digest) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::SealedAlert {
                 aad: alert_aad.clone(),
@@ -657,12 +681,13 @@ async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
     )
     .await
     .expect("alert worker join succeeds");
+    assert_eq!(alert_digest, None);
     assert_eq!(
         opened_alert.expect("valid alert opens").as_slice(),
         alert_plain
     );
 
-    let (wrong_alert_aad, _, _) = run_on_blocking_pool(
+    let (wrong_alert_aad, _, _, wrong_alert_digest) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::SealedAlert {
                 aad: b"bba:inbox:agt_0000000000001:social:evt_wrong".to_vec(),
@@ -677,6 +702,7 @@ async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
     .await
     .expect("wrong-AAD alert still completes worker cleanly");
     assert!(wrong_alert_aad.is_err());
+    assert_eq!(wrong_alert_digest, None);
 
     // 3. Inner market ML-DSA-87 sender verification runs off the async thread for valid and bad sigs.
     let signer = ks.device_signer().expect("device signer");

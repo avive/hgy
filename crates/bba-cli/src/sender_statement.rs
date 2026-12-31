@@ -272,20 +272,20 @@ fn push_words(out: &mut TextOutputBuilder, stays_unread: bool, sender: &str) {
         .finish();
 }
 
-/// Checks the statement of a DM request: the copy that this device opened is one of those that the
-/// statement names, and an accepted device of the sender signed that list. `opened` has device ID 0
-/// when the request had one envelope and no device copies.
+/// Checks the statement of a DM request: `opened_copy_sha384` (the SHA-384 digest of the copy
+/// that this device opened, computed in the blocking open worker) is one of those that the
+/// statement names, and an accepted device of the sender signed that list.
 pub(crate) async fn check_dm_request(
     ctx: &mut Ctx<'_>,
     signers: &mut Signers,
     statement: Option<&SenderProofDto>,
     (sender, recipient_agent_id): (u64, u64),
-    opened: &SavedDeviceSealSignItem<'_>,
+    opened_copy_sha384: [u8; 48],
 ) -> Result<SenderCheck, CliError> {
     let Some(statement) = statement else {
         return Ok(SenderCheck::NoStatement);
     };
-    let Some(copies) = named_copies(statement, &[sealed_copy_sha384(opened)]) else {
+    let Some(copies) = named_copies(statement, &[opened_copy_sha384]) else {
         return Ok(SenderCheck::WrongStatement);
     };
     let subject = SenderProofSubject::DmRequest {
