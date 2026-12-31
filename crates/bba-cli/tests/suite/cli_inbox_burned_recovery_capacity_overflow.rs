@@ -1737,9 +1737,15 @@ async fn recovery_budget_pause_names_sync_mls_and_broken_stdout_warns_continuati
             1,
             "pagination must pause after page 0 when recovery budget is full"
         );
+        let expected_sync_cmd = format!(
+            "hgy --server {base_url} --keystore {} --mls-state {} --passphrase-file {} group sync-mls",
+            ks_path.display(),
+            mls_path.display(),
+            pass_file.display()
+        );
         assert!(
-            stderr_str.contains("hgy group sync-mls"),
-            "budget pause with retained delivery retries must name `hgy group sync-mls`; stderr:\n{stderr_str}"
+            stderr_str.contains(&expected_sync_cmd),
+            "budget pause with retained delivery retries must name `{expected_sync_cmd}`; stderr:\n{stderr_str}"
         );
         assert!(
             !stderr_str.contains("--include-filtered"),

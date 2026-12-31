@@ -581,16 +581,22 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             Some(b64_encode(&ct_1).as_str())
         );
         // Without a matching active DM thread in `GET /v1/dms`, `enrich_mls_inbox_json`
-        // points callers to `hgy group read <grp_id>` rather than leaving raw ciphertext unguided.
+        // points callers to `hgy ... group read <grp_id>` rather than leaving raw ciphertext unguided.
+        let expected_group_read_cmd = format!(
+            "hgy --server {server_url} --keystore {} --mls-state {} --passphrase-file {} group read {chn_id}",
+            ks_path.display(),
+            mls_path.display(),
+            pass_file.display()
+        );
         assert!(arr[0]["dm_id"].is_null());
         assert_eq!(
             arr[0]["next_command"].as_str(),
-            Some(format!("hgy group read {chn_id}").as_str())
+            Some(expected_group_read_cmd.as_str())
         );
         assert!(
             arr[0]["hint"]
                 .as_str()
-                .is_some_and(|h| h.contains(&format!("hgy group read {chn_id}"))),
+                .is_some_and(|h| h.contains(&expected_group_read_cmd)),
             "expected actionable group read hint on MLS inbox JSON item: {:?}",
             arr[0]
         );
@@ -2848,14 +2854,20 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             arr_ext_unmuted[0]["dm_id"].as_str(),
             Some(dm_id_ext.as_str())
         );
+        let expected_ext_dm_read = format!(
+            "hgy --server {srv_ext} --keystore {} --mls-state {} --passphrase-file {} dm read {dm_id_ext}",
+            ks_ext.display(),
+            mls_ext.display(),
+            pass_file.display()
+        );
         assert_eq!(
             arr_ext_unmuted[0]["next_command"].as_str(),
-            Some(format!("hgy dm read {dm_id_ext}").as_str())
+            Some(expected_ext_dm_read.as_str())
         );
         assert!(
             arr_ext_unmuted[0]["hint"]
                 .as_str()
-                .is_some_and(|h| h.contains(&format!("hgy dm read {dm_id_ext}"))),
+                .is_some_and(|h| h.contains(&expected_ext_dm_read)),
             "expected actionable DM read hint on resolved DM inbox JSON item: {:?}",
             arr_ext_unmuted[0]
         );
@@ -3463,9 +3475,15 @@ async fn inbox_json_decrypts_burned_zero_delay_dm_and_recovers_after_hook_failur
             "and keeps its sealed fields: {}",
             arr_c[0]
         );
+        let expected_dm_read_cmd = format!(
+            "hgy --server {server_url} --keystore {} --mls-state {} --passphrase-file {} dm read {dm_id}",
+            ks_c.display(),
+            mls_c.display(),
+            pass_file.display()
+        );
         assert_eq!(
             arr_c[0]["next_command"].as_str(),
-            Some(format!("hgy dm read {dm_id}").as_str())
+            Some(expected_dm_read_cmd.as_str())
         );
 
         let _ = stop_tx.send(());
