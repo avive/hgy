@@ -8,6 +8,9 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-31 — Bounded in-memory caches in `hgy watch`
+
+- **Fixed:** Bounded `InboxFilterEngine`'s backing group-to-DM map inside long-running [`hgy watch`](/cli/watch/) processes: each successful refresh replaces non-muted DM entries with the new snapshot while keeping currently muted DMs (including resolved pending mutes, with verified `dm_prefs` `group_id`s taking precedence), leaving the map unchanged on failed refreshes and keeping unresolved pending mutes failing closed.
 - **Fixed:** Bounded three in-memory collections inside long-running [`hgy watch`](/cli/watch/) processes: `WatchAckTracker` now coalesces adjacent finished cursors (and avoids appending behind an existing permanent barrier) so pending slots stay bounded by active jobs, `rfq_cache` keeps only public HPKE key and expiry capped at 256 entries, and the DM group-to-DM cache caps at 1,024 entries (clearing when full while always returning the lookup just read).
 
 ### 2026-12-31 — Payment texts include UTC deadline times, batch-wallet conditions, and payout addresses

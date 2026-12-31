@@ -347,6 +347,7 @@ mod watch_ack_tracker_coalescing_and_blocked_event;
 #[cfg(all(unix, feature = "test-doubles"))]
 mod watch_cursor_and_shutdown_dlq_run_off_async_thread;
 mod watch_dead_letter_rows_and_pins;
+mod watch_filter_dm_channel_map_bounds_and_pending_mutes;
 mod watch_hints_following_groups_and_lane_aliases;
 mod watch_replay_decrypts_only_mls_rows;
 mod watch_starts_beside_another_devices_mls_files;

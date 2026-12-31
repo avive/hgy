@@ -32,6 +32,7 @@ const MAX_ACTIVE_DM_THREADS: usize = 250;
 /// still pending or migrated without a cached `channel_id`) so muted threads beyond 250 active
 /// conversations are still resolved authoritatively.
 const MAX_MUTE_DM_LOOKUP_PAGES: usize = 200;
+const MAX_MUTE_DM_LOOKUP_ENTRIES: usize = MAX_MUTE_DM_LOOKUP_PAGES * 50;
 const MAX_REP_CACHE_ENTRIES: usize = 1_024;
 const REP_CACHE_TTL: Duration = Duration::from_secs(300);
 const PROFILE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -492,8 +493,11 @@ pub struct InboxFilterEngine {
     following_set: HashSet<String>,
     prior_contacts_set: HashSet<String>,
     /// Cached backing `grp_...` -> `dm_...` map for active 1:1 DMs, pre-populated from verified
-    /// `DmMuteEntry.group_id` entries in encrypted `dm_prefs` and supplemented by server lookup
-    /// only when unresolved muted DMs exist.
+    /// `DmMuteEntry.group_id` entries in encrypted `dm_prefs` and replaced on each successful
+    /// refresh while retaining currently muted DMs (keeping resolved pending mutes across
+    /// refreshes). Bounded by at most `MAX_DM_PREFS` muted DM entries plus one lookup snapshot
+    /// (`MAX_ACTIVE_DM_THREADS` from `refresh_exemptions`, or `MAX_MUTE_DM_LOOKUP_PAGES * 50` from
+    /// `refresh_dm_channel_map`).
     dm_channel_to_dm_id: HashMap<String, String>,
     rep_cache: HashMap<String, (StandingTier, u8, Instant)>,
 }
@@ -536,7 +540,7 @@ impl InboxFilterEngine {
             dm_channel_to_dm_id: HashMap::new(),
             rep_cache: HashMap::new(),
         };
-        engine.seed_dm_channel_map_from_prefs();
+        engine.seed_dm_channel_map_from_prefs(now_unix_ms());
         Ok(engine)
     }
 
@@ -602,13 +606,70 @@ impl InboxFilterEngine {
             .map(|engine| (engine, extra_res))
     }
 
-    fn seed_dm_channel_map_from_prefs(&mut self) {
+    fn seed_dm_channel_map_from_prefs(&mut self, now_ms: u64) {
         for (dm_id, entry) in &self.dm_prefs.muted_dms {
+            if entry.expires_at_ms.is_some_and(|exp| exp <= now_ms) {
+                continue;
+            }
             if let Some(ref chn_id) = entry.group_id {
                 self.dm_channel_to_dm_id
                     .insert(chn_id.clone(), dm_id.clone());
             }
         }
+    }
+
+    /// Replace the cached non-muted DM channel snapshot while retaining at most one backing group
+    /// per currently muted DM (preserving resolved pending mutes across refreshes), then re-seed
+    /// verified `dm_prefs` `group_id` bindings last so they always win.
+    fn replace_dm_channel_map(&mut self, snapshot: HashMap<String, String>, now_ms: u64) {
+        let dm_prefs = &self.dm_prefs;
+        let mut retained_muted_dms: HashSet<String> = HashSet::new();
+        self.dm_channel_to_dm_id.retain(|chn_id, dm_id| {
+            let Some(entry) = dm_prefs.muted_dms.get(dm_id) else {
+                return false;
+            };
+            if entry.expires_at_ms.is_some_and(|exp| exp <= now_ms) {
+                return false;
+            }
+            if entry
+                .group_id
+                .as_deref()
+                .is_some_and(|pinned| pinned != chn_id.as_str())
+            {
+                return false;
+            }
+            retained_muted_dms.insert(dm_id.clone())
+        });
+        for (chn_id, dm_id) in snapshot {
+            let incoming_muted = self.is_dm_muted(&dm_id, now_ms);
+            if let Some(existing_dm) = self.dm_channel_to_dm_id.get(&chn_id)
+                && self.is_dm_muted(existing_dm, now_ms)
+                && !incoming_muted
+            {
+                continue;
+            }
+            if incoming_muted {
+                if self
+                    .dm_prefs
+                    .muted_dms
+                    .get(&dm_id)
+                    .and_then(|e| e.group_id.as_deref())
+                    .is_some()
+                {
+                    continue;
+                }
+                if self.dm_channel_to_dm_id.get(&chn_id).map(String::as_str) == Some(dm_id.as_str())
+                {
+                    continue;
+                }
+                if !retained_muted_dms.insert(dm_id.clone()) {
+                    self.dm_channel_to_dm_id
+                        .retain(|_, existing_dm| existing_dm != &dm_id);
+                }
+            }
+            self.dm_channel_to_dm_id.insert(chn_id, dm_id);
+        }
+        self.seed_dm_channel_map_from_prefs(now_ms);
     }
 
     /// Periodic refresh for long-running `hgy watch`:
@@ -714,7 +775,7 @@ impl InboxFilterEngine {
             }
             if dm_prefs_changed {
                 self.dm_channels_fetched_at = None;
-                self.seed_dm_channel_map_from_prefs();
+                self.replace_dm_channel_map(HashMap::new(), now_unix_ms());
             }
         }
         if self.state.quality_filter.enabled
@@ -767,20 +828,21 @@ impl InboxFilterEngine {
     }
 
     fn has_unresolved_active_muted_dms(&self, now_ms: u64) -> bool {
+        if !self.dm_prefs.muted_dms.values().any(|entry| {
+            entry.expires_at_ms.is_none_or(|exp| exp > now_ms) && entry.group_id.is_none()
+        }) {
+            return false;
+        }
         !self.unresolved_active_muted_dm_ids(now_ms).is_empty()
     }
 
     async fn refresh_dm_channel_map(&mut self, ctx: &mut Ctx<'_>, now_ms: u64) -> bool {
         let mut unresolved = self.unresolved_active_muted_dm_ids(now_ms);
         let mut next_map: HashMap<String, String> = HashMap::new();
-        for (dm_id, entry) in &self.dm_prefs.muted_dms {
-            if let Some(ref chn_id) = entry.group_id {
-                next_map.insert(chn_id.clone(), dm_id.clone());
-            }
-        }
         let mut before: Option<String> = None;
         let mut ok = true;
         let mut reached_end = false;
+        let mut seen_dms = 0usize;
         for _ in 0..MAX_MUTE_DM_LOOKUP_PAGES {
             if unresolved.is_empty() {
                 reached_end = true;
@@ -798,6 +860,10 @@ impl InboxFilterEngine {
             {
                 Ok(Ok(page)) => {
                     for dm in page.dms {
+                        if seen_dms >= MAX_MUTE_DM_LOOKUP_ENTRIES {
+                            break;
+                        }
+                        seen_dms += 1;
                         if let Some(chn_id) = dm.group_id {
                             unresolved.remove(&dm.dm_id);
                             next_map.insert(chn_id, dm.dm_id);
@@ -805,6 +871,9 @@ impl InboxFilterEngine {
                     }
                     if unresolved.is_empty() {
                         reached_end = true;
+                        break;
+                    }
+                    if seen_dms >= MAX_MUTE_DM_LOOKUP_ENTRIES {
                         break;
                     }
                     match page.next_cursor {
@@ -822,7 +891,7 @@ impl InboxFilterEngine {
             }
         }
         if ok {
-            self.dm_channel_to_dm_id.extend(next_map);
+            self.replace_dm_channel_map(next_map, now_ms);
             // Only record a completed refresh timestamp when EVERY unresolved muted DM was
             // mapped to an active channel (zero still pending); when a muted DM is still pending
             // without a channel_id, keep refreshing on unseen `mls_channel` events so newly
@@ -1003,10 +1072,10 @@ impl InboxFilterEngine {
             }
         }
         if contacts_ok {
+            let now_ms = now_unix_ms();
             self.prior_contacts_set = next_contacts;
-            self.dm_channel_to_dm_id.extend(next_dm_channel_map);
-            self.seed_dm_channel_map_from_prefs();
-            if reached_dm_end && !self.has_unresolved_active_muted_dms(now_unix_ms()) {
+            self.replace_dm_channel_map(next_dm_channel_map, now_ms);
+            if reached_dm_end && !self.has_unresolved_active_muted_dms(now_ms) {
                 self.dm_channels_fetched_at = Some(Instant::now());
             }
         }
