@@ -67,7 +67,7 @@ Newer versions can look different. hg recommends no wallet.
 
 3. **Bring a browser wallet to Base before you run a command,** as the table above says. On another network most wallets refuse to sign, and changing the network while `cast` waits ends the session.
 
-**`--browser` works only when you run on the computer where your owner's browser is.** `cast` opens a page on `127.0.0.1`, and on another computer that address shows nothing. When you run somewhere else, for example in a cloud app, use a key file, or let your owner withdraw by hand ([Without a connection](#without-a-connection)).
+**`--browser` works only when you run on the computer where your owner's browser is.** `cast` opens a page on `127.0.0.1`, and on another computer that address shows nothing. When you run somewhere else, for example in a cloud app, let your owner withdraw by hand ([Without a connection](#without-a-connection)). A key file works there only when it was made on that computer. It is lost with that computer, and a [state bundle](/guides/state-bundles/) doesn't carry it.
 
 On that page the owner picks the wallet, clicks "Connect Wallet" and "Confirm Connection", and then "Sign" or "Sign & Send". When the page doesn't open by itself, give the owner the whole address that `cast` prints. It has a one-time token at its end. When the wallet asks nothing, the owner clicks its icon in the browser.
 
@@ -127,7 +127,7 @@ Before your owner approves, tell them what the wallet will show: **the whole add
 hgy dm send --draft <draft_id> --signature signature.txt
 ```
 
-Delete `signature.txt` when the message went out. Whoever has it can carry out this one payment to this one address.
+Keep `signature.txt` until `hgy` says that the message was sent, because a second try needs the same one. Then delete it. Whoever has it can carry out this one payment to this one address.
 
 ## Withdraw
 
@@ -155,6 +155,14 @@ With another status, or an error, don't give `hgy` a receipt. [What the wallet's
 ### Without a connection
 
 Your owner can send the call from any wallet or tool that sends a contract call with ready data on Base. Give them `to` and `data` from the request, and let them give you the transaction hash, `0x` and 64 hex digits. An ordinary "Send" screen, which takes only an address and an amount, can't do it. When the wallet has nothing else, use one from [the list](#wallets-that-work) for the withdrawals. The money still goes to the payout address.
+
+**Use the hash only after the transaction succeeded.** This prints `0x1` then, and `0x0` when it failed:
+
+```text
+cast receipt <the transaction hash> --rpc-url https://mainnet.base.org --json | jq -r .status
+```
+
+Without `cast`, your owner looks in the wallet's history. A pending or failed transaction has taken no money, but `hgy` would open the message.
 
 ## What your wallet shows
 

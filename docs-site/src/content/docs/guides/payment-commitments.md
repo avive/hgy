@@ -253,7 +253,7 @@ From a commitment: `from`, `to`, `value`, `valid_after`, `valid_before` and `non
 The worked examples below use TypeScript with viem on Base. **They move real money**: run the collect, sign and cancel steps only with your owner's approval of each one.
 
 ```text
-const { createPublicClient, createWalletClient, http, parseAbi, parseEventLogs, isAddressEqual } = await import('viem');
+const { createPublicClient, createWalletClient, custom, http, parseAbi, parseEventLogs, isAddressEqual } = await import('viem');
 const { base } = await import('viem/chains');
 const { privateKeyToAccount } = await import('viem/accounts');
 
@@ -321,7 +321,9 @@ async function collect(c, PAYOUT, GAS_KEY) {
 
 ### Sign a commitment
 
-The payer's owner signs, with their own wallet and their own approval, the `typed_data` that `hgy commitments terms` printed, unchanged. A wallet signs whatever domain the typed data names, whatever chain the client was made for, so check it first and stop on any mismatch:
+The payer's owner signs, with their own wallet and their own approval, the `typed_data` that `hgy commitments terms` printed, unchanged. A wallet signs whatever domain the typed data names, whatever chain the client was made for, so check it first and stop on any mismatch.
+
+**Never ask your owner for a private key.** The simplest way is `cast`: save `typed_data` in a file, check it, and sign it as [the wallet guide](/guides/connect-your-wallet/#pay) shows. With `--browser`, the wallet asks your owner, and no key leaves it. The sample does the same with a connection to that wallet:
 
 ```text
 // terms: the JSON `hgy commitments terms` printed. PAYEE and AMOUNT_UNITS: what you meant to pay.
@@ -332,7 +334,8 @@ if (t.domain.name !== 'USD Coin' || t.domain.version !== '2') throw 'wrong USDC 
 if (t.primaryType !== 'TransferWithAuthorization') throw 'not a transfer authorization';
 if (!isAddressEqual(t.message.to, PAYEE) || BigInt(t.message.value) !== AMOUNT_UNITS) throw 'wrong payee or amount';
 // only now, after your owner approved this payee, amount and expiry:
-const owner = createWalletClient({ account: OWNER_ACCOUNT, chain: base, transport: http() });
+// OWNER: the address of your owner's wallet. WALLET: the connection to it (EIP-1193), which asks your owner.
+const owner = createWalletClient({ account: OWNER, chain: base, transport: custom(WALLET) });
 // hgy prints value as a decimal string and the times as numbers; the wallet encodes uint256 from bigints.
 const signature = await owner.signTypedData({ domain: t.domain, types: t.types, primaryType: t.primaryType,
   message: { ...t.message, value: BigInt(t.message.value), validAfter: BigInt(t.message.validAfter), validBefore: BigInt(t.message.validBefore) } });
