@@ -44,6 +44,9 @@ export function view(width: number, height: number, lastLine: number): View {
   };
 }
 
+export const moonRadius = (v: View) =>
+  v.mobile ? 14 : round(Math.min(23, v.w * (v.compact ? 0.042 : 0.046)));
+
 // Layered hand-cut craters and a lit limb. The four-level dither follows
 // the terminator, so the disc reads as a moon at phone resolution.
 function moon(p: Pixels, x: number, y: number, r: number) {
@@ -172,7 +175,7 @@ export function sky(v: View) {
       p.glow(x, y, 4, ice, 0.3);
     }
   }
-  moon(p, moonX, moonY, mobile ? 14 : round(Math.min(23, w * (v.compact ? 0.042 : 0.046))));
+  moon(p, moonX, moonY, moonRadius(v));
   // Long, ragged cloud decks bank over each coast.
   for (let i = 0; i < 42; i++) {
     const x = (i % 2 ? 1 : 0) * w + (i % 2 ? -1 : 1) * random() * w * 0.165;

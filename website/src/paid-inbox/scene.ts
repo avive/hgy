@@ -12,7 +12,7 @@
 import { type } from "../harbor/docks.ts";
 import { bitmap, dice, gold, ice, ink, light, red, round, teal, type Pixels } from "../harbor/pixels.ts";
 import type { Scene } from "../harbor/signal.ts";
-import type { View } from "../harbor/sky.ts";
+import { moonRadius, type View } from "../harbor/sky.ts";
 import { RAE, SAM, robot, type Eyes, type Pose } from "./cast.ts";
 import {
   along,
@@ -463,9 +463,9 @@ function play(p: Pixels, v: View, time: number, stage: Stage) {
       padlock(p, at.x + at.w - 9, at.y + at.h - 11 + round(26 * drop * drop), along(t, 7.45, 7.6));
       p.c.globalAlpha = 1;
     }
-    // Who it is from and how much is on it, until the money moves: the
-    // tag lies where the coin lands on a narrow stage.
-    if (t < 6.6) {
+    // Who it is from and how much is on it, until the money moves. On a
+    // narrow stage Rae's wallet opens where the tag lies, so it goes then.
+    if (t < (wide ? 6.6 : 5.4)) {
       const tag = { x: round(mid.x) - 24, y: at.y + at.h + 5 };
       veil(p, tag.x - 3, tag.y - 2, 53, 11, 0.6);
       type(p, tag.x, tag.y, "@SAM", light);
@@ -638,7 +638,17 @@ export const heroScene = scene(
     // The headline is wide, so the stars and the satellite keep to the
     // edges of the sky. Under 1,024 pixels it reaches the satellite's place
     // even there.
-    return { ...across(width, height, unit, mobile, words, mobile ? 0.14 : 0.09, width > 1024), compact: true };
+    const made = { ...across(width, height, unit, mobile, words, mobile ? 0.14 : 0.09, width > 1024), compact: true };
+    // In a low window the line under the headline is wide enough to run over
+    // the moon, and nobody can read it there, so the moon stands above it.
+    const line = host.querySelector<HTMLElement>(".inbox-line")?.getBoundingClientRect();
+    if (line && !mobile) {
+      const corner = host.getBoundingClientRect(),
+        radius = moonRadius(made);
+      if (line.left - corner.left < (made.moonX + radius) * unit)
+        made.moonY = Math.min(made.moonY, round((line.top - corner.top) / unit) - radius - 2);
+    }
+    return made;
   },
 );
 
