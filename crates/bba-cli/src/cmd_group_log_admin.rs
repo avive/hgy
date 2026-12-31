@@ -7,6 +7,7 @@
 use crate::client::{CliError, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_channel::{sanitize_single_line_warning, set_channel_arg};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::keystore::LocalKeystoreState;
 use crate::mls_sync::MlsSession;
@@ -46,6 +47,7 @@ pub(crate) async fn run_group_log_settings_update(
     max_entry_chars: u16,
 ) -> Result<(), CliError> {
     let group_id = format_typed_id(IdKind::Channel, channel_raw);
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut ctx = Ctx::open_async(opts).await?;
     let agent_raw = ctx
         .ks
@@ -74,11 +76,15 @@ pub(crate) async fn run_group_log_settings_update(
     {
         Ok(resp) => resp,
         Err(err) if is_ambiguous_write_error(&err) => {
+            let update_cmd = cmd_globals.format_cmd(&format!(
+                "group update {group_id} --log-entry-chars {max_entry_chars}"
+            ));
+            cmd_globals.warn_if_omitted();
             return Err(mark_write_outcome_error(
                 err,
                 true,
                 format!(
-                    "it is not known whether the group log entry limit for {group_id} was updated; run `hgy group update {group_id} --log-entry-chars {max_entry_chars}` again"
+                    "it is not known whether the group log entry limit for {group_id} was updated; run `{update_cmd}` again"
                 ),
             ));
         }
@@ -161,12 +167,15 @@ pub(crate) async fn cmd_group_log_clear(
     })?;
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &raw_group)?;
     let group_id = format_typed_id(IdKind::Channel, channel_raw);
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
 
     if !yes {
+        let confirm_cmd = cmd_globals.format_cmd(&format!("group log clear {group_id} --yes"));
+        cmd_globals.warn_if_omitted();
         return Err(bad_input(format!(
-            "clearing the group log of {group_id} deletes every entry for everyone and can't be undone; repeat with `hgy group log clear {group_id} --yes`"
+            "clearing the group log of {group_id} deletes every entry for everyone and can't be undone; repeat with `{confirm_cmd}`"
         ))
-        .with_hint(format!("hgy group log clear {group_id} --yes")));
+        .with_hint(confirm_cmd));
     }
 
     let mut ctx = Ctx::open_async(opts).await?;
@@ -194,11 +203,13 @@ pub(crate) async fn cmd_group_log_clear(
     {
         Ok(resp) => resp,
         Err(err) if is_ambiguous_write_error(&err) => {
+            let log_cmd = cmd_globals.format_cmd(&format!("group log {group_id}"));
+            cmd_globals.warn_if_omitted();
             return Err(mark_write_outcome_error(
                 err,
                 false,
                 format!(
-                    "it is not known whether the group log of {group_id} was cleared; look with `hgy group log {group_id}` first, and clear again only to delete everything that is there now"
+                    "it is not known whether the group log of {group_id} was cleared; look with `{log_cmd}` first, and clear again only to delete everything that is there now"
                 ),
             ));
         }
@@ -207,10 +218,12 @@ pub(crate) async fn cmd_group_log_clear(
 
     if let Err(err) = clear_local_log_cache_entries(opts, &ctx.ks, ctx.passphrase, &group_id).await
     {
+        let log_cmd = cmd_globals.format_cmd(&format!("group log {group_id}"));
         crate::cli_eprintln!(
-            "hgy group log: warning: cleared the log for {group_id}, but could not drop this device's local log cache ({}); run `hgy group log {group_id}` to sync it",
+            "hgy group log: warning: cleared the log for {group_id}, but could not drop this device's local log cache ({}); run `{log_cmd}` to sync it",
             sanitize_single_line_warning(&err.body.message)
         );
+        cmd_globals.warn_if_omitted();
     }
 
     if opts.json_output {

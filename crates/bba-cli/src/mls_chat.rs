@@ -1140,12 +1140,34 @@ async fn execute_mls_payload_send_inner(
                     session.save_async(pass).await
                 };
                 saved.map_err(|mut err| {
+                    let checked_announce_id = if announce {
+                        crate::group_announcements::checked_announcement_event_id(&msg_id)
+                    } else {
+                        None
+                    };
                     err.body.message = if announce {
-                        format!(
-                            "the announcement was sent as {msg_id}, but this device could not save its state: {}. Don't send it again; alert the members with: hgy group announce --notify-only {msg_id} {}",
-                            err.body.message,
-                            target.channel_id()
-                        )
+                        if let Some(ref valid_id) = checked_announce_id {
+                            let notify_tail = format!(
+                                "group announce --notify-only {valid_id} {}",
+                                target.channel_id()
+                            );
+                            let notify_cmd = announce_cap
+                                .as_ref()
+                                .map(|c| c.cmd_globals.format_cmd(&notify_tail))
+                                .unwrap_or_else(|| format!("hgy {notify_tail}"));
+                            if let Some(ref c) = announce_cap {
+                                c.cmd_globals.warn_if_omitted();
+                            }
+                            format!(
+                                "the announcement was sent as {valid_id}, but this device could not save its state: {}. Don't send it again; alert the members with: {notify_cmd}",
+                                err.body.message,
+                            )
+                        } else {
+                            format!(
+                                "the announcement was sent, but this device could not save its state: {}. Don't send it again.",
+                                err.body.message,
+                            )
+                        }
                     } else {
                         format!(
                             "the message was sent as {msg_id}, but this device could not save its state: {}. Don't send it again",
@@ -1153,9 +1175,17 @@ async fn execute_mls_payload_send_inner(
                         )
                     };
                     err.body.retryable = false;
-                    let mut details = err.body.details.take().map(|d| *d).unwrap_or_default();
-                    details.msg_id = Some(msg_id.clone());
-                    err.body.details = Some(Box::new(details));
+                    if !announce {
+                        let mut details = err.body.details.take().map(|d| *d).unwrap_or_default();
+                        details.msg_id = Some(msg_id.clone());
+                        err.body.details = Some(Box::new(details));
+                    } else if let Some(valid_id) = checked_announce_id {
+                        let mut details = err.body.details.take().map(|d| *d).unwrap_or_default();
+                        details.msg_id = Some(valid_id);
+                        err.body.details = Some(Box::new(details));
+                    } else if let Some(ref mut details) = err.body.details {
+                        details.msg_id = None;
+                    }
                     err
                 })?;
                 // `hgy group send` and `hgy group react` also reach a DM, by the ID of its group.

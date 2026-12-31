@@ -483,7 +483,11 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
     );
     assert_eq!(
         grp_stdout_json["mls_setup_error"]["next_command"],
-        format!("hgy group sync-mls --group {grp_id}"),
+        format!(
+            "hgy --server {server_url} --keystore {} --passphrase-file {} group sync-mls --group {grp_id}",
+            ks_path.display(),
+            pass_file.display()
+        ),
         "H-26: mls_setup_error must name the exact sync-mls recovery command: {grp_stdout_json}"
     );
     let grp_reqs = drain_reqs(&mut req_rx);

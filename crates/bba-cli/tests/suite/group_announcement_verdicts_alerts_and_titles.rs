@@ -598,6 +598,40 @@ fn an_alert_failure_after_the_send_is_never_retryable_and_names_the_message() {
             Some("evt_01hq3k5m7n9pa")
         );
     }
+
+    // A malformed server-returned event ID is never echoed into a `--notify-only` retry command
+    // or `details.msg_id`, while non-retryable advice against resending stays intact.
+    for bad_id in ["bad_evt; rm -rf /", "pst_01hq3k5m7n9pa", ""] {
+        let err = CliError::local(ErrorCode::InternalError, "invalid event ID");
+        let out = alert_not_confirmed(err, "grp_01hq3k5m7n9p4", bad_id, true);
+        assert!(!out.body.retryable, "{bad_id:?}: never retry");
+        assert!(
+            out.body.message.contains("the announcement was sent, but")
+                && out
+                    .body
+                    .message
+                    .contains("Don't send the announcement again."),
+            "{bad_id:?}: {}",
+            out.body.message
+        );
+        assert!(
+            !out.body.message.contains("--notify-only"),
+            "{bad_id:?}: must omit retry command: {}",
+            out.body.message
+        );
+        if !bad_id.is_empty() {
+            assert!(
+                !out.body.message.contains(bad_id),
+                "{bad_id:?}: must omit raw value: {}",
+                out.body.message
+            );
+        }
+        assert_eq!(
+            out.body.details.as_ref().and_then(|d| d.msg_id.as_deref()),
+            None,
+            "{bad_id:?}: details.msg_id must be omitted"
+        );
+    }
 }
 
 #[test]

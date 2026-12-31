@@ -9,6 +9,7 @@
 //! than 3 marked. The verdict is kept in `<grp>.announce.enc` and never revisited.
 
 use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, ServerClockAnchor, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::keystore::LocalKeystoreState;
 use crate::mls_state::{GroupAnnouncementVerdict, MlsGroupStore};
@@ -601,6 +602,7 @@ pub(crate) async fn cmd_group_announce(
         )
     })?;
     let (_, group_id) = crate::parse_cli_id_arg(IdKind::Channel, &group_id)?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
 
     if let Some(raw_evt) = notify_only {
         if body.is_some() || expires_in_ms.is_some() {
@@ -630,7 +632,9 @@ pub(crate) async fn cmd_group_announce(
         .await?;
         let (resp, name) = notify_members(opts, &group_id, &msg_id)
             .await
-            .map_err(|err| alert_not_confirmed(err, &group_id, &msg_id, false))?;
+            .map_err(|err| {
+                alert_not_confirmed_with_globals(err, &group_id, &msg_id, false, &cmd_globals)
+            })?;
         print_announce_result(opts, &resp, &name)?;
         crate::cmd_group_log::outbox::best_effort_drain_group_for_opts(opts, &group_id).await;
         return Ok(());
@@ -678,6 +682,7 @@ pub(crate) async fn cmd_group_announce(
             server_clock: fetched.server_clock,
             member_agent_ids: fetched.member_agent_ids,
             unjoined_after_send: 0,
+            cmd_globals: cmd_globals.clone(),
         }
     };
 
@@ -701,7 +706,13 @@ pub(crate) async fn cmd_group_announce(
     if let Some(warning) = format_unjoined_announcement_warning(cap.unjoined_after_send()) {
         crate::cli_eprintln!("{warning}");
     }
-    let notified = notify_members(opts, &group_id, &msg_id).await;
+    let notified = match checked_announcement_event_id(&msg_id) {
+        Some(valid_msg_id) => notify_members(opts, &group_id, &valid_msg_id).await,
+        None => Err(CliError::local(
+            ErrorCode::InternalError,
+            "server returned an invalid event ID for the sent announcement",
+        )),
+    };
     crate::mls_chat::best_effort_reseal_group_docs(opts, &group_id).await;
     match notified {
         Ok((resp, name)) => {
@@ -709,8 +720,36 @@ pub(crate) async fn cmd_group_announce(
             crate::cmd_group_log::outbox::best_effort_drain_group_for_opts(opts, &group_id).await;
             Ok(())
         }
-        Err(err) => Err(alert_not_confirmed(err, &group_id, &msg_id, true)),
+        Err(err) => Err(alert_not_confirmed_with_globals(
+            err,
+            &group_id,
+            &msg_id,
+            true,
+            &cmd_globals,
+        )),
     }
+}
+
+/// Validate a server-returned announcement event ID against the canonical `evt_` form that
+/// `hgy group announce --notify-only` and `notify_members` accept. Returns `None` for any
+/// malformed or non-canonical value so raw server text never enters a printed command or
+/// `details.msg_id`.
+pub(crate) fn checked_announcement_event_id(raw: &str) -> Option<String> {
+    if !crate::text_fence::is_safe_typed_id(IdKind::Event, raw) {
+        return None;
+    }
+    let parsed = parse_typed_id(IdKind::Event, raw).ok()?;
+    let canonical = format_typed_id(IdKind::Event, parsed);
+    (canonical == raw).then_some(canonical)
+}
+
+fn checked_announcement_group_id(raw: &str) -> Option<String> {
+    if !crate::text_fence::is_safe_typed_id(IdKind::Channel, raw) {
+        return None;
+    }
+    let parsed = parse_typed_id(IdKind::Channel, raw).ok()?;
+    let canonical = format_typed_id(IdKind::Channel, parsed);
+    (canonical == raw).then_some(canonical)
 }
 
 /// The error for an alert that failed or may have failed. The message, if one was sent, is
@@ -719,28 +758,62 @@ pub(crate) async fn cmd_group_announce(
 /// the server, the members may or may not have been alerted (hint
 /// `announcement_alert_uncertain`); otherwise they were not (`announcement_alert_failed`); a
 /// server's own hint, such as `announcement_rate`, is kept. `details.msg_id` names the message
-/// either way.
+/// when the server returned a valid canonical event ID.
 pub fn alert_not_confirmed(
-    mut err: CliError,
+    err: CliError,
     group_id: &str,
     msg_id: &str,
     message_sent_now: bool,
 ) -> CliError {
+    alert_not_confirmed_with_globals(
+        err,
+        group_id,
+        msg_id,
+        message_sent_now,
+        &ResolvedCommandGlobals::default(),
+    )
+}
+
+pub(crate) fn alert_not_confirmed_with_globals(
+    mut err: CliError,
+    group_id: &str,
+    msg_id: &str,
+    message_sent_now: bool,
+    cmd_globals: &ResolvedCommandGlobals,
+) -> CliError {
     let uncertain = err.delivery_uncertain;
-    let what = if message_sent_now {
-        format!("the announcement was sent as {msg_id}, but ")
-    } else {
-        String::new()
-    };
+    let valid_msg_id = checked_announcement_event_id(msg_id);
+    let valid_group_id = checked_announcement_group_id(group_id);
     let alerted = if uncertain {
         "members may or may not have been alerted"
     } else {
         "members were not alerted"
     };
-    err.body.message = format!(
-        "{what}{alerted}: {}. Don't send the announcement again; retry only the alert, within 1 hour of sending, from this device: hgy group announce --notify-only {msg_id} {group_id}",
-        err.body.message
-    );
+    if let (Some(valid_msg_id), Some(valid_group_id)) = (&valid_msg_id, &valid_group_id) {
+        let what = if message_sent_now {
+            format!("the announcement was sent as {valid_msg_id}, but ")
+        } else {
+            String::new()
+        };
+        let notify_cmd = cmd_globals.format_cmd(&format!(
+            "group announce --notify-only {valid_msg_id} {valid_group_id}"
+        ));
+        cmd_globals.warn_if_omitted();
+        err.body.message = format!(
+            "{what}{alerted}: {}. Don't send the announcement again; retry only the alert, within 1 hour of sending, from this device: {notify_cmd}",
+            err.body.message
+        );
+    } else {
+        let what = if message_sent_now {
+            "the announcement was sent, but "
+        } else {
+            ""
+        };
+        err.body.message = format!(
+            "{what}{alerted}: {}. Don't send the announcement again.",
+            err.body.message
+        );
+    }
     // The server's own reason (such as `announcement_rate`) stays; a bare failure gets hgy's.
     if err.body.hint.is_none() {
         err.body = err.body.with_hint(if uncertain {
@@ -750,9 +823,13 @@ pub fn alert_not_confirmed(
         });
     }
     err.body.retryable = false;
-    let mut details = err.body.details.take().map(|d| *d).unwrap_or_default();
-    details.msg_id = Some(msg_id.to_string());
-    err.body.details = Some(Box::new(details));
+    if let Some(valid_msg_id) = valid_msg_id {
+        let mut details = err.body.details.take().map(|d| *d).unwrap_or_default();
+        details.msg_id = Some(valid_msg_id);
+        err.body.details = Some(Box::new(details));
+    } else if let Some(ref mut details) = err.body.details {
+        details.msg_id = None;
+    }
     err
 }
 
@@ -876,6 +953,7 @@ pub(crate) struct AnnounceSendCap {
     server_clock: Option<ServerClockAnchor>,
     member_agent_ids: Vec<String>,
     unjoined_after_send: usize,
+    pub(crate) cmd_globals: ResolvedCommandGlobals,
 }
 
 impl AnnounceSendCap {
@@ -956,10 +1034,13 @@ impl AnnounceSendCap {
         msg_id: &str,
         server_created_at_ms: Option<u64>,
     ) {
+        let Some(checked_msg_id) = checked_announcement_event_id(msg_id) else {
+            return;
+        };
         let now = self.server_now_ms();
         let store = session.group_store.for_worker();
         let group_id_bg = group_id.to_string();
-        let msg_id_bg = msg_id.to_string();
+        let msg_id_bg = checked_msg_id.clone();
         let recorded = session
             .run_locked_disk_op((), "record sent announcement verdict", move |(), _lock| {
                 store
@@ -982,7 +1063,7 @@ impl AnnounceSendCap {
             Ok((Ok(()), ())) => {}
             Ok((Err(err), ())) | Err(err) => {
                 crate::cli_eprintln!(
-                    "hgy group: sent {msg_id}, but could not record it as this device's announcement ({})",
+                    "hgy group: sent {checked_msg_id}, but could not record it as this device's announcement ({})",
                     err.body.message
                 );
             }

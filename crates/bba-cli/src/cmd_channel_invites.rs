@@ -13,6 +13,7 @@ use crate::client::{CliError, CliResultExt as _, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_channel_mls::join_channel_mls_group;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::group_add::{AddAfterRequest, NextUpkeep, with_wait_hint};
 use crate::group_invite_check::{
@@ -88,6 +89,8 @@ pub(crate) async fn cmd_channel_invites(
     } else if resp.invites.is_empty() {
         println!("No pending group invitations.");
     } else {
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+        let mut printed_action = false;
         // Each inviter by its `@username`, looked up as a DM line's sender is; its `agt_` ID when
         // it has none or the lookup fails.
         let (client, ks, _, _) = ctx.parts();
@@ -132,16 +135,21 @@ pub(crate) async fn cmd_channel_invites(
             let actions = if let Some(line) = not_good {
                 format!(" — {line}")
             } else if group_id_ok {
-                format!(
-                    " — accept with `hgy group accept-invite {}` or decline with `hgy group decline-invite {}`",
-                    inv.group_id, inv.group_id
-                )
+                printed_action = true;
+                let accept_cmd =
+                    cmd_globals.format_cmd(&format!("group accept-invite {}", inv.group_id));
+                let decline_cmd =
+                    cmd_globals.format_cmd(&format!("group decline-invite {}", inv.group_id));
+                format!(" — accept with `{accept_cmd}` or decline with `{decline_cmd}`")
             } else {
                 String::new()
             };
             println!(
                 "{safe_group_id} inviter={inviter}{verified_suffix} invited={invited} expires={expires}{actions}"
             );
+        }
+        if printed_action {
+            cmd_globals.warn_if_omitted();
         }
     }
     Ok(())
@@ -340,6 +348,7 @@ pub(crate) async fn cmd_channel_accept_invite(
     .await?;
 
     let mut ctx = Ctx::open_async(opts).await?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
     let _ = ctx.ensure_session_token().await?;
 
     // Before the request: in a group that this device stopped following, the invite stays open. So does
@@ -392,11 +401,14 @@ pub(crate) async fn cmd_channel_accept_invite(
             }
         }
         Err(err) if is_ambiguous_write_error(&err) => {
+            let list_cmd = cmd_globals.format_cmd("group list");
+            let invites_cmd = cmd_globals.format_cmd("group invites");
+            cmd_globals.warn_if_omitted();
             return Err(mark_write_outcome_error(
                 err,
                 false,
                 format!(
-                    "Group invite acceptance outcome is uncertain ({channel} may already be accepted). Run `hgy group list` or `hgy group invites` before retrying."
+                    "Group invite acceptance outcome is uncertain ({channel} may already be accepted). Run `{list_cmd}` or `{invites_cmd}` before retrying."
                 ),
             ));
         }
@@ -443,6 +455,7 @@ pub(crate) async fn cmd_channel_accept_invite(
         }
         Err(err) => (false, Err(err)),
     };
+    let mut used_local_join_hint = false;
     let join_hint = match &join {
         // The keys were refused, and another join doesn't change that.
         Err(err) if err.body.code == ErrorCode::KeyCheckFailed => {
@@ -455,7 +468,12 @@ pub(crate) async fn cmd_channel_accept_invite(
             let hint = err.body.hint.as_deref().unwrap_or_default();
             format!("{} ({hint})", err.body.message)
         }
-        _ => format!("run `hgy group join {channel}` to join its encrypted group"),
+        Err(_) => {
+            used_local_join_hint = true;
+            let join_cmd = cmd_globals.format_cmd(&format!("group join {channel}"));
+            format!("run `{join_cmd}` to join its encrypted group")
+        }
+        Ok(_) => String::new(),
     };
     let waits = matches!(&join, Err(err) if waits_for_an_add(err));
     // Accepting clears the invite from `GET /v1/groups/invites`; also sparsely settle this
@@ -522,6 +540,9 @@ pub(crate) async fn cmd_channel_accept_invite(
             }
         }
     }
+    if used_local_join_hint {
+        cmd_globals.warn_if_omitted();
+    }
     crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &channel).await;
     Ok(())
 }
@@ -560,6 +581,7 @@ pub(crate) async fn cmd_channel_decline_invite(
     .await?;
 
     let mut ctx = Ctx::open_async(opts).await?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
     let mut req = DeclineGroupInviteDto::default();
     sign_request_with_device(
         &ctx.ks,
@@ -586,13 +608,17 @@ pub(crate) async fn cmd_channel_decline_invite(
             }
             Ok(())
         }
-        Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
-            err,
-            false,
-            format!(
-                "Group invite decline outcome is uncertain ({channel} may already be declined). Run `hgy group invites` before retrying."
-            ),
-        )),
+        Err(err) if is_ambiguous_write_error(&err) => {
+            let invites_cmd = cmd_globals.format_cmd("group invites");
+            cmd_globals.warn_if_omitted();
+            Err(mark_write_outcome_error(
+                err,
+                false,
+                format!(
+                    "Group invite decline outcome is uncertain ({channel} may already be declined). Run `{invites_cmd}` before retrying."
+                ),
+            ))
+        }
         Err(err) => Err(err),
     }
 }

@@ -2246,7 +2246,14 @@ async fn hgy_bundle_all_remaining_mls_writes_enforce_gates_without_merge_all() -
     )?;
     assert_eq!(err_gc_open["hint"], "bundle_stale_reread_before_send");
     assert_eq!(err_gc_open["retryable"], false);
-    assert_eq!(err_gc_open["next_command"], "hgy group sync-mls");
+    assert_eq!(
+        err_gc_open["next_command"],
+        format!(
+            "hgy --server {url} --keystore {} --passphrase-file {} group sync-mls",
+            ks4c_path.display(),
+            pass_path.display()
+        )
+    );
     let out_ss_open_claim = run_hgy_in_home(
         &home4c,
         &url,

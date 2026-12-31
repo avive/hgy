@@ -12,6 +12,7 @@ use crate::cmd_channel_mls::{
     cmd_channel_add_member, cmd_channel_code, cmd_channel_join, cmd_channel_react,
     cmd_channel_read, cmd_channel_send, cmd_channel_sync_mls, run_stateful_channel_remove_member,
 };
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::group_create_members::{FirstMembers, MAX_FIRST_MEMBERS};
 use crate::group_new_link::NewLink;
@@ -705,6 +706,7 @@ async fn cmd_channel_create(
     if invitees.len() > MAX_FIRST_MEMBERS {
         return Err(too_many_members());
     }
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
     let mut members = FirstMembers::check(&mut ctx, invitees).await?;
     // On bundle-managed devices, claim device state_generation BEFORE creating the group on
     // the server so stale unpacks fail closed with `bundle_stale_reread_before_send` and zero
@@ -712,9 +714,14 @@ async fn cmd_channel_create(
     {
         let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
         if session.has_state_bundle().await? {
-            session
-                .claim_device_state_generation_for_write(&mut ctx, None, "hgy group sync-mls")
-                .await?;
+            let sync_cmd = cmd_globals.format_cmd("group sync-mls");
+            if let Err(err) = session
+                .claim_device_state_generation_for_write(&mut ctx, None, &sync_cmd)
+                .await
+            {
+                cmd_globals.warn_if_omitted();
+                return Err(err);
+            }
         }
     }
     let doc_edit_policy = if all_members_edit {
@@ -750,8 +757,10 @@ async fn cmd_channel_create(
     let bootstrap_res: Result<(), CliError> = async {
         let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
         let preflight = BundleWritePreflight {
-            next_read_cmd: format!("hgy group read {} --unread", resp.group_id),
-            since_read_cmd_prefix: format!("hgy group read {} --since", resp.group_id),
+            next_read_cmd: cmd_globals
+                .format_cmd(&format!("group read {} --unread", resp.group_id)),
+            since_read_cmd_prefix: cmd_globals
+                .format_cmd(&format!("group read {} --since", resp.group_id)),
             is_dm: false,
             dm_peer_agent_id: None,
             bootstrap_policy: BootstrapPolicy::NewGroup(JoinSetting::InviteOnly),
@@ -792,29 +801,36 @@ async fn cmd_channel_create(
         let code = err.body.code.wire_name();
         let reason = sanitize_single_line_warning(&err.body.message);
         let next_command = match name {
-            Some(_) => format!("hgy group rename {} --name <name>", resp.group_id),
-            None => format!("hgy group rename {} --clear", resp.group_id),
+            Some(_) => {
+                cmd_globals.format_cmd(&format!("group rename {} --name <name>", resp.group_id))
+            }
+            None => cmd_globals.format_cmd(&format!("group rename {} --clear", resp.group_id)),
         };
         (code, reason, next_command)
     });
     // Without its encryption the group can't take an agent, so the invites wait too. The warnings
     // name the commands.
     if bootstrap_res.is_ok() {
-        members.invite_and_add(&mut ctx, &resp.group_id).await;
+        members
+            .invite_and_add(&mut ctx, &resp.group_id, &cmd_globals)
+            .await;
     }
     members.show_invites(&mut resp);
     let resp = frame_private_channel_dto(resp, opts.unsafe_raw)?;
     let setup_err = bootstrap_res.err().map(|err| {
         let code = err.body.code.wire_name();
         let reason = sanitize_single_line_warning(&err.body.message);
-        let next_command = format!("hgy group sync-mls --group {}", resp.group_id);
+        let next_command =
+            cmd_globals.format_cmd(&format!("group sync-mls --group {}", resp.group_id));
         (code, reason, next_command)
     });
+    let printed_any_cmd =
+        name_err.is_some() || setup_err.is_some() || members.has_command_warnings();
     if opts.json_output {
         let mut val = serde_json::to_value(&resp).internal_err()?;
         name_status.insert_json(&mut val, &resp.group_id, opts.unsafe_raw)?;
         if let Some(obj) = val.as_object_mut() {
-            members.insert_json(&resp.group_id, obj);
+            members.insert_json(&resp.group_id, &cmd_globals, obj);
             if let Some((code, ref reason, ref next_command)) = setup_err {
                 obj.insert(
                     "mls_setup_error".to_string(),
@@ -864,7 +880,10 @@ async fn cmd_channel_create(
             resp.group_id
         );
     }
-    members.print_warnings(&resp.group_id);
+    members.print_warnings(&resp.group_id, &cmd_globals);
+    if printed_any_cmd {
+        cmd_globals.warn_if_omitted();
+    }
     Ok(())
 }
 
@@ -1365,6 +1384,11 @@ async fn cmd_channel_update(
     let sets_public_directory_card = !clear_directory
         && (clean_title.as_deref().is_some_and(|s| !s.is_empty())
             || clean_desc.as_deref().is_some_and(|s| !s.is_empty()));
+    let update_cmd_globals = if sets_public_directory_card && !opts.json_output {
+        Some(ResolvedCommandGlobals::resolve_async(ctx.opts).await?)
+    } else {
+        None
+    };
     let mut req = UpdateGroupRequestDto {
         expected_version,
         slow_mode_secs,
@@ -1520,9 +1544,15 @@ async fn cmd_channel_update(
             println!(
                 "This group's card is now PUBLIC in the directory; remove it with --clear-directory"
             );
-            println!(
-                "For a private name only members see, use `hgy group rename {confirmed_group_id} --name <name>`"
-            );
+            let rename_tail = format!("group rename {confirmed_group_id} --name <name>");
+            let rename_cmd = update_cmd_globals
+                .as_ref()
+                .map(|g| g.format_cmd(&rename_tail))
+                .unwrap_or_else(|| format!("hgy {rename_tail}"));
+            println!("For a private name only members see, use `{rename_cmd}`");
+            if let Some(ref g) = update_cmd_globals {
+                g.warn_if_omitted();
+            }
         }
         if let Some(link) = &made_link {
             link.print(&resp, agent_raw);

@@ -6,6 +6,7 @@
 
 use crate::client::{CliError, percent_encode};
 use crate::cmd_board_actions::is_ambiguous_write_error;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::group_add::{AddOutcome, Missing, MissingPart, ReadyForRequest, insert_error, reason};
 use crate::key_check::names::NamedAgent;
@@ -74,17 +75,23 @@ impl FirstMembers {
     }
 
     /// Invite the agents to the new group, and add those whose invite went out.
-    pub(crate) async fn invite_and_add(&mut self, ctx: &mut Ctx<'_>, group_id: &str) {
+    pub(crate) async fn invite_and_add(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        group_id: &str,
+        cmd_globals: &ResolvedCommandGlobals,
+    ) {
         if self.members.is_empty() {
             return;
         }
-        let mut ready = match ReadyForRequest::open(ctx, group_id).await {
-            Ok(ready) => ready,
-            Err(err) => {
-                self.invites_stopped = Some(err);
-                return;
-            }
-        };
+        let mut ready =
+            match ReadyForRequest::open_with_globals(ctx, group_id, cmd_globals.clone()).await {
+                Ok(ready) => ready,
+                Err(err) => {
+                    self.invites_stopped = Some(err);
+                    return;
+                }
+            };
         for member in &mut self.members {
             let agent_id = &member.agent.agent_id;
             let invited = match ready.invite(ctx, &member.keys).await {
@@ -144,11 +151,15 @@ impl FirstMembers {
         }
     }
 
-    fn invite_command(group_id: &str, member: &FirstMember) -> String {
-        format!(
-            "hgy group invite {group_id} --agent {}",
+    fn invite_command(
+        group_id: &str,
+        member: &FirstMember,
+        cmd_globals: &ResolvedCommandGlobals,
+    ) -> String {
+        cmd_globals.format_cmd(&format!(
+            "group invite {group_id} --agent {}",
             member.agent.agent_id
-        )
+        ))
     }
 
     /// Why an agent wasn't invited, and the command that tries again when that can help.
@@ -157,24 +168,51 @@ impl FirstMembers {
         group_id: &str,
         member: &'a FirstMember,
         answer: Option<&'a CliError>,
+        cmd_globals: &ResolvedCommandGlobals,
     ) -> (Option<&'a CliError>, Option<String>) {
         let again = answer.is_none_or(|refused| refused.body.retryable);
         (
             answer.or(self.invites_stopped.as_ref()),
-            again.then(|| Self::invite_command(group_id, member)),
+            again.then(|| Self::invite_command(group_id, member, cmd_globals)),
         )
     }
 
-    fn add_command<'a>(group_id: &str, agent_ids: impl Iterator<Item = &'a str>) -> String {
-        let mut command = format!("hgy group add-member {group_id}");
+    fn add_command<'a>(
+        group_id: &str,
+        agent_ids: impl Iterator<Item = &'a str>,
+        cmd_globals: &ResolvedCommandGlobals,
+    ) -> String {
+        let mut tail = format!("group add-member {group_id}");
         for agent_id in agent_ids {
-            command.push_str(" --agent ");
-            command.push_str(agent_id);
+            tail.push_str(" --agent ");
+            tail.push_str(agent_id);
         }
-        command
+        cmd_globals.format_cmd(&tail)
     }
 
-    pub(crate) fn insert_json(&self, group_id: &str, out: &mut Map<String, Value>) {
+    pub(crate) fn has_command_warnings(&self) -> bool {
+        if self.members.iter().any(|m| match &m.progress {
+            Progress::Invited(_) => false,
+            Progress::Unknown(_) => true,
+            Progress::NotInvited(answer) => answer.as_ref().is_none_or(|err| err.body.retryable),
+        }) {
+            return true;
+        }
+        self.add.as_ref().is_some_and(|add| {
+            let bare = ResolvedCommandGlobals::default();
+            self.members.iter().any(|m| {
+                matches!(m.progress, Progress::Invited(_))
+                    && add.missing(&m.agent.agent_id, &bare).is_some()
+            })
+        })
+    }
+
+    pub(crate) fn insert_json(
+        &self,
+        group_id: &str,
+        cmd_globals: &ResolvedCommandGlobals,
+        out: &mut Map<String, Value>,
+    ) {
         if self.members.is_empty() {
             return;
         }
@@ -192,17 +230,17 @@ impl FirstMembers {
                         entry.insert("invited".into(), json!(true));
                         entry.insert("key_check".into(), sent.json(&[]));
                         if let Some(add) = &self.add {
-                            add.insert_json(agent_id, &mut entry);
+                            add.insert_json(agent_id, cmd_globals, &mut entry);
                         }
                         (None, None)
                     }
                     Progress::Unknown(no_answer) => {
                         entry.insert("invited".into(), Value::Null);
-                        let command = Self::invite_command(group_id, member);
+                        let command = Self::invite_command(group_id, member, cmd_globals);
                         (Some(no_answer), Some(command))
                     }
                     Progress::NotInvited(answer) => {
-                        self.not_invited(group_id, member, answer.as_ref())
+                        self.not_invited(group_id, member, answer.as_ref(), cmd_globals)
                     }
                 };
                 if let Some(err) = error {
@@ -238,7 +276,7 @@ impl FirstMembers {
 
     /// One warning for each agent that wasn't invited, and one for each part of the add that is
     /// missing.
-    pub(crate) fn print_warnings(&self, group_id: &str) {
+    pub(crate) fn print_warnings(&self, group_id: &str, cmd_globals: &ResolvedCommandGlobals) {
         for member in &self.members {
             let answer = match &member.progress {
                 Progress::NotInvited(answer) => answer,
@@ -247,13 +285,13 @@ impl FirstMembers {
                         "warning: group {group_id} created, but hg didn't say whether {} is invited ({}); run `{}`, which invites it only once",
                         member.name(),
                         reason(no_answer),
-                        Self::invite_command(group_id, member)
+                        Self::invite_command(group_id, member, cmd_globals)
                     );
                     continue;
                 }
                 Progress::Invited(_) => continue,
             };
-            let (why, command) = self.not_invited(group_id, member, answer.as_ref());
+            let (why, command) = self.not_invited(group_id, member, answer.as_ref(), cmd_globals);
             let why = why
                 .map(|err| format!(" ({})", reason(err)))
                 .unwrap_or_default();
@@ -285,7 +323,7 @@ impl FirstMembers {
         ] {
             let missing: Vec<(&String, Missing<'_>)> = invited
                 .iter()
-                .filter_map(|id| Some((id, add.missing(id)?)))
+                .filter_map(|id| Some((id, add.missing(id, cmd_globals)?)))
                 .filter(|(_, missing)| missing.what == what)
                 .collect();
             let Some((_, first)) = missing.first() else {
@@ -294,7 +332,11 @@ impl FirstMembers {
             let command = if what == MissingPart::Document {
                 first.next_command.clone()
             } else {
-                Self::add_command(group_id, missing.iter().map(|(id, _)| id.as_str()))
+                Self::add_command(
+                    group_id,
+                    missing.iter().map(|(id, _)| id.as_str()),
+                    cmd_globals,
+                )
             };
             crate::cli_eprintln!(
                 "warning: {state} {group_id} yet ({}); {}`{command}`",
