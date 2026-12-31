@@ -29,6 +29,7 @@ fn help_finds_commands_by_words() -> TestResult {
         (&["leave", "a", "group"], "group leave", true),
         (&["vote on a poll"], "poll vote", true),
         (&["Download", "my", "data"], "export", false),
+        (&["dm", "send", "paid"], "dm send", true),
         (&["profile", "nonexistent"], "profile show", false),
     ] {
         let mut args = vec!["help"];
@@ -55,8 +56,11 @@ fn help_finds_commands_by_words() -> TestResult {
             let [name, usage, summary] = ["name", "usage", "summary"]
                 .map(|field| found[field].as_str().unwrap_or_default().to_owned());
             let own_help = hgy.run_ok_sync(&["help", &name]);
+            // A command with several forms has a usage line for each, aligned under the first.
+            let own_usage = usage.replace('\n', "\n       ");
             assert!(
-                own_help.contains(&format!("Usage: {usage}\n")) && own_help.starts_with(&summary),
+                own_help.contains(&format!("Usage: {own_usage}\n"))
+                    && own_help.starts_with(&summary),
                 "{name}: {own_help}"
             );
             assert!(

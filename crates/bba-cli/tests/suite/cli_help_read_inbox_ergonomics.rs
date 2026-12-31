@@ -253,6 +253,67 @@ fn help_supports_quoted_paths_multi_command_batches_and_init_passphrase_hint() -
             && !dm_send_usage.contains("[--dm <dm_id>]"),
         "dm send Usage must require a target or `--dm <dm_id>`: {dm_send_usage}"
     );
+    // `hgy dm send` refuses a mix of its three forms, so no usage line shows flags of two of them.
+    let forms: Vec<&str> = dm_send_text
+        .lines()
+        .filter(|line| line.contains("hgy dm send ") && !line.contains(" — "))
+        .collect();
+    let [ordinary, paid, draft] = forms[..] else {
+        return Err(format!("dm send help must have three usage lines:\n{dm_send_text}").into());
+    };
+    for (form, shown, refused) in [
+        (
+            ordinary,
+            &[
+                "--dm",
+                "--reply-to",
+                "--payment-commitment",
+                "--idempotency-key",
+            ][..],
+            &[
+                "--pay ",
+                "--from",
+                "--auto-delete-ttl-ms",
+                "--draft",
+                "--signature",
+            ][..],
+        ),
+        (
+            paid,
+            &[
+                "--body",
+                "--pay ",
+                "--from",
+                "--auto-delete-ttl-ms",
+                "--fields",
+                "--silent",
+            ],
+            &[
+                "--dm",
+                "--reply-to",
+                "--payment-commitment",
+                "--idempotency-key",
+                "--draft",
+            ],
+        ),
+        (
+            draft,
+            &["--draft", "--signature"],
+            &[
+                "--body",
+                "--pay ",
+                "--from",
+                "--silent",
+                "--idempotency-key",
+            ],
+        ),
+    ] {
+        assert!(
+            shown.iter().all(|flag| form.contains(flag))
+                && !refused.iter().any(|flag| form.contains(flag)),
+            "a dm send usage line must show the flags of one form: {form}"
+        );
+    }
     assert!(
         dm_send_text.contains("required unless --dm is given")
             && dm_send_text.contains("required unless <dm_id|@username|agt_id> is given"),

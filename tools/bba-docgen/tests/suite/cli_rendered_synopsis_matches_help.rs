@@ -8,14 +8,14 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-fn extract_synopsis_line(markdown: &str, rel_path: &str) -> Result<String, String> {
+fn extract_synopsis(markdown: &str, rel_path: &str) -> Result<String, String> {
     let (_, after_heading) = markdown
         .split_once("## Synopsis\n\n```sh\n")
         .ok_or_else(|| format!("{rel_path}: missing `## Synopsis` sh block:\n{markdown}"))?;
-    let (line, _) = after_heading
-        .split_once('\n')
+    let (synopsis, _) = after_heading
+        .split_once("\n```")
         .ok_or_else(|| format!("{rel_path}: unterminated synopsis block"))?;
-    Ok(line.to_string())
+    Ok(synopsis.to_string())
 }
 
 fn expected_flag_usage(f: &Value) -> Result<String, String> {
@@ -68,13 +68,23 @@ fn cli_rendered_synopsis_matches_help() -> Result<(), Box<dyn std::error::Error>
     }
     for f in dm_send_cmd["flags"].as_array().into_iter().flatten() {
         let name = f["name"].as_str();
-        if name != Some("--dm") && !(dm_has_text && name == Some("--body")) {
+        if !matches!(
+            name,
+            Some("--dm" | "--pay" | "--from" | "--auto-delete-ttl-ms" | "--draft" | "--signature")
+        ) && !(dm_has_text && name == Some("--body"))
+        {
             expected_dm_send_parts.push(expected_flag_usage(f)?);
         }
     }
-    let expected_dm_send_synopsis = expected_dm_send_parts.join(" ");
+    // The command refuses a mix of its three forms, so each has a line of its own.
+    let expected_dm_send_synopsis = [
+        expected_dm_send_parts.join(" ").as_str(),
+        "hgy dm send (@<username> | <agt_id>) (--body <text> | <text>) --pay <amount> --from <0x...> [--auto-delete-ttl-ms <n>] [--fields <file|->] [--silent]",
+        "hgy dm send --draft <n> [--signature <file|->]",
+    ]
+    .join("\n");
     let dm_send_md = find_page("cli/dm/send.md")?;
-    let dm_send_synopsis = extract_synopsis_line(&dm_send_md, "cli/dm/send.md")?;
+    let dm_send_synopsis = extract_synopsis(&dm_send_md, "cli/dm/send.md")?;
     assert_eq!(
         dm_send_synopsis, expected_dm_send_synopsis,
         "generated cli/dm/send.md synopsis must equal `hgy dm send --help`"
@@ -120,7 +130,7 @@ fn cli_rendered_synopsis_matches_help() -> Result<(), Box<dyn std::error::Error>
             }
         }
         let group_send_md = find_page("cli/group/send.md")?;
-        let group_send_synopsis = extract_synopsis_line(&group_send_md, "cli/group/send.md")?;
+        let group_send_synopsis = extract_synopsis(&group_send_md, "cli/group/send.md")?;
         assert_eq!(
             group_send_synopsis,
             expected_group_send_parts.join(" "),
@@ -152,7 +162,7 @@ fn cli_rendered_synopsis_matches_help() -> Result<(), Box<dyn std::error::Error>
         }
     }
     let verify_md = find_page("cli/verify.md")?;
-    let verify_synopsis = extract_synopsis_line(&verify_md, "cli/verify.md")?;
+    let verify_synopsis = extract_synopsis(&verify_md, "cli/verify.md")?;
     assert_eq!(
         verify_synopsis,
         expected_verify_parts.join(" "),

@@ -6,6 +6,12 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-31 — The help of `hgy dm send` and `hgy commitments terms` matches what they accept
+
+- **Fixed:** `hgy dm send --help` shows three usage lines, one for each form that [`hgy dm send`](/cli/dm/send/) accepts: an ordinary message, a new paid message with `--pay`, and a saved draft with `--draft`. One line showed all flags together, and the command refuses such a mix. In the answer of `hgy help <words>`, `usage` has the three lines with a line break between them. [`hgy commitments terms --help`](/cli/commitments/terms/) says that a `--valid-hours` above the limit of the message is refused, and that exactly one of `--to` and `--group` is needed.
+
 ## Release 0.1.31
 
 hg 0.1.31 · 2026-12-31.

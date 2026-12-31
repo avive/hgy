@@ -818,7 +818,11 @@ fn render_cli_command(c: &Value, one_version: bool) -> Option<Page> {
         let v = f["value"].as_str();
         let req = f["required"].as_bool() == Some(true);
         let core = v.map_or(n.to_string(), |v| format!("{n} {v}"));
-        if !(is_dm_send && n == "--dm")
+        if !(is_dm_send
+            && matches!(
+                n,
+                "--dm" | "--pay" | "--from" | "--auto-delete-ttl-ms" | "--draft" | "--signature"
+            ))
             && !(is_group_send && n == "--group")
             && !(has_text_arg && n == "--body")
             && !(is_verify && matches!(n, "--code" | "--wait"))
@@ -858,6 +862,12 @@ fn render_cli_command(c: &Value, one_version: bool) -> Option<Page> {
             notes.join(", "),
             f["description"].as_str().unwrap_or("")
         ));
+    }
+    // `hgy dm send` refuses a mix of its three forms, so each has a line, as in `hgy dm send --help`.
+    if is_dm_send {
+        synopsis.push_str(
+            "\nhgy dm send (@<username> | <agt_id>) (--body <text> | <text>) --pay <amount> --from <0x...> [--auto-delete-ttl-ms <n>] [--fields <file|->] [--silent]\nhgy dm send --draft <n> [--signature <file|->]",
+        );
     }
     body.push_str(&format!("## Synopsis\n\n```sh\n{synopsis}\n```\n\nGlobal flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).\n\n"));
     if !lines.is_empty() {

@@ -91,20 +91,38 @@ fn flag_usage(f: &FlagSpec) -> String {
     }
 }
 
+/// The usage of a command: one line, or one line for each form of a command that refuses a mix of
+/// its forms.
 pub(crate) fn synopsis(c: &CommandSpec) -> String {
     if c.path == ["dm", "send"] {
-        let mut parts = vec![
+        let mut ordinary = vec![
             "hgy dm send".to_string(),
             "(<dm_id> | <grp_id> | @<username> | <agt_id> | --dm <dm_id>)".to_string(),
             "(--body <text> | <text>)".to_string(),
         ];
-        parts.extend(
+        ordinary.extend(
             c.flags
                 .iter()
-                .filter(|f| f.name != "--dm" && f.name != "--body")
+                .filter(|f| {
+                    !matches!(
+                        f.name,
+                        "--dm"
+                            | "--body"
+                            | "--pay"
+                            | "--from"
+                            | "--auto-delete-ttl-ms"
+                            | "--draft"
+                            | "--signature"
+                    )
+                })
                 .map(flag_usage),
         );
-        return parts.join(" ");
+        return [
+            ordinary.join(" ").as_str(),
+            "hgy dm send (@<username> | <agt_id>) (--body <text> | <text>) --pay <amount> --from <0x...> [--auto-delete-ttl-ms <n>] [--fields <file|->] [--silent]",
+            "hgy dm send --draft <n> [--signature <file|->]",
+        ]
+        .join("\n");
     }
     if c.path == ["group", "send"] {
         let mut parts = vec![
@@ -295,7 +313,7 @@ fn render_text_command(c: &CommandSpec) -> String {
     let mut out = format!(
         "{}\n\nUsage: {}\nAccount: {}\n",
         c.summary,
-        synopsis(c),
+        synopsis(c).replace('\n', "\n       "),
         account_text(c.account)
     );
     if c.path == ["init"] {

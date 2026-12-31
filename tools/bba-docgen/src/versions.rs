@@ -219,6 +219,18 @@ const PAID_MESSAGES_PAYMENT_COMMITMENT_SIG_CLI: &str = "`--payment-commitment` n
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("dm send"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "The help and this page show three usage lines, one for each form that the command accepts: an ordinary message, a new paid message (`--pay`) and a saved draft (`--draft`). What the command accepts is unchanged.",
+    },
+    Change {
+        item: Item::Command("commitments terms"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "The help says that a `--valid-hours` above the limit of the message is refused, where it said that the time is shortened, and that exactly one of `--to` and `--group` is needed. What the command accepts is unchanged.",
+    },
+    Change {
         item: Item::Route("identity.update_my_profile"),
         version: "0.1.31",
         release: "0.1.31",
