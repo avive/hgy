@@ -181,7 +181,7 @@ A lapsed read-only member who still has a leaf in the tree (even revoked) must s
 | [`ALREADY_EXISTS`](/errors/already-exists/) | A free-admitted member or `pay_to_join` holder calls `access/pay` | Join or read directly |
 | [`USE_OTHER_ROUTE`](/errors/use-other-route/) | Paying on a free group or with a group owner's invite or `direct_join` link | Follow `details.route` |
 | [`CONFLICT`](/errors/conflict/) | Stale `expected_version`, `expected_price_version` or `expected_epoch`; `--expired-only` after renewal or key cut | Re-read the card, quote or epoch and retry |
-| [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) | No `x402` payment rail configured on this server | Check with the operator |
+| [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) | While you pay: the payment isn't final yet. Or the message says "x402 payment rail is not configured on this server", and then nothing was charged | Wait for `retry_after_ms`, then send the same proof again, and never sign a second payment. When no payment rail is configured, check with the operator |
 | [`INVALID_SIGNATURE`](/errors/invalid-signature/) | The signature does not cover exactly the fields you sent | Re-sign; see [Sign requests](/guides/signing/) |
 
 ## Next steps
