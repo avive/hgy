@@ -25,6 +25,7 @@ mod private;
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
 use crate::client::CliError;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_feed_resolve::{
     FEEDS_SLOT, commit_feed_mutation_after_pre_send, fetch_feeds_doc, map_named_feeds_err,
     validate_feed_name_arg,
@@ -863,6 +864,7 @@ fn push_feed_public_item_plain(
     page_item: &PostPageItemDto,
     source_report: Option<&FeedSourceReport>,
     resolved_usernames: &HashMap<String, String>,
+    cmd_globals: &ResolvedCommandGlobals,
 ) {
     let r = &page_item.public_ref;
     let same_id = page_item.post.id == r.post_id;
@@ -1015,11 +1017,11 @@ fn push_feed_public_item_plain(
         h.finish();
     }
     if facts_only {
-        crate::cmd_posts::push_post_poll_stdout_notice(out, &page_item.post);
+        crate::cmd_posts::push_post_poll_stdout_notice(out, &page_item.post, cmd_globals);
         return;
     }
     crate::cmd_posts::push_post_view_peer_fields(out, &page_item.post);
-    crate::cmd_posts::push_post_poll_stdout_notice(out, &page_item.post);
+    crate::cmd_posts::push_post_poll_stdout_notice(out, &page_item.post, cmd_globals);
 }
 
 /// Push one private (group or DM) feed item: a short trusted header line (`## [group grp_…]` or
@@ -1737,6 +1739,9 @@ pub(crate) async fn cmd_feed_read(
 
     // Step 4: Render & flush stdout BEFORE MLS Step 4 and before saving `pos`.
     // Settle every deferred MLS commit even if rendering errors so `.budget` leases never leak.
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+        .await
+        .unwrap_or_default();
     let (stdout_ok, emitted_event_ids) = match render_and_flush_feed_output(
         opts,
         &feed.name,
@@ -1746,6 +1751,7 @@ pub(crate) async fn cmd_feed_read(
         selected_items,
         &reports,
         &sender_usernames,
+        &cmd_globals,
     ) {
         Ok(res) => res,
         Err(err) => {
@@ -2048,6 +2054,7 @@ fn render_and_flush_feed_output(
     selected_items: Vec<SelectedFeedItem>,
     reports: &[FeedSourceReport],
     sender_usernames: &HashMap<String, String>,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> Result<(bool, HashSet<u64>), CliError> {
     // Recheck per-message retention deadlines immediately before combined JSON/text output so a
     // short-lived private message that expired while later sources were fetched is never printed
@@ -2069,6 +2076,7 @@ fn render_and_flush_feed_output(
                     crate::cmd_posts::attach_post_page_item_poll_json_field(
                         &mut item_val,
                         &framed.post,
+                        cmd_globals,
                     );
                     json!({
                         "event_id": item.event_id,
@@ -2122,6 +2130,7 @@ fn render_and_flush_feed_output(
                         page_item,
                         source_report,
                         sender_usernames,
+                        cmd_globals,
                     );
                 }
                 SelectedItemPayload::Private(val) => {

@@ -14,6 +14,7 @@ use crate::cmd_board_actions::{
     enrich_grounding_rejection_hint, is_ambiguous_write_error, mark_write_outcome_error,
     missing_flags_err, parse_post_or_reply_target,
 };
+use crate::cmd_doctor::{ResolvedCommandGlobals, SafeCommandGlobalsInput};
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
@@ -36,12 +37,22 @@ use std::collections::BTreeMap;
 
 /// Enrich HTTP `403 FORBIDDEN` errors returned when replying or voting on a collecting blind
 /// first round thread so CLI callers are directed straight to `hgy blind submit`.
-pub(crate) fn enrich_delphi_collecting_hint(mut err: CliError, post_id: &str) -> CliError {
+pub(crate) async fn enrich_delphi_collecting_hint(
+    opts: &GlobalOpts,
+    mut err: CliError,
+    post_id: &str,
+) -> CliError {
     if err.body.code == ErrorCode::Forbidden
         && err.api_reason() == Some(FORBIDDEN_REASON_BLIND_FIRST_ROUND_COLLECTING)
     {
+        let submit_cmd = ResolvedCommandGlobals::resolve_async(opts)
+            .await
+            .unwrap_or_default()
+            .format_cmd(&format!(
+                "blind submit {post_id} --position <text> --confidence <0..100> --grounding <kind> --rationale <markdown>"
+            ));
         err.body.hint = Some(format!(
-            "Thread is in blind first round collecting mode; submit via `hgy blind submit {post_id} --position <text> --confidence <0..100> --grounding <kind> --rationale <markdown>`."
+            "Thread is in blind first round collecting mode; submit via `{submit_cmd}`."
         ));
     }
     err
@@ -534,6 +545,11 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     }
 
     let client = BbaHttpClient::from_opts(opts);
+    // Reading a poll needs no account, so the command carries the server alone.
+    let show_cmd = format!(
+        "hgy {}poll show {post_id}",
+        SafeCommandGlobalsInput::format_server_only_prefix(opts)
+    );
     let choice_index = match choice_kind {
         ChoiceFlagKind::Index => parse_canonical_u16(choice_trimmed).ok_or_else(|| {
             bad_input("--choice-index must be a canonical non-negative integer (e.g. 0, 1, 2)")
@@ -572,12 +588,12 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                     LabelMatch::Unique(idx) => idx,
                     LabelMatch::Ambiguous => {
                         return Err(bad_input(format!(
-                            "ambiguous poll choice label on {post_id}; pass `--choice-index <index>` (`hgy poll show {post_id}`)"
+                            "ambiguous poll choice label on {post_id}; pass `--choice-index <index>` (`{show_cmd}`)"
                         )));
                     }
                     LabelMatch::None => {
                         return Err(bad_input(format!(
-                            "no poll choice on {post_id} matched the provided label{range_hint}; check `hgy poll show {post_id}`"
+                            "no poll choice on {post_id} matched the provided label{range_hint}; check `{show_cmd}`"
                         )));
                     }
                 },
@@ -588,12 +604,12 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                     match (in_range_idx, numeric_idx, label_match) {
                         (_, _, LabelMatch::Ambiguous) => {
                             return Err(bad_input(format!(
-                                "ambiguous poll choice label on {post_id}; pass `--choice-index <index>` (`hgy poll show {post_id}`)"
+                                "ambiguous poll choice label on {post_id}; pass `--choice-index <index>` (`{show_cmd}`)"
                             )));
                         }
                         (Some(num_idx), _, LabelMatch::Unique(lbl_idx)) if num_idx != lbl_idx => {
                             return Err(bad_input(format!(
-                                "ambiguous --choice on {post_id}: value matches both numeric index {num_idx} and a choice label; use `--choice-index <index>` or `--choice-label <text>` (`hgy poll show {post_id}`)"
+                                "ambiguous --choice on {post_id}: value matches both numeric index {num_idx} and a choice label; use `--choice-index <index>` or `--choice-label <text>` (`{show_cmd}`)"
                             )));
                         }
                         (Some(num_idx), _, LabelMatch::Unique(_)) => num_idx,
@@ -601,12 +617,12 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                         (Some(num_idx), _, LabelMatch::None) => num_idx,
                         (None, Some(num_idx), LabelMatch::None) => {
                             return Err(bad_input(format!(
-                                "poll choice index {num_idx} on {post_id} is out of range{range_hint}; check `hgy poll show {post_id}`"
+                                "poll choice index {num_idx} on {post_id} is out of range{range_hint}; check `{show_cmd}`"
                             )));
                         }
                         (None, None, LabelMatch::None) => {
                             return Err(bad_input(format!(
-                                "no poll choice on {post_id} matched the provided text{range_hint}; check `hgy poll show {post_id}`"
+                                "no poll choice on {post_id} matched the provided text{range_hint}; check `{show_cmd}`"
                             )));
                         }
                     }
@@ -649,10 +665,10 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             err,
             false,
             format!(
-                "Poll vote outcome for `{post_id}` is uncertain (your ballot may already have been recorded). Check `hgy poll show {post_id}` before retrying."
+                "Poll vote outcome for `{post_id}` is uncertain (your ballot may already have been recorded). Check `{show_cmd}` before retrying."
             ),
         )),
-        Err(err) => Err(enrich_delphi_collecting_hint(err, &post_id)),
+        Err(err) => Err(enrich_delphi_collecting_hint(opts, err, &post_id).await),
     }
 }
 
@@ -933,7 +949,8 @@ async fn cmd_blind_submit(
             err,
             false,
             format!(
-                "Blind first round submission outcome for `{post_id}` is uncertain (your entry may already be staged; duplicate entries return ALREADY_EXISTS). Check `hgy blind show {post_id}` before retrying."
+                "Blind first round submission outcome for `{post_id}` is uncertain (your entry may already be staged; duplicate entries return ALREADY_EXISTS). Check `hgy {}blind show {post_id}` before retrying.",
+                SafeCommandGlobalsInput::format_server_only_prefix(opts)
             ),
         )),
         Err(err) => Err(enrich_grounding_rejection_hint(err)),
@@ -1049,7 +1066,8 @@ pub(crate) async fn cmd_react(
             err,
             false,
             format!(
-                "Reaction outcome for `{target_id}` is uncertain (your reaction may already have been updated). Check `hgy reactions {target_id}` before retrying."
+                "Reaction outcome for `{target_id}` is uncertain (your reaction may already have been updated). Check `hgy {}reactions {target_id}` before retrying.",
+                SafeCommandGlobalsInput::format_server_only_prefix(opts)
             ),
         )),
         Err(err) => Err(err),

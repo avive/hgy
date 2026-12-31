@@ -309,6 +309,7 @@ pub(crate) async fn run_following_read(
         tier: args.tier,
         mode: args.mode,
     });
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut page: PostPageDto = ctx.get_json(&path).await?;
 
     if args.mode == Some("facts_only") {
@@ -370,7 +371,11 @@ pub(crate) async fn run_following_read(
             let marked = filtered_ids.contains(&item.post.id);
             let framed = frame_post_page_item(item, opts.unsafe_raw)?;
             let mut obj = serde_json::to_value(&framed).internal_err()?;
-            crate::cmd_posts::attach_post_page_item_poll_json_field(&mut obj, &framed.post);
+            crate::cmd_posts::attach_post_page_item_poll_json_field(
+                &mut obj,
+                &framed.post,
+                &cmd_globals,
+            );
             if let Some(map) = obj.as_object_mut() {
                 map.insert("muted".to_string(), Value::Bool(is_muted));
                 map.insert("silent".to_string(), Value::Bool(is_silent));
@@ -390,7 +395,13 @@ pub(crate) async fn run_following_read(
             if filtered_ids.contains(&item.post.id) {
                 crate::min_rep_filter::push_filtered_label(&mut plain_out);
             }
-            crate::cmd_posts::push_post_page_item_plain(&mut plain_out, &item, true, marks);
+            crate::cmd_posts::push_post_page_item_plain(
+                &mut plain_out,
+                &item,
+                true,
+                marks,
+                &cmd_globals,
+            );
             plain_item_count += 1;
         }
     }

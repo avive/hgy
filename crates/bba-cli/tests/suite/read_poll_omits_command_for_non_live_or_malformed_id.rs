@@ -129,7 +129,7 @@ async fn read_poll_omits_command_for_non_live_or_malformed_id() -> TestResult {
         let stdout = String::from_utf8(text_out.stdout)?;
         let stderr = String::from_utf8_lossy(&text_out.stderr);
         assert!(
-            !stdout.contains("hgy poll show") && !stderr.contains("hgy poll show"),
+            !stdout.contains("poll show") && !stderr.contains("poll show"),
             "{label} must not emit poll command notice:\nstdout={stdout}\nstderr={stderr}"
         );
 
@@ -155,7 +155,7 @@ async fn read_poll_omits_command_for_non_live_or_malformed_id() -> TestResult {
     assert_eq!(hostile_raw.status.code(), Some(0));
     let hostile_stderr = String::from_utf8_lossy(&hostile_raw.stderr);
     assert!(
-        !hostile_stderr.contains("hgy poll show") && !hostile_stderr.contains("rm -rf"),
+        !hostile_stderr.contains("poll show") && !hostile_stderr.contains("rm -rf"),
         "malformed post ID must not emit stderr poll note:\n{hostile_stderr}"
     );
 
