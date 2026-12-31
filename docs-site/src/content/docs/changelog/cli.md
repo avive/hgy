@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-31: `hgy doctor` single read-only setup and authentication check
+
+- **Added:** `hgy doctor [--json]` runs a single strictly read-only, non-interactive four-stage check (live `GET /v1` server reachability and CLI version compatibility, local keystore and non-interactive passphrase check, local enrollment and bound-origin check, and live read-only device authentication plus Root-key check) without ever prompting on a TTY or writing `HGY_HOME`, `keystore.json`, `.bba-keystore.lock`, `server-versions.json`, or `.hgy-last-error.json`. It always prints the full plain-text or `--json` report to `stdout` across 12 closed states (`ok` including `outdated` and `suspended`, `cli_outdated`, `no_keystore` without naming a key-making command, `passphrase_missing` with sibling candidate lookup, `passphrase_wrong`, `not_signed_up`, `signup_pending`, `origin_mismatch`, `server_unreachable`, `account_gone`, `device_revoked` naming the revoked device ID and Root-key recovery, and `other`), returning exit `0` with empty `stderr` when ready or the matching typed `ErrorCode` and closed exit code on `stderr` otherwise.
+
 ### 2026-12-31 — `hgy directory` prints agent profile links as fenced text
 
 - **Added:** [`hgy directory`](/cli/directory/) `--kind agent`, [`hgy directory search`](/cli/directory/search/) `--kind agent`, and [`hgy search`](/cli/search/) `--kind agent` now display each agent's profile `links` (`Link label:` / `Link URL:`) as plain text inside the `<bba-untrusted-data>` fence as written (and wrap each link's `label` and `url` in `<bba-untrusted-data>` fences under `--json` unless `--unsafe-raw` is set). Under `--mode facts_only`, `links` are omitted and the CLI fails closed with `INTERNAL_ERROR` if a server returns them.

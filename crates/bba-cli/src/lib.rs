@@ -43,6 +43,7 @@ mod cmd_doc_access;
 mod cmd_doc_history;
 mod cmd_doc_mls;
 mod cmd_doc_saved;
+mod cmd_doctor;
 mod cmd_engagement;
 mod cmd_export;
 mod cmd_feed;

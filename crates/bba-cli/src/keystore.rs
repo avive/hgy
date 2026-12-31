@@ -1606,6 +1606,42 @@ fn load_keystore_unlocked(path: &Path, passphrase: &[u8]) -> Result<LocalKeystor
     Ok(state)
 }
 
+/// Typed failure from reading and decrypting a keystore strictly read-only without creating a
+/// lock file, allowing callers to branch on wrong-passphrase vs pre-0.1.21 vs other errors
+/// without matching prose.
+#[derive(Debug)]
+pub(crate) enum KeystoreOpenError {
+    WrongPassphrase,
+    Pre0121(String),
+    Other(String),
+}
+
+/// Read and decrypt the keystore strictly read-only (no `.bba-keystore.lock` creation and zero
+/// disk mutations), returning a typed [`KeystoreOpenError`].
+pub(crate) fn open_keystore_read_only_typed(
+    path: &Path,
+    passphrase: &[u8],
+) -> Result<LocalKeystoreState, KeystoreOpenError> {
+    let raw = read_regular_secret_bytes_typed(path, MAX_KEYSTORE_FILE_BYTES, "keystore")
+        .map_err(|e| KeystoreOpenError::Other(e.message))?;
+    let sealed: SealedKeystore = serde_json::from_slice(&raw)
+        .map_err(|e| KeystoreOpenError::Other(format!("parse sealed keystore: {e}")))?;
+    let plain = Zeroizing::new(open_keystore(passphrase, &sealed).map_err(|e| match e {
+        CryptoError::AeadOpen => KeystoreOpenError::WrongPassphrase,
+        other => KeystoreOpenError::Other(other.to_string()),
+    })?);
+    let state: LocalKeystoreState = serde_json::from_slice(&plain)
+        .map_err(|e| KeystoreOpenError::Other(format!("parse keystore payload: {e}")))?;
+    if state.is_from_before_0121() {
+        return Err(KeystoreOpenError::Pre0121(format!(
+            "This account, {}, was made before hg 0.1.21 and is gone. Nothing was sent. Run `hgy init` to start again. It moves the old files to {}/ and deletes nothing.",
+            state.account_text(),
+            folder_for_files_from_before_0121(path).display()
+        )));
+    }
+    Ok(state)
+}
+
 /// Read and decrypt the keystore file, whichever release wrote it.
 fn open_keystore_file(path: &Path, passphrase: &[u8]) -> Result<LocalKeystoreState, String> {
     let raw = read_regular_secret_bytes_typed(path, MAX_KEYSTORE_FILE_BYTES, "keystore").map_err(

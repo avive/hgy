@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
-const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CACHE_SCHEMA_VERSION: u8 = 1;
 const MAX_CACHE_BYTES: u64 = 256 * 1024;
 const MAX_CACHED_ORIGINS: usize = 64;
@@ -607,6 +607,33 @@ pub(crate) fn observe_response_headers(origin: &str, headers: &HeaderMap) {
         entry.hgy_min_compatible.as_deref(),
     );
     upsert_cache_entry(entry);
+}
+
+/// Parse a successful (`2xx`) live `GET /v1` response's version headers into a
+/// [`ServerVersionReport`] strictly in memory without creating or updating `server-versions.json`.
+pub(crate) fn report_live_probe_read_only(
+    origin: &str,
+    headers: &HeaderMap,
+) -> ServerVersionReport {
+    let extracted = extract_version_headers(headers);
+    let entry = if extracted.is_complete() {
+        ServerVersionEntry {
+            origin: origin.to_string(),
+            server_version: extracted.server_version,
+            hgy_latest: extracted.hgy_latest,
+            hgy_min_compatible: extracted.hgy_min_compatible,
+            checked_at_ms: now_unix_ms(),
+        }
+    } else {
+        ServerVersionEntry {
+            origin: origin.to_string(),
+            server_version: None,
+            hgy_latest: None,
+            hgy_min_compatible: None,
+            checked_at_ms: now_unix_ms(),
+        }
+    };
+    ServerVersionReport::from_entry(&entry)
 }
 
 /// Persist the result of a successful (`2xx`) explicit `GET /v1` version probe (`hgy version

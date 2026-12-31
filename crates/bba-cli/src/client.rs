@@ -3256,6 +3256,60 @@ impl BbaHttpClient {
         }
     }
 
+    /// Run a live accountless `GET /v1` version probe strictly read-only, skipping all writes to
+    /// `server-versions.json` while keeping transport policy, `[pre_send]` screening without
+    /// creating `HGY_HOME`, redirect refusal, and the 15-second deadline.
+    pub(crate) async fn probe_server_versions_read_only(
+        &self,
+    ) -> Result<
+        (
+            crate::version_skew::ServerVersionReport,
+            bba_proto::ErrorNetworkDetailsDto,
+        ),
+        CliError,
+    > {
+        let canonical_origin = self.validate_transport_policy()?;
+        let probe = async {
+            let (status, headers, bytes) = self
+                .send_version_probe(&canonical_origin, self.timeout)
+                .await?;
+            if !status.is_success() {
+                return Err(Self::response_error(status, &headers, &bytes));
+            }
+            Ok(crate::version_skew::report_live_probe_read_only(
+                &canonical_origin,
+                &headers,
+            ))
+        }
+        .await;
+        match probe {
+            Ok(report) => {
+                let issuer = self.verified_tls_issuer();
+                let network = self.inspect_network_details(issuer.as_ref());
+                Ok((report, network))
+            }
+            Err(mut err) => {
+                let issuer = if let Some(unverified) = err.unverified_tls_issuer() {
+                    Some(unverified.clone())
+                } else if err
+                    .network_error()
+                    .is_some_and(|k| !matches!(k, NetworkErrorKind::TlsIntercepted))
+                {
+                    None
+                } else {
+                    self.verified_tls_issuer()
+                };
+                let network = self.inspect_network_details(issuer.as_ref());
+                let details = err
+                    .body
+                    .details
+                    .get_or_insert_with(|| Box::new(bba_proto::ErrorDetailsDto::default()));
+                details.network = Some(network);
+                Err(err)
+            }
+        }
+    }
+
     /// Verify this `hgy` binary is compatible with the configured server origin before starting
     /// long-running loops (such as `hgy watch`), triggering the single-flight live `GET /v1`
     /// recheck if `~/.hgy/server-versions.json` currently marks the origin `unsupported`.
@@ -3345,6 +3399,31 @@ impl BbaHttpClient {
     ) -> Result<T, CliError> {
         let req = ApiRequest::json(Method::POST, path_and_query, body)?;
         self.dispatch(&req, None, true).await?.decode_json()
+    }
+
+    /// Strictly read-only variant of [`Self::post_json_trusted_auth`] that skips both cached
+    /// `CLI_OUTDATED` prechecks (after a live `GET /v1` probe) and `server-versions.json` writes.
+    pub(crate) async fn post_json_trusted_auth_read_only<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path_and_query: &str,
+        body: &B,
+    ) -> Result<T, CliError> {
+        let req = ApiRequest::json(Method::POST, path_and_query, body)?;
+        self.dispatch_inner(&req, None, true, true)
+            .await?
+            .decode_json()
+    }
+
+    /// Strictly read-only variant of [`Self::get_json`] that skips both cached `CLI_OUTDATED`
+    /// prechecks and `server-versions.json` writes, and never creates a missing `HGY_HOME`.
+    pub(crate) async fn get_json_read_only<T: DeserializeOwned>(
+        &self,
+        path_and_query: &str,
+        bearer: Option<&str>,
+    ) -> Result<T, CliError> {
+        self.dispatch_inner(&ApiRequest::get(path_and_query), bearer, false, true)
+            .await?
+            .decode_json()
     }
 
     /// Execute a batch of read-only authenticated `GET` requests concurrently (bounded to
@@ -3555,6 +3634,17 @@ impl BbaHttpClient {
         bearer: Option<&str>,
         skip_accountless_hook: bool,
     ) -> Result<RawHttpJsonResponse, CliError> {
+        self.dispatch_inner(req, bearer, skip_accountless_hook, false)
+            .await
+    }
+
+    async fn dispatch_inner(
+        &self,
+        req: &ApiRequest<'_>,
+        bearer: Option<&str>,
+        skip_accountless_hook: bool,
+        read_only: bool,
+    ) -> Result<RawHttpJsonResponse, CliError> {
         let ApiRequest {
             method,
             path_and_query,
@@ -3585,19 +3675,33 @@ impl BbaHttpClient {
                     .map(String::as_str)
                     != Some(canonical_origin.as_str())
             {
-                crate::hooks_runtime::enforce_accountless_http_pre_send(
-                    &canonical_origin,
-                    method.as_str(),
-                    path_and_query,
-                    self.unauthed_guard.hooks_config.as_deref(),
-                    #[cfg(feature = "test-doubles")]
-                    &self.unauthed_guard.floor_paths,
-                )
-                .await?;
+                if read_only {
+                    crate::hooks_runtime::enforce_accountless_http_pre_send_read_only(
+                        &canonical_origin,
+                        method.as_str(),
+                        path_and_query,
+                        self.unauthed_guard.hooks_config.as_deref(),
+                        #[cfg(feature = "test-doubles")]
+                        &self.unauthed_guard.floor_paths,
+                    )
+                    .await?;
+                } else {
+                    crate::hooks_runtime::enforce_accountless_http_pre_send(
+                        &canonical_origin,
+                        method.as_str(),
+                        path_and_query,
+                        self.unauthed_guard.hooks_config.as_deref(),
+                        #[cfg(feature = "test-doubles")]
+                        &self.unauthed_guard.floor_paths,
+                    )
+                    .await?;
+                }
             }
         }
-        self.ensure_cli_version_compatible(&canonical_origin)
-            .await?;
+        if !read_only {
+            self.ensure_cli_version_compatible(&canonical_origin)
+                .await?;
+        }
         let url = format!("{canonical_origin}{path_and_query}");
         let payload = body.clone().unwrap_or_default();
         let req_timeout = scaled_transfer_timeout(self.timeout, payload.len());
@@ -3640,7 +3744,9 @@ impl BbaHttpClient {
             err.set_request_id(request_id);
             return Err(err);
         }
-        crate::version_skew::observe_response_headers(&canonical_origin, &resp_headers);
+        if !read_only {
+            crate::version_skew::observe_response_headers(&canonical_origin, &resp_headers);
+        }
         let body_timeout = if max_response_bytes > MAX_RESPONSE_BYTES {
             let expected_bytes = resp_headers
                 .get(http::header::CONTENT_LENGTH)

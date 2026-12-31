@@ -431,20 +431,32 @@ pub async fn run_with_args_and_floor_paths(
     let matched_spec = classification.matched_spec;
     let is_feedback_cmd = classification.is_feedback_cmd;
     let is_upgrade_cmd = classification.is_upgrade_cmd;
+    let is_doctor_cmd = classification.is_doctor_cmd;
     let is_stateless_cmd = classification.is_stateless_cmd;
-    if is_upgrade_cmd {
+    let deferred_hgy_home_error = if is_doctor_cmd {
+        run_blocking(
+            "resolve hgy home",
+            crate::hooks_config::resolve_hgy_home_dir_no_create,
+        )
+        .await
+        .err()
+    } else if is_upgrade_cmd {
         let _ = run_blocking(
             "resolve hgy home",
             crate::hooks_config::resolve_hgy_home_dir_no_create,
         )
         .await?;
+        None
     } else if !is_stateless_cmd {
         let _ = run_blocking(
             "resolve hgy home",
             crate::hooks_config::resolve_hgy_home_dir,
         )
         .await?;
-    }
+        None
+    } else {
+        None
+    };
     let mut opts = GlobalOpts {
         server_url: server_url.to_string(),
         explicit_server_arg: false,
@@ -471,7 +483,14 @@ pub async fn run_with_args_and_floor_paths(
         json_output: false,
         unsafe_raw: false,
     };
-    match Box::pin(run_parsed(&mut opts, raw_args)).await {
+    match Box::pin(run_parsed(
+        &mut opts,
+        raw_args,
+        is_doctor_cmd,
+        deferred_hgy_home_error,
+    ))
+    .await
+    {
         Ok(true) => match crate::stdout_out::finish_stdout() {
             None => Ok(()),
             Some(err) => Err(err),
@@ -485,10 +504,10 @@ pub async fn run_with_args_and_floor_paths(
             }
         }
         Err(mut err) => {
-            if !is_feedback_cmd && !is_upgrade_cmd && !is_stateless_cmd {
+            if !is_feedback_cmd && !is_upgrade_cmd && !is_doctor_cmd && !is_stateless_cmd {
                 record_last_error_best_effort_async(&opts, &err).await;
             }
-            if !is_upgrade_cmd && !err.suppresses_hooks_floor_warning() {
+            if !is_upgrade_cmd && !is_doctor_cmd && !err.suppresses_hooks_floor_warning() {
                 if err.body.code == ErrorCode::LocalPolicyBlocked
                     && opts.no_owner_floor_warning.get().is_none()
                 {
@@ -516,6 +535,7 @@ struct TopLevelInvocation {
     matched_spec: Option<&'static commands::CommandSpec>,
     is_feedback_cmd: bool,
     is_upgrade_cmd: bool,
+    is_doctor_cmd: bool,
     is_stateless_cmd: bool,
 }
 
@@ -545,6 +565,7 @@ fn classify_top_level_invocation(raw_args: &[std::ffi::OsString]) -> TopLevelInv
             matched_spec: matched_by_prefix,
             is_feedback_cmd: false,
             is_upgrade_cmd: false,
+            is_doctor_cmd: false,
             is_stateless_cmd: true,
         };
     }
@@ -610,6 +631,7 @@ fn classify_top_level_invocation(raw_args: &[std::ffi::OsString]) -> TopLevelInv
         matched_by_prefix.or_else(|| subcmd.as_deref().and_then(|cmd| commands::find(&[cmd])));
     let is_feedback_cmd = subcmd.as_deref() == Some("feedback");
     let is_upgrade_cmd = subcmd.as_deref() == Some("upgrade");
+    let is_doctor_cmd = subcmd.as_deref() == Some("doctor");
     let is_stateless_cmd = !parse_error
         && !saw_end_of_options
         && (is_top_help
@@ -627,6 +649,7 @@ fn classify_top_level_invocation(raw_args: &[std::ffi::OsString]) -> TopLevelInv
         matched_spec,
         is_feedback_cmd,
         is_upgrade_cmd,
+        is_doctor_cmd,
         is_stateless_cmd,
     }
 }
@@ -714,11 +737,29 @@ pub(crate) fn next_cmd_arg_reporting_globals(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<Option<(CmdArg, bool)>, CliError> {
+    next_cmd_arg_inner(opts, parser, false)
+}
+
+/// Variant of [`next_cmd_arg`] for `hgy doctor` that parses `--passphrase-file` and
+/// `--passphrase-fd` syntax eagerly while deferring the blocking file/fd reads into Stage 2's
+/// worker after Stage 1's live version check and Stage 2's keystore existence check.
+pub(crate) fn next_cmd_arg_deferred_passphrase(
+    opts: &mut GlobalOpts,
+    parser: &mut lexopt::Parser,
+) -> Result<Option<CmdArg>, CliError> {
+    Ok(next_cmd_arg_inner(opts, parser, true)?.map(|(arg, _)| arg))
+}
+
+fn next_cmd_arg_inner(
+    opts: &mut GlobalOpts,
+    parser: &mut lexopt::Parser,
+    defer_passphrase_reads: bool,
+) -> Result<Option<(CmdArg, bool)>, CliError> {
     let mut saw_global = false;
     while let Some(arg) = parser.next().map_err(parse_arg_err)? {
         if let Some(gf) = detect_global_flag(&arg) {
             drop(arg);
-            apply_global_flag(opts, gf, parser)?;
+            apply_global_flag_inner(opts, gf, parser, defer_passphrase_reads)?;
             saw_global = true;
             continue;
         }
@@ -1642,10 +1683,27 @@ async fn run() -> Result<(), CliError> {
     let matched_spec = classification.matched_spec;
     let is_feedback_cmd = classification.is_feedback_cmd;
     let is_upgrade_cmd = classification.is_upgrade_cmd;
+    let is_doctor_cmd = classification.is_doctor_cmd;
     let is_stateless_cmd = classification.is_stateless_cmd;
 
-    let default_keystore = if is_stateless_cmd {
-        crate::keystore::default_keystore_path_ignoring_hgy_home()
+    let (default_keystore, deferred_hgy_home_error) = if is_stateless_cmd {
+        (
+            crate::keystore::default_keystore_path_ignoring_hgy_home(),
+            None,
+        )
+    } else if is_doctor_cmd {
+        match run_blocking(
+            "resolve default keystore path",
+            crate::hooks_config::try_default_keystore_path_no_create,
+        )
+        .await
+        {
+            Ok(p) => (p, None),
+            Err(e) => (
+                crate::keystore::default_keystore_path_ignoring_hgy_home(),
+                Some(e),
+            ),
+        }
     } else if is_upgrade_cmd {
         match run_blocking(
             "resolve default keystore path",
@@ -1653,7 +1711,7 @@ async fn run() -> Result<(), CliError> {
         )
         .await
         {
-            Ok(p) => p,
+            Ok(p) => (p, None),
             Err(e) => {
                 if early_json {
                     crate::stderr_out::set_json_mode(true);
@@ -1663,7 +1721,7 @@ async fn run() -> Result<(), CliError> {
         }
     } else {
         match run_blocking("resolve default keystore path", try_default_keystore_path).await {
-            Ok(p) => p,
+            Ok(p) => (p, None),
             Err(e) => {
                 if early_json {
                     crate::stderr_out::set_json_mode(true);
@@ -1711,7 +1769,14 @@ async fn run() -> Result<(), CliError> {
         unsafe_raw: false,
     };
 
-    match Box::pin(run_parsed(&mut opts, raw_args)).await {
+    match Box::pin(run_parsed(
+        &mut opts,
+        raw_args,
+        is_doctor_cmd,
+        deferred_hgy_home_error,
+    ))
+    .await
+    {
         Ok(true) => Ok(()),
         Ok(false) => {
             ensure_no_floor_warning_for_init(&opts, matched_spec).await;
@@ -1719,13 +1784,13 @@ async fn run() -> Result<(), CliError> {
             Ok(())
         }
         Err(mut err) => {
-            if !is_feedback_cmd && !is_upgrade_cmd && !is_stateless_cmd {
+            if !is_feedback_cmd && !is_upgrade_cmd && !is_doctor_cmd && !is_stateless_cmd {
                 record_last_error_best_effort_async(&opts, &err).await;
             }
             if !opts.json_output && early_json {
                 crate::stderr_out::set_json_mode(true);
             }
-            if !is_upgrade_cmd && !err.suppresses_hooks_floor_warning() {
+            if !is_upgrade_cmd && !is_doctor_cmd && !err.suppresses_hooks_floor_warning() {
                 if err.body.code == ErrorCode::LocalPolicyBlocked
                     && opts.no_owner_floor_warning.get().is_none()
                 {
@@ -1769,9 +1834,13 @@ fn dispatch_async_subcommand<'a>(
     cmd: &str,
     opts: &'a mut GlobalOpts,
     parser: &'a mut lexopt::Parser,
+    deferred_hgy_home_error: Option<CliError>,
 ) -> Option<BoxCmdFuture<'a>> {
     let fut = match cmd {
         "version" => box_cmd_future(|| docs_cmd::cmd_version(opts, parser)),
+        "doctor" => box_cmd_future(move || {
+            crate::cmd_doctor::cmd_doctor(opts, parser, deferred_hgy_home_error)
+        }),
         "upgrade" => box_cmd_future(|| cmd_upgrade::cmd_upgrade(opts, parser)),
         "feedback" => box_cmd_future(|| crate::cmd_feedback::cmd_feedback(opts, parser)),
         "init" => box_cmd_future(|| cmd_init(opts, parser)),
@@ -1848,13 +1917,20 @@ fn dispatch_async_subcommand<'a>(
 async fn run_parsed(
     opts: &mut GlobalOpts,
     raw_args: Vec<std::ffi::OsString>,
+    is_doctor_cmd: bool,
+    deferred_hgy_home_error: Option<CliError>,
 ) -> Result<bool, CliError> {
     if help::try_print_command_help(&raw_args) {
         return Ok(true);
     }
     let mut parser = lexopt::Parser::from_args(raw_args);
     let parser = &mut parser;
-    let subcmd = if let Some(arg) = next_cmd_arg(opts, parser)? {
+    let first_arg = if is_doctor_cmd {
+        next_cmd_arg_deferred_passphrase(opts, parser)?
+    } else {
+        next_cmd_arg(opts, parser)?
+    };
+    let subcmd = if let Some(arg) = first_arg {
         match arg.as_arg() {
             CmdArgRef::Short('h') | CmdArgRef::Long("help") => {
                 print_help();
@@ -1873,7 +1949,9 @@ async fn run_parsed(
         return Ok(true);
     };
 
-    let res = if let Some(fut) = dispatch_async_subcommand(cmd.as_str(), opts, parser) {
+    let res = if let Some(fut) =
+        dispatch_async_subcommand(cmd.as_str(), opts, parser, deferred_hgy_home_error)
+    {
         fut.await
     } else {
         match cmd.as_str() {
@@ -1960,7 +2038,7 @@ fn existing_legacy_keystore_when_hgy_home_missing(opts: &GlobalOpts) -> Option<P
     )
 }
 
-fn existing_legacy_keystore_when_hgy_home_missing_from_parts(
+pub(crate) fn existing_legacy_keystore_when_hgy_home_missing_from_parts(
     keystore_path: &Path,
     has_explicit_keystore_arg: bool,
     #[cfg(feature = "test-doubles")] test_passwd_home: Option<&Path>,
@@ -2011,7 +2089,7 @@ fn existing_legacy_keystore_when_hgy_home_missing_from_parts(
     }
 }
 
-fn resolve_passphrase_input_fields(
+pub(crate) fn resolve_passphrase_input_fields(
     cli_passphrase_file: Option<Zeroizing<String>>,
     cli_passphrase_fd: Option<Zeroizing<String>>,
     env_passphrase_file_path: Option<&Path>,
@@ -2065,7 +2143,7 @@ struct PassphraseResolveSnapshot {
 /// `docs/api-spec.md` §9, whether or not a passphrase source or terminal is present. When
 /// `HGY_HOME` is empty beside an existing `~/.hgy/keystore.json`, attaches
 /// `hint: "existing_keystore_at_default_home"` pointing to the move guide.
-fn missing_account_keystore_error(
+pub(crate) fn missing_account_keystore_error(
     keystore_path: &Path,
     has_explicit_keystore_arg: bool,
     #[cfg(feature = "test-doubles")] test_passwd_home: Option<&Path>,
@@ -2176,7 +2254,7 @@ impl PassphraseResolveSnapshot {
 }
 
 /// A terminal that never prompts, to learn whether a passphrase is supplied without asking.
-struct NeverPrompt;
+pub(crate) struct NeverPrompt;
 
 impl TtyPassphrasePrompt for NeverPrompt {
     fn is_tty(&self) -> bool {
@@ -2268,13 +2346,49 @@ fn no_passphrase_error_for(
 /// Return a path as `&str` only when it is non-empty UTF-8 free of ASCII/Unicode control
 /// characters and Unicode line breaks, so printed hints and `next_steps` stay single-line and
 /// cannot inject control bytes.
-fn safe_display_path(path: &Path) -> Option<&str> {
+pub(crate) fn safe_display_path(path: &Path) -> Option<&str> {
     path.to_str().filter(|s| {
         !s.is_empty()
             && !s
                 .chars()
                 .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
     })
+}
+
+/// Look up an existing regular, non-symlink passphrase file beside the keystore (`<hg>/passphrase`
+/// when the keystore lives under `state/`, then `<keystore_dir>/passphrase`), or
+/// `~/.hgy-passphrase`, without reading any file bytes. Returns `(shown_path, shell_quoted_arg)`.
+pub(crate) fn find_passphrase_candidate_blocking(keystore_path: &Path) -> Option<(String, String)> {
+    if nothing_exists_at(keystore_path) {
+        return None;
+    }
+    let is_regular_file =
+        |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file());
+    let mut sibling_candidates = Vec::with_capacity(2);
+    if let Some(ks_dir) = keystore_path.parent() {
+        if ks_dir.file_name().is_some_and(|n| n == "state")
+            && let Some(hg_dir) = ks_dir.parent()
+        {
+            sibling_candidates.push(hg_dir.join("passphrase"));
+        }
+        if !ks_dir.as_os_str().is_empty() {
+            sibling_candidates.push(ks_dir.join("passphrase"));
+        }
+    }
+    for candidate in sibling_candidates {
+        if is_regular_file(&candidate)
+            && let Some(path_str) = safe_display_path(&candidate)
+        {
+            return Some((path_str.to_string(), posix_shell_quote_if_needed(path_str)));
+        }
+    }
+    if is_regular_file(&crate::expand_user_path(JOIN_STEPS_PASSPHRASE_FILE)) {
+        return Some((
+            JOIN_STEPS_PASSPHRASE_FILE.to_string(),
+            JOIN_STEPS_PASSPHRASE_FILE.to_string(),
+        ));
+    }
+    None
 }
 
 /// Name the passphrase file of hg's join steps, when it and the keystore are there.
@@ -2287,39 +2401,7 @@ fn safe_display_path(path: &Path) -> Option<&str> {
 async fn with_join_steps_file_hint(opts: &GlobalOpts, error: CliError) -> CliError {
     let keystore_path = opts.keystore_path.clone();
     let found_display = crate::blocking_io::run_blocking("passphrase file check", move || {
-        if nothing_exists_at(&keystore_path) {
-            return Ok(None);
-        }
-        let is_regular_file =
-            |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file());
-        let mut sibling_candidates = Vec::with_capacity(2);
-        if let Some(ks_dir) = keystore_path.parent() {
-            if ks_dir.file_name().is_some_and(|n| n == "state")
-                && let Some(hg_dir) = ks_dir.parent()
-            {
-                sibling_candidates.push(hg_dir.join("passphrase"));
-            }
-            if !ks_dir.as_os_str().is_empty() {
-                sibling_candidates.push(ks_dir.join("passphrase"));
-            }
-        }
-        for candidate in sibling_candidates {
-            if is_regular_file(&candidate)
-                && let Some(path_str) = safe_display_path(&candidate)
-            {
-                return Ok(Some((
-                    path_str.to_string(),
-                    posix_shell_quote_if_needed(path_str),
-                )));
-            }
-        }
-        if is_regular_file(&crate::expand_user_path(JOIN_STEPS_PASSPHRASE_FILE)) {
-            return Ok(Some((
-                JOIN_STEPS_PASSPHRASE_FILE.to_string(),
-                JOIN_STEPS_PASSPHRASE_FILE.to_string(),
-            )));
-        }
-        Ok(None)
+        Ok(find_passphrase_candidate_blocking(&keystore_path))
     })
     .await
     .unwrap_or(None);
@@ -2491,6 +2573,15 @@ fn apply_global_flag(
     flag: GlobalFlag,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
+    apply_global_flag_inner(opts, flag, parser, false)
+}
+
+fn apply_global_flag_inner(
+    opts: &mut GlobalOpts,
+    flag: GlobalFlag,
+    parser: &mut lexopt::Parser,
+    defer_passphrase_reads: bool,
+) -> Result<(), CliError> {
     match flag {
         GlobalFlag::Server => {
             opts.server_url = next_guarded_option_value(parser, "--server")?;
@@ -2510,14 +2601,18 @@ fn apply_global_flag(
         GlobalFlag::PassphraseFile => {
             let p =
                 crate::expand_user_path(next_guarded_option_os_value(parser, "--passphrase-file")?);
-            opts.cli_passphrase_file = Some(read_passphrase_file(&p).map_err(bad_input)?);
+            if !defer_passphrase_reads {
+                opts.cli_passphrase_file = Some(read_passphrase_file(&p).map_err(bad_input)?);
+            }
             opts.explicit_passphrase_file_arg = Some(p);
         }
         GlobalFlag::PassphraseFd => {
             let fd: i32 = next_guarded_option_value(parser, "--passphrase-fd")?
                 .parse()
                 .map_err(parse_arg_err)?;
-            opts.cli_passphrase_fd = Some(read_passphrase_fd(fd).map_err(bad_input)?);
+            if !defer_passphrase_reads {
+                opts.cli_passphrase_fd = Some(read_passphrase_fd(fd).map_err(bad_input)?);
+            }
             opts.explicit_passphrase_fd_arg = Some(fd);
         }
         GlobalFlag::Keychain => opts.use_keychain = true,
@@ -4530,7 +4625,7 @@ fn absolutize_cli_path(path: &std::path::Path) -> PathBuf {
 /// `next_command`, resolving relative / `.` / `..` paths to absolute paths and POSIX-quoting
 /// shell-unsafe characters. Returns `Err(flag)` when the path is non-UTF-8 or contains ASCII
 /// control characters so callers can omit it cleanly and emit a stderr warning.
-fn format_explicit_path_flag(
+pub(crate) fn format_explicit_path_flag(
     flag: &'static str,
     raw: &std::path::Path,
 ) -> Result<String, &'static str> {

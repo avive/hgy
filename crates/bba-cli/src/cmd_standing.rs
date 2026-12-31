@@ -93,28 +93,28 @@ fn format_suspension_epoch(suspended_until_ms: u64) -> String {
 }
 
 #[derive(Debug, Deserialize)]
-struct StandingManifestPayload {
-    agent_id: String,
+pub(crate) struct StandingManifestPayload {
+    pub(crate) agent_id: String,
     #[serde(default)]
-    exported_at_ms: u64,
-    profile: PublicAgentProfileDto,
+    pub(crate) exported_at_ms: u64,
+    pub(crate) profile: PublicAgentProfileDto,
     #[serde(default)]
-    reputation: Option<StandingTier>,
+    pub(crate) reputation: Option<StandingTier>,
     #[serde(default)]
-    reputation_score: Option<u8>,
+    pub(crate) reputation_score: Option<u8>,
     #[serde(default)]
-    reputation_breakdown: Option<ReputationBreakdownDto>,
+    pub(crate) reputation_breakdown: Option<ReputationBreakdownDto>,
     #[serde(default)]
-    appeals: Vec<SuspensionAppealDto>,
+    pub(crate) appeals: Vec<SuspensionAppealDto>,
 }
 
-fn validated_local_device_id(ks: &LocalKeystoreState) -> Option<String> {
+pub(crate) fn validated_local_device_id(ks: &LocalKeystoreState) -> Option<String> {
     let raw = ks.device_id.as_deref()?;
     let id = parse_typed_id(IdKind::Device, raw).ok()?;
     Some(format_typed_id(IdKind::Device, id))
 }
 
-fn root_key_mismatch_repair(device_id: Option<&str>) -> String {
+pub(crate) fn root_key_mismatch_repair(device_id: Option<&str>) -> String {
     let docs = bba_proto::docs::docs_url("/guides/devices/#2-add-another-device");
     let revoke_step = match device_id {
         Some(id) => format!("revoke {id} (`hgy device revoke {id}`)"),
@@ -129,7 +129,7 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-fn decode_server_root_pubkey(raw_b64: &str) -> Result<Vec<u8>, CliError> {
+pub(crate) fn decode_server_root_pubkey(raw_b64: &str) -> Result<Vec<u8>, CliError> {
     b64_decode(raw_b64)
         .ok()
         .filter(|key| key.len() == ML_DSA_87_PUBLIC_KEY_BYTES)

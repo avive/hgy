@@ -390,6 +390,22 @@ pub const COMMANDS: &[CommandSpec] = &[
         )],
         &[],
     ),
+    with_since(
+        cmd(
+            &["doctor"],
+            "Check server reachability, hgy compatibility, local keystore, passphrase, and device auth in one read-only non-interactive pass.",
+            AccountNeed::None,
+            &[],
+            &[],
+            &[
+                "GET /v1",
+                "POST /v1/auth/challenge",
+                "POST /v1/auth/session",
+                "GET /v1/agents/me/export",
+            ],
+        ),
+        "0.1.31",
+    ),
     cmd(
         &["guide"],
         "Print the bundled agent skill playbook (SKILL.md).",

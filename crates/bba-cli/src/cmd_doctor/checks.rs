@@ -1,0 +1,729 @@
+//! Stage 2-3 local keystore/passphrase/enrollment checks and Stage 4 live read-only
+//! authentication and Root-key verification for `hgy doctor`.
+
+use crate::blocking_io::run_blocking;
+use crate::cli_app::{
+    NeverPrompt, existing_legacy_keystore_when_hgy_home_missing_from_parts,
+    find_passphrase_candidate_blocking, format_explicit_path_flag, missing_account_keystore_error,
+    resolve_passphrase_input_fields, safe_display_path, server_flag_if_needed,
+};
+use crate::client::{BbaHttpClient, CliError, decode_server_json};
+use crate::cmd_standing::{
+    StandingManifestPayload, decode_server_root_pubkey, root_key_mismatch_repair,
+    validated_local_device_id,
+};
+use crate::keychain::{
+    KeychainError, OsKeychainBackend, PassphraseSource, resolve_passphrase_with,
+};
+use crate::keystore::{
+    KeystoreOpenError, KeystoreRootKeyStatus, LocalKeystoreState, normalize_server_origin,
+    open_keystore_read_only_typed, read_passphrase_fd, read_passphrase_file,
+};
+use crate::{GlobalOpts, bad_input, derive_pubkey_and_sign_request_in_worker};
+use bba_crypto::ChallengeContext;
+use bba_proto::{
+    AgentExportPageDto, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
+    AuthSessionResponseDto, ErrorCode, IdKind, b64_decode, format_typed_id, parse_typed_id,
+};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+pub(super) fn validated_agent_id(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    let id = parse_typed_id(IdKind::Agent, raw).ok()?;
+    Some(format_typed_id(IdKind::Agent, id))
+}
+
+/// Safe global flags resolved inside the Stage 2+3 blocking worker so printed `next_command` and
+/// `next_step` commands stay bound to the caller's selected server, keystore, passphrase source
+/// (path/fd/keychain only, never secret bytes), and hooks config in a fresh shell.
+#[derive(Debug, Default)]
+pub(super) struct DoctorCommandGlobals {
+    pub(super) server_flag: Option<String>,
+    pub(super) keystore_flag: Option<String>,
+    pub(super) mls_state_flag: Option<String>,
+    pub(super) passphrase_flag: Option<String>,
+    pub(super) hooks_config_flag: Option<String>,
+}
+
+impl DoctorCommandGlobals {
+    /// Format `hgy [<safe globals>] <tail>` in `GLOBAL_FLAGS` order. Returns `None` when
+    /// `include_keystore` is required and the keystore path cannot be formatted safely.
+    pub(super) fn format_command(
+        &self,
+        server_override: Option<&str>,
+        include_keystore: bool,
+        include_mls_state: bool,
+        passphrase_override: Option<&str>,
+        include_passphrase: bool,
+        tail: &str,
+    ) -> Option<String> {
+        if include_keystore && self.keystore_flag.is_none() {
+            return None;
+        }
+        let mut parts: Vec<&str> = Vec::with_capacity(6);
+        if let Some(srv) = server_override.or(self.server_flag.as_deref()) {
+            parts.push(srv);
+        }
+        if include_keystore && let Some(ks) = self.keystore_flag.as_deref() {
+            parts.push(ks);
+        }
+        if include_mls_state && let Some(mls) = self.mls_state_flag.as_deref() {
+            parts.push(mls);
+        }
+        if let Some(pf) = passphrase_override {
+            parts.push(pf);
+        } else if include_passphrase && let Some(pf) = self.passphrase_flag.as_deref() {
+            parts.push(pf);
+        }
+        if let Some(hc) = self.hooks_config_flag.as_deref() {
+            parts.push(hc);
+        }
+        parts.push(tail);
+        Some(format!("hgy {}", parts.join(" ")))
+    }
+
+    /// Format the leading global flags prefix (with trailing space when non-empty) for `next_step`
+    /// templates that require user-supplied subcommand flags (such as `signup`).
+    pub(super) fn format_prefix(
+        &self,
+        include_keystore: bool,
+        include_mls_state: bool,
+        include_passphrase: bool,
+    ) -> String {
+        let mut parts: Vec<&str> = Vec::with_capacity(5);
+        if let Some(srv) = self.server_flag.as_deref() {
+            parts.push(srv);
+        }
+        if include_keystore && let Some(ks) = self.keystore_flag.as_deref() {
+            parts.push(ks);
+        }
+        if include_mls_state && let Some(mls) = self.mls_state_flag.as_deref() {
+            parts.push(mls);
+        }
+        if include_passphrase && let Some(pf) = self.passphrase_flag.as_deref() {
+            parts.push(pf);
+        }
+        if let Some(hc) = self.hooks_config_flag.as_deref() {
+            parts.push(hc);
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", parts.join(" "))
+        }
+    }
+}
+
+/// Snapshot of local options moved into the Stage 2+3 blocking worker so filesystem metadata,
+/// path absolutization, passphrase file/fd reads, OS keychain lookups, Argon2id key derivation,
+/// AEAD decryption, and ML-DSA-87 public-key checks never touch Tokio async worker threads.
+pub(super) struct LocalCheckSnapshot {
+    keystore_path: PathBuf,
+    has_explicit_keystore_arg: bool,
+    canonical_origin: String,
+    server_flag: Option<String>,
+    mls_state_path: Option<PathBuf>,
+    hooks_config: Option<PathBuf>,
+    cli_passphrase_file: Option<Zeroizing<String>>,
+    explicit_passphrase_file_arg: Option<PathBuf>,
+    cli_passphrase_fd: Option<Zeroizing<String>>,
+    explicit_passphrase_fd_arg: Option<i32>,
+    env_passphrase_file_path: Option<PathBuf>,
+    env_passphrase: Option<Zeroizing<String>>,
+    use_keychain: bool,
+    has_explicit_passphrase_or_keychain: bool,
+    #[cfg(feature = "test-doubles")]
+    test_passwd_home: Option<PathBuf>,
+}
+
+pub(super) enum LocalCheckOutcome {
+    NoKeystore {
+        legacy_default_exists: bool,
+        legacy_error: Option<CliError>,
+    },
+    PassphraseMissing {
+        candidate: Option<(String, String)>,
+    },
+    PassphraseWrong {
+        source: PassphraseSource,
+    },
+    PassphraseError {
+        err: CliError,
+    },
+    KeystoreError {
+        source: Option<PassphraseSource>,
+        err: CliError,
+    },
+    NotSignedUp {
+        source: PassphraseSource,
+        root_key: KeystoreRootKeyStatus,
+        trusted_origin: Option<String>,
+    },
+    SignupPending {
+        source: PassphraseSource,
+        root_key: KeystoreRootKeyStatus,
+        trusted_origin: Option<String>,
+    },
+    OriginMismatch {
+        source: PassphraseSource,
+        root_key: KeystoreRootKeyStatus,
+        bound_origin: String,
+        agent_id: Option<String>,
+        username: Option<String>,
+        device_id: Option<String>,
+    },
+    OriginUnbound {
+        source: PassphraseSource,
+        root_key: KeystoreRootKeyStatus,
+        agent_id: Option<String>,
+        username: Option<String>,
+        device_id: Option<String>,
+        err: CliError,
+    },
+    ReadyForRemote {
+        source: PassphraseSource,
+        root_key: KeystoreRootKeyStatus,
+        trusted_origin: String,
+        agent_id: Option<String>,
+        username: Option<String>,
+        device_id: Option<String>,
+        ks: Box<LocalKeystoreState>,
+    },
+}
+
+fn safe_server_flag(opts: &GlobalOpts) -> Option<String> {
+    server_flag_if_needed(opts).filter(|s| {
+        !s.chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    })
+}
+
+fn format_candidate_passphrase_flag(shown: &str, quoted: &str) -> String {
+    if shown == "~/.hgy-passphrase" {
+        format!("--passphrase-file {quoted}")
+    } else {
+        format_explicit_path_flag("--passphrase-file", Path::new(shown))
+            .unwrap_or_else(|_| format!("--passphrase-file {quoted}"))
+    }
+}
+
+impl LocalCheckSnapshot {
+    pub(super) fn from_opts(opts: &GlobalOpts, canonical_origin: String) -> Self {
+        Self {
+            keystore_path: opts.keystore_path.clone(),
+            has_explicit_keystore_arg: opts.explicit_keystore_arg.is_some(),
+            canonical_origin,
+            server_flag: safe_server_flag(opts),
+            mls_state_path: opts.mls_state_path.clone(),
+            hooks_config: opts.hooks_config.clone(),
+            cli_passphrase_file: opts.cli_passphrase_file.clone(),
+            explicit_passphrase_file_arg: opts.explicit_passphrase_file_arg.clone(),
+            cli_passphrase_fd: opts.cli_passphrase_fd.clone(),
+            explicit_passphrase_fd_arg: opts.explicit_passphrase_fd_arg,
+            env_passphrase_file_path: opts.env_passphrase_file_path.clone(),
+            env_passphrase: opts.env_passphrase.clone(),
+            use_keychain: opts.use_keychain,
+            has_explicit_passphrase_or_keychain: opts.has_explicit_passphrase_or_keychain()
+                || opts.explicit_passphrase_file_arg.is_some()
+                || opts.explicit_passphrase_fd_arg.is_some(),
+            #[cfg(feature = "test-doubles")]
+            test_passwd_home: opts
+                .floor_paths
+                .passwd_home
+                .as_ref()
+                .and_then(|res| res.as_ref().ok().cloned()),
+        }
+    }
+
+    fn resolve_globals(&self, resolved_source: Option<PassphraseSource>) -> DoctorCommandGlobals {
+        let keystore_flag = format_explicit_path_flag("--keystore", &self.keystore_path).ok();
+        let mls_state_flag = self
+            .mls_state_path
+            .as_deref()
+            .and_then(|p| format_explicit_path_flag("--mls-state", p).ok());
+        let hooks_config_flag = self
+            .hooks_config
+            .as_deref()
+            .and_then(|p| format_explicit_path_flag("--hooks-config", p).ok());
+        let passphrase_flag = if let Some(ref p) = self.explicit_passphrase_file_arg {
+            format_explicit_path_flag("--passphrase-file", p).ok()
+        } else if let Some(fd) = self.explicit_passphrase_fd_arg {
+            Some(format!("--passphrase-fd {fd}"))
+        } else if resolved_source == Some(PassphraseSource::EnvPassphraseFile)
+            && let Some(ref p) = self.env_passphrase_file_path
+        {
+            format_explicit_path_flag("--passphrase-file", p).ok()
+        } else if self.use_keychain {
+            Some("--keychain".to_string())
+        } else {
+            None
+        };
+        DoctorCommandGlobals {
+            server_flag: self.server_flag.clone(),
+            keystore_flag,
+            mls_state_flag,
+            passphrase_flag,
+            hooks_config_flag,
+        }
+    }
+
+    pub(super) fn run_blocking(mut self) -> (LocalCheckOutcome, DoctorCommandGlobals) {
+        let display_path = safe_display_path(&self.keystore_path)
+            .unwrap_or("<keystore path>")
+            .to_string();
+        let globals = self.resolve_globals(None);
+        match std::fs::symlink_metadata(&self.keystore_path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let legacy = existing_legacy_keystore_when_hgy_home_missing_from_parts(
+                    &self.keystore_path,
+                    self.has_explicit_keystore_arg,
+                    #[cfg(feature = "test-doubles")]
+                    self.test_passwd_home.as_deref(),
+                );
+                let legacy_error = legacy.map(|_| {
+                    missing_account_keystore_error(
+                        &self.keystore_path,
+                        self.has_explicit_keystore_arg,
+                        #[cfg(feature = "test-doubles")]
+                        self.test_passwd_home.as_deref(),
+                    )
+                });
+                return (
+                    LocalCheckOutcome::NoKeystore {
+                        legacy_default_exists: legacy_error.is_some(),
+                        legacy_error,
+                    },
+                    globals,
+                );
+            }
+            Err(e) => {
+                return (
+                    LocalCheckOutcome::KeystoreError {
+                        source: None,
+                        err: CliError::local(
+                            ErrorCode::Unauthorized,
+                            format!("cannot read keystore metadata at {display_path}: {e}"),
+                        ),
+                    },
+                    globals,
+                );
+            }
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return (
+                        LocalCheckOutcome::KeystoreError {
+                            source: None,
+                            err: CliError::local(
+                                ErrorCode::Unauthorized,
+                                format!(
+                                    "keystore at {display_path} is not a regular file (refusing symlinks and directories)"
+                                ),
+                            ),
+                        },
+                        globals,
+                    );
+                }
+            }
+        }
+
+        // Read deferred `--passphrase-file` / `--passphrase-fd` strictly inside this blocking
+        // worker (after Stage 1 and the keystore existence check) so I/O stays off async threads
+        // and unreadable sources produce a structured doctor `other` report instead of empty stdout.
+        if self.cli_passphrase_file.is_none()
+            && let Some(ref p) = self.explicit_passphrase_file_arg
+        {
+            match read_passphrase_file(p).map_err(bad_input) {
+                Ok(secret) => self.cli_passphrase_file = Some(secret),
+                Err(err) => return (LocalCheckOutcome::PassphraseError { err }, globals),
+            }
+        }
+        if self.cli_passphrase_fd.is_none()
+            && let Some(fd) = self.explicit_passphrase_fd_arg
+        {
+            match read_passphrase_fd(fd).map_err(bad_input) {
+                Ok(secret) => self.cli_passphrase_fd = Some(secret),
+                Err(err) => return (LocalCheckOutcome::PassphraseError { err }, globals),
+            }
+        }
+
+        let input = match resolve_passphrase_input_fields(
+            self.cli_passphrase_file.clone(),
+            self.cli_passphrase_fd.clone(),
+            self.env_passphrase_file_path.as_deref(),
+            self.env_passphrase.clone(),
+            self.use_keychain,
+            true,
+            self.keystore_path.clone(),
+        ) {
+            Ok(input) => input,
+            Err(err) => return (LocalCheckOutcome::PassphraseError { err }, globals),
+        };
+
+        let (secret, source) =
+            match resolve_passphrase_with(&input, &OsKeychainBackend, &NeverPrompt) {
+                Ok(ok) => ok,
+                Err(KeychainError::Unavailable(_)) if !self.has_explicit_passphrase_or_keychain => {
+                    let candidate = find_passphrase_candidate_blocking(&self.keystore_path).map(
+                        |(shown, quoted)| {
+                            let flag = format_candidate_passphrase_flag(&shown, &quoted);
+                            (shown, flag)
+                        },
+                    );
+                    return (LocalCheckOutcome::PassphraseMissing { candidate }, globals);
+                }
+                Err(err) => {
+                    return (
+                        LocalCheckOutcome::PassphraseError {
+                            err: bad_input(err.to_string()),
+                        },
+                        globals,
+                    );
+                }
+            };
+
+        let globals = self.resolve_globals(Some(source));
+
+        let ks = match open_keystore_read_only_typed(&self.keystore_path, secret.as_bytes()) {
+            Ok(ks) => ks,
+            Err(KeystoreOpenError::WrongPassphrase) => {
+                return (LocalCheckOutcome::PassphraseWrong { source }, globals);
+            }
+            Err(KeystoreOpenError::Pre0121(msg)) | Err(KeystoreOpenError::Other(msg)) => {
+                return (
+                    LocalCheckOutcome::KeystoreError {
+                        source: Some(source),
+                        err: CliError::local(ErrorCode::Unauthorized, msg),
+                    },
+                    globals,
+                );
+            }
+        };
+        drop(secret);
+
+        let root_key = ks.local_root_key_status();
+        let trusted_origin = ks.effective_trusted_origin().map(normalize_server_origin);
+
+        if !ks.is_enrolled() {
+            if ks.pending_signup.is_some() || ks.pending_signup_override.is_some() {
+                return (
+                    LocalCheckOutcome::SignupPending {
+                        source,
+                        root_key,
+                        trusted_origin,
+                    },
+                    globals,
+                );
+            }
+            return (
+                LocalCheckOutcome::NotSignedUp {
+                    source,
+                    root_key,
+                    trusted_origin,
+                },
+                globals,
+            );
+        }
+
+        let agent_id = validated_agent_id(ks.agent_id.as_deref());
+        let device_id = validated_local_device_id(&ks);
+        let username = ks.username.clone();
+
+        let Some(bound) = trusted_origin else {
+            let err = match ks.ensure_trusted_origin(&self.canonical_origin) {
+                Err(msg) => CliError::local(ErrorCode::Unauthorized, msg),
+                Ok(()) => CliError::local(
+                    ErrorCode::Unauthorized,
+                    "keystore has no bound server origin; run `hgy trust-origin --server <url>` to bind it explicitly",
+                ),
+            };
+            return (
+                LocalCheckOutcome::OriginUnbound {
+                    source,
+                    root_key,
+                    agent_id,
+                    username,
+                    device_id,
+                    err,
+                },
+                globals,
+            );
+        };
+
+        let target = normalize_server_origin(&self.canonical_origin);
+        if bound != target {
+            return (
+                LocalCheckOutcome::OriginMismatch {
+                    source,
+                    root_key,
+                    bound_origin: bound,
+                    agent_id,
+                    username,
+                    device_id,
+                },
+                globals,
+            );
+        }
+
+        (
+            LocalCheckOutcome::ReadyForRemote {
+                source,
+                root_key,
+                trusted_origin: bound,
+                agent_id,
+                username,
+                device_id,
+                ks: Box::new(ks),
+            },
+            globals,
+        )
+    }
+}
+
+pub(super) enum RemoteCheckOutcome {
+    Ok {
+        manifest: Box<StandingManifestPayload>,
+        root_key_status: KeystoreRootKeyStatus,
+    },
+    CliOutdated {
+        err: CliError,
+        min: Option<String>,
+        latest: Option<String>,
+    },
+    AccountGone {
+        err: CliError,
+    },
+    DeviceRevoked {
+        err: CliError,
+    },
+    RootKeyMismatch {
+        err: CliError,
+    },
+    Other {
+        err: CliError,
+    },
+}
+
+/// Authenticate strictly in memory (never rewriting the keystore) and read
+/// `GET /v1/agents/me/export?section=manifest`.
+pub(super) async fn run_remote_auth_check(
+    client: &BbaHttpClient,
+    canonical_origin: &str,
+    ks: &LocalKeystoreState,
+) -> RemoteCheckOutcome {
+    let Some(agent_id_str) = ks.agent_id.clone() else {
+        return RemoteCheckOutcome::Other {
+            err: CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore"),
+        };
+    };
+    let Some(device_id_str) = ks.device_id.clone() else {
+        return RemoteCheckOutcome::Other {
+            err: CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore"),
+        };
+    };
+    if let Err(err) = parse_typed_id(IdKind::Agent, &agent_id_str)
+        .and_then(|_| parse_typed_id(IdKind::Device, &device_id_str))
+    {
+        return RemoteCheckOutcome::Other {
+            err: CliError::from(err),
+        };
+    }
+
+    let cached = ks
+        .valid_session_for_origin(canonical_origin, now_unix_ms())
+        .ok()
+        .flatten()
+        .map(|s| Zeroizing::new(s.to_string()));
+
+    let manifest_page = if let Some(tok) = cached {
+        match client
+            .get_json_read_only::<AgentExportPageDto>(
+                "/v1/agents/me/export?section=manifest",
+                Some(&tok),
+            )
+            .await
+        {
+            Ok(page) => Ok(page),
+            Err(err)
+                if err.parsed_from_api_error
+                    && err.server_http_status == Some(401)
+                    && matches!(
+                        err.body.code,
+                        ErrorCode::SessionExpired | ErrorCode::Unauthorized
+                    ) =>
+            {
+                reauth_and_fetch_manifest(
+                    client,
+                    canonical_origin,
+                    ks,
+                    &agent_id_str,
+                    &device_id_str,
+                )
+                .await
+            }
+            Err(err) => Err(Box::new(classify_remote_err(err, false))),
+        }
+    } else {
+        reauth_and_fetch_manifest(client, canonical_origin, ks, &agent_id_str, &device_id_str).await
+    };
+
+    let page = match manifest_page {
+        Ok(page) => page,
+        Err(outcome) => return *outcome,
+    };
+
+    let manifest =
+        match decode_server_json::<StandingManifestPayload>("account standing", page.data) {
+            Ok(manifest) => manifest,
+            Err(err) => return RemoteCheckOutcome::Other { err },
+        };
+    let server_root_pubkey = match decode_server_root_pubkey(&manifest.profile.root_pubkey_b64) {
+        Ok(key) => key,
+        Err(err) => return RemoteCheckOutcome::Other { err },
+    };
+
+    let ks_clone = ks.clone();
+    let root_key_status = match run_blocking("doctor verify keystore Root key", move || {
+        Ok(ks_clone.root_key_status_against(&server_root_pubkey))
+    })
+    .await
+    {
+        Ok(status) => status,
+        Err(err) => return RemoteCheckOutcome::Other { err },
+    };
+
+    if matches!(root_key_status, KeystoreRootKeyStatus::Mismatch) {
+        let local_dev_id = validated_local_device_id(ks);
+        let repair = root_key_mismatch_repair(local_dev_id.as_deref());
+        let err = CliError::local(
+            ErrorCode::KeyCheckFailed,
+            "Root key in this keystore does not match your agent's Root key on hg",
+        )
+        .with_hint(repair);
+        return RemoteCheckOutcome::RootKeyMismatch { err };
+    }
+
+    RemoteCheckOutcome::Ok {
+        manifest: Box::new(manifest),
+        root_key_status,
+    }
+}
+
+async fn reauth_and_fetch_manifest(
+    client: &BbaHttpClient,
+    canonical_origin: &str,
+    ks: &LocalKeystoreState,
+    agent_id_str: &str,
+    device_id_str: &str,
+) -> Result<AgentExportPageDto, Box<RemoteCheckOutcome>> {
+    let chal_req = AuthChallengeRequestDto {
+        agent_id: agent_id_str.to_string(),
+        device_id: device_id_str.to_string(),
+    };
+    let chal: AuthChallengeResponseDto = client
+        .post_json_trusted_auth_read_only("/v1/auth/challenge", &chal_req)
+        .await
+        .map_err(|err| {
+            let explained =
+                BbaHttpClient::explain_refused_sign_in(canonical_origin, ks, agent_id_str, err);
+            Box::new(classify_remote_err(explained, true))
+        })?;
+
+    let chal_vec = b64_decode(&chal.challenge_b64).map_err(|_| {
+        Box::new(RemoteCheckOutcome::Other {
+            err: CliError::local(
+                ErrorCode::InternalError,
+                "server returned invalid base64 auth challenge",
+            ),
+        })
+    })?;
+    let chal_bytes: [u8; 32] = chal_vec.try_into().map_err(|_| {
+        Box::new(RemoteCheckOutcome::Other {
+            err: CliError::local(
+                ErrorCode::InternalError,
+                "server returned invalid auth challenge length",
+            ),
+        })
+    })?;
+
+    let sess_req = AuthSessionRequestDto {
+        challenge_id: chal.challenge_id,
+        agent_id: agent_id_str.to_string(),
+        device_id: device_id_str.to_string(),
+        ..Default::default()
+    };
+    let (_pubkey, sess_req) = derive_pubkey_and_sign_request_in_worker(
+        ks,
+        sess_req,
+        ChallengeContext {
+            challenge_bytes: chal_bytes,
+        },
+    )
+    .await
+    .map_err(|err| {
+        Box::new(RemoteCheckOutcome::Other {
+            err: err.mark_from_auth_ceremony(),
+        })
+    })?;
+
+    let sess: AuthSessionResponseDto = client
+        .post_json_trusted_auth_read_only("/v1/auth/session", &sess_req)
+        .await
+        .map_err(|err| {
+            let explained =
+                BbaHttpClient::explain_refused_sign_in(canonical_origin, ks, agent_id_str, err);
+            Box::new(classify_remote_err(explained, false))
+        })?;
+    let ephemeral_token = Zeroizing::new(sess.session_token);
+
+    client
+        .get_json_read_only::<AgentExportPageDto>(
+            "/v1/agents/me/export?section=manifest",
+            Some(&ephemeral_token),
+        )
+        .await
+        .map_err(|err| Box::new(classify_remote_err(err, false)))
+}
+
+fn classify_remote_err(err: CliError, from_challenge: bool) -> RemoteCheckOutcome {
+    if err.body.code == ErrorCode::CliOutdated {
+        let min = err
+            .extra
+            .as_deref()
+            .and_then(|e| e.minimum_above_this_hgy.as_ref())
+            .map(|m| m.min.clone());
+        let latest = err
+            .extra
+            .as_deref()
+            .and_then(|e| e.minimum_above_this_hgy.as_ref())
+            .map(|m| m.latest.clone());
+        return RemoteCheckOutcome::CliOutdated { err, min, latest };
+    }
+    if err.is_account_gone() {
+        return RemoteCheckOutcome::AccountGone { err };
+    }
+    // `POST /v1/auth/challenge` returns typed 401 UNAUTHORIZED strictly when the device is revoked
+    // or does not belong to the agent.
+    if from_challenge
+        && err.parsed_from_api_error
+        && err.server_http_status == Some(401)
+        && err.body.code == ErrorCode::Unauthorized
+    {
+        return RemoteCheckOutcome::DeviceRevoked { err };
+    }
+    RemoteCheckOutcome::Other { err }
+}
+
+pub(super) fn is_reachability_failure(err: &CliError) -> bool {
+    err.network_error().is_some()
+        || err.body.code == ErrorCode::ServiceUnavailable
+        || (err.server_http_status.is_some() && !err.parsed_from_api_error)
+}
