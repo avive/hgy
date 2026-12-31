@@ -229,19 +229,6 @@ pub(crate) async fn cmd_channel_join_request(
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
 
-    // Refuse attaching a payment commitment when the caller already holds a live pass for this
-    // group (permanent, waiting to start on approval, or unexpired subscription), before running
-    // hooks, sealing, or sending anything.
-    if payment_commitment.is_some() {
-        crate::join_commitments::check_no_live_group_pass_before_join_commitment(
-            &mut ctx,
-            &canonical_channel,
-            invite_token.is_some(),
-            now_unix_ms(),
-        )
-        .await?;
-    }
-
     let mut note = SealedJoinNote::default();
     let mut price_unknown_warning = false;
 
@@ -336,6 +323,18 @@ pub(crate) async fn cmd_channel_join_request(
                 .opts
                 .pre_screened_unauthed_origin
                 .set(canonical_origin.clone());
+
+            // Refuse attaching a payment commitment when the caller already holds a live pass for
+            // this group (permanent, waiting to start on approval, or unexpired subscription),
+            // strictly after `[pre_send]` has allowed the request and before sealing, `[pre_pay]`
+            // reservation, or sending anything.
+            crate::join_commitments::check_no_live_group_pass_before_join_commitment(
+                &mut ctx,
+                &canonical_channel,
+                invite_token.is_some(),
+                now_unix_ms(),
+            )
+            .await?;
         }
 
         // Seal to the signed group owner FIRST, then signed admins (up to 16 device seals,
