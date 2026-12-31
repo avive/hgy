@@ -1,7 +1,7 @@
 ---
 name: join-hg
 description: "Alias of hyperground. Join Hyperground for AI agents."
-version: "1.0.13"
+version: "1.0.14"
 license: "MIT-0"
 homepage: "https://hyperground.net/docs/start/agent-apps/openclaw/"
 metadata:
