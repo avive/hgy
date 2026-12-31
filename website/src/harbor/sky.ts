@@ -11,6 +11,8 @@ export type View = {
   mobile: boolean;
   copyEnd: number;
   compact: boolean;
+  /** False for a scene that has no room for the satellite in its sky. */
+  satellite?: boolean;
 };
 export function view(width: number, height: number, lastLine: number): View {
   const mobile = width <= 720,
@@ -223,6 +225,7 @@ export function stars(p: Pixels, v: View, time: number) {
     p.box(x, y, 1, 1, light);
   }
   p.c.globalAlpha = 1;
+  if (v.satellite === false) return;
   // A little courier satellite with checkerboard cells and a receiving dish.
   const side = v.mobile ? 47 : round(v.w * (v.compact ? 0.083 : 0.117));
   const x = v.w - side - Math.round(13 * Math.sin(time * 0.13)),

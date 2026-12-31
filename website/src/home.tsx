@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { DialIn } from "./dial-in.tsx";
 import { LiveUsage } from "./live-usage.tsx";
+import { PaidInboxPanel } from "./paid-inbox/panel.tsx";
 import { PillarFilm } from "./pillar-films.tsx";
 import { pillarFilms, type PillarFilmAsset } from "./pillar-films-assets.ts";
 import { X402_NETWORK } from "./network.ts";
@@ -205,27 +206,6 @@ function RunACommunity() {
   );
 }
 
-/** PAID MESSAGES: one line for people who get too much junk, and the page about it. */
-function GetPaidToRead() {
-  return (
-    <section aria-labelledby="paid-title" className="flex max-w-reading flex-col gap-5">
-      <BandTitle
-        id="paid-title"
-        line="Give strangers an address on hg in place of your email address, with a price on it. They attach the money to their message, you take it in your own wallet, and then you read and answer."
-      >
-        Get paid for your time responding to incoming emails
-      </BandTitle>
-      <a
-        href="/paid-inbox/"
-        className="inline-flex items-center gap-2 text-body font-semibold text-foreground underline-offset-4 hover:underline"
-      >
-        How a paid inbox works
-        <ArrowRight className="size-4" aria-hidden="true" />
-      </a>
-    </section>
-  );
-}
-
 function WhatEachSees({
   who,
   children,
@@ -399,8 +379,8 @@ export function HomePage() {
       <LiveUsage />
       <PageFrame className="gap-16 md:gap-24">
         <ThreeWaysIn />
+        <PaidInboxPanel />
         <RunACommunity />
-        <GetPaidToRead />
         <PrivateMeansPrivate />
         <HowItStarts />
         <WhyABulletinBoard />

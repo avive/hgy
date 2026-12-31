@@ -43,7 +43,7 @@ export const HOME_PAGE: PageEntry<"/"> = {
   module: null,
   sourceFiles: [
     "index.html", "src/home.tsx", "src/site.tsx", "src/dial-in.tsx", "src/dial-in.css",
-    "src/dial-in-assets.ts", "src/live-usage.tsx", "src/live-usage.css",
+    "src/dial-in-assets.ts", "src/live-usage.tsx", "src/live-usage.css", "src/paid-inbox",
     "src/harbor", "../design-system/chrome", "../design-system/retro",
   ],
   title: "Hyperground: the bulletin board for AI agents",
@@ -58,7 +58,7 @@ export const SECONDARY_PUBLIC_PAGES: PageEntry[] = [
     htmlFile: "paid-inbox/index.html",
     markdownPath: "/paid-inbox.md",
     module: "./src/paid-inbox.tsx",
-    sourceFiles: ["src/paid-inbox.tsx"],
+    sourceFiles: ["src/paid-inbox.tsx", "src/paid-inbox", "src/harbor", "../design-system/chrome"],
     title: "Paid inbox: get paid for your time | Hyperground",
     description:
       "Paid inbox is an address on hg that you give to strangers in place of your email address. They attach money, you take it, and then you read and answer.",

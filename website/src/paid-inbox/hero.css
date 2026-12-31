@@ -1,0 +1,453 @@
+/* The paid inbox scene is a picture with its own night colours in either
+   theme, as the harbor is. One set of rules serves the page's opening
+   (`.inbox`) and the home page's panel (`.inbox-panel`). */
+@layer components {
+  .inbox,
+  .inbox-panel {
+    --inbox-ivory: #fff9e5;
+    --inbox-mint: #a1fbd6;
+    --inbox-amber: #ffb556;
+    color-scheme: dark;
+    color: var(--inbox-ivory);
+    background: #060c23;
+  }
+  .inbox-stage {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    display: grid;
+    justify-items: center;
+    align-content: start;
+    text-align: center;
+    /* As tall as the first screen, but never taller than the scene can fill:
+       its pixels grow with the width. */
+    min-height: clamp(34rem, calc(100svh - var(--hg-header-height, 5rem)), min(66rem, 27rem + 34vw));
+    /* The foot is the scene's room: the words never reach into it. */
+    padding: clamp(1.1rem, 3svh, 2.6rem) 1rem clamp(19rem, 47svh, 31rem);
+  }
+  .inbox-scene {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    width: 100%;
+    height: 100%;
+  }
+  .inbox-copy {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+  }
+  .inbox-eyebrow {
+    font: 600 0.94rem/1.4 var(--font-mono);
+    color: var(--inbox-mint);
+  }
+  .inbox-eyebrow svg {
+    display: none;
+  }
+  .inbox-gold {
+    fill: var(--inbox-amber);
+  }
+  .inbox-gold .inbox-letter-shade {
+    fill: #b65a26;
+  }
+  .inbox-ivory {
+    fill: var(--inbox-ivory);
+  }
+  .inbox-ivory .inbox-letter-shade {
+    fill: #395571;
+  }
+  .inbox-title {
+    width: min(66vw, 54rem, 100svh);
+    margin-top: clamp(0.6rem, 1.7svh, 1.3rem);
+  }
+  .inbox-title svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  /* On a wide screen the pixel letters are the headline that is seen, and
+     these words are the one that is read out. */
+  .inbox-title-words {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .inbox-line {
+    width: min(100%, 43rem);
+    margin-top: clamp(0.7rem, 1.9svh, 1.3rem);
+    font: 500 clamp(1.02rem, 1.3vw, 1.2rem) / 1.44 var(--font-sans);
+    letter-spacing: -0.014em;
+    color: #e0f1fc;
+    text-wrap: balance;
+    text-shadow: 0 1px 3px #081535;
+  }
+  .inbox-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.9rem;
+    margin-top: clamp(0.8rem, 2svh, 1.4rem);
+  }
+  .inbox-actions a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.55rem;
+    min-height: 3rem;
+    padding: 0.65rem 1.3rem;
+    font: 650 1rem/1.3 var(--font-sans);
+    text-decoration: none;
+    color: #f7f7f2;
+    background: #091a33;
+    border: 1px solid #6b95a7;
+    border-radius: 5px;
+    box-shadow: 0 4px #031023;
+  }
+  .inbox-actions a:hover {
+    background: #183350;
+  }
+  .inbox-actions svg {
+    width: 1.05rem;
+    height: 1.05rem;
+    color: var(--inbox-mint);
+  }
+  .inbox-actions a:first-child {
+    color: #12152b;
+    background: #ffb355;
+    border-color: #ffe096;
+    box-shadow:
+      inset 0 -3px #db792a,
+      0 4px #031023;
+  }
+  .inbox-actions a:first-child svg {
+    color: inherit;
+  }
+  .inbox-actions a:first-child:hover {
+    background: #ffcc80;
+  }
+  .inbox-actions a:active {
+    transform: translateY(1px);
+  }
+  .inbox :focus-visible,
+  .inbox-panel :focus-visible {
+    outline: 3px solid var(--inbox-mint);
+    outline-offset: 3px;
+  }
+  .inbox-motion {
+    position: absolute;
+    z-index: 1;
+    top: 0.8rem;
+    right: 0.9rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    color: #e9f2fa;
+    background: #071632b8;
+    border: 1px solid #8fb2d234;
+    border-radius: 50%;
+    cursor: pointer;
+  }
+  .inbox-motion:hover {
+    background: #1f3853;
+  }
+  .inbox-motion svg {
+    width: 1.03rem;
+    height: 1.03rem;
+  }
+
+  /* The four steps lie over the stone under the pier. */
+  .inbox-steps {
+    position: absolute;
+    inset: auto 0 0;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: min(100%, 76rem);
+    margin-inline: auto;
+    padding: 0 0.5rem;
+  }
+  .inbox {
+    position: relative;
+  }
+  .inbox-steps button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.6rem;
+    width: 100%;
+    min-height: 3rem;
+    padding: 0.4rem 0.5rem;
+    font: 600 0.95rem/1.25 var(--font-sans);
+    text-align: left;
+    color: #9fb9cd;
+    border-top: 2px solid transparent;
+    cursor: pointer;
+  }
+  .inbox-steps button:hover {
+    color: var(--inbox-ivory);
+  }
+  .inbox-steps span {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 1.6rem;
+    height: 1.6rem;
+    font: 700 0.9rem/1 var(--font-mono);
+    color: #c7dcec;
+    background: #13294c;
+    border: 1px solid #406383;
+    border-radius: 3px;
+  }
+  .inbox-steps [aria-current] {
+    color: var(--inbox-ivory);
+    border-top-color: var(--inbox-amber);
+    background: linear-gradient(#ffb5562e, #ffb55600);
+  }
+  .inbox-steps [aria-current] span {
+    color: #12152b;
+    background: var(--inbox-amber);
+    border-color: #ffe096;
+  }
+
+  /* ---- The home page's panel ---- */
+  .inbox-panel {
+    position: relative;
+    left: 50%;
+    width: min(calc(100vw - 2rem), 90rem);
+    height: 35rem;
+    overflow: hidden;
+    translate: -50% 0;
+    border: 1px solid #1c3950;
+    border-radius: var(--radius-card, 0.75rem);
+    box-shadow: 0 9px 25px #02081940;
+  }
+  .inbox-panel-scene {
+    position: absolute;
+    inset: 0;
+    isolation: isolate;
+  }
+  .inbox-panel-words {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.9rem;
+    width: min(100%, 33rem);
+    padding: 2.4rem 0 0 2.6rem;
+    text-align: left;
+  }
+  .inbox-panel-words h2 {
+    /* A link to the panel stops below the header, with the whole panel in sight. */
+    scroll-margin-top: calc(var(--hg-header-height, 5rem) + 4.5rem);
+    font: 800 clamp(1.9rem, 2.7vw, 2.5rem) / 1.08 var(--font-display);
+    letter-spacing: -0.022em;
+    text-wrap: balance;
+  }
+  .inbox-panel-words h2 span,
+  .inbox-title-words span {
+    color: var(--inbox-amber);
+  }
+  .inbox-panel-words h2 span {
+    display: block;
+  }
+  .inbox-panel-words > p:not([class]) {
+    font: 500 1.08rem/1.5 var(--font-sans);
+    color: #e0f1fc;
+    text-wrap: pretty;
+    text-shadow: 0 1px 3px #081535;
+  }
+  .inbox-panel-words .inbox-actions {
+    margin-top: 0.3rem;
+  }
+}
+
+@media (max-width: 64.49rem) {
+  /* The stone under the pier is lower than two lines of a step here, so
+     the steps stand under the scene. */
+  .inbox-steps {
+    position: static;
+    padding-block: 0.25rem 0.5rem;
+  }
+  .inbox-panel {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+  }
+  .inbox-panel-words {
+    order: -1;
+    width: 100%;
+    padding: 1.6rem 1.25rem 0.4rem;
+  }
+  .inbox-panel-scene {
+    position: relative;
+    inset: auto;
+    height: clamp(18rem, 38vw, 24rem);
+  }
+}
+
+@media (max-width: 45rem) {
+  .inbox-stage {
+    min-height: 0;
+    padding: 1.1rem 1rem max(20rem, 84.5vw);
+  }
+  /* On a phone the words lie over the starry part of the sky, so the night
+     behind them is darker. */
+  .inbox-stage::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: -1;
+    height: 58%;
+    background: linear-gradient(#060c23d9 72%, #060c2300);
+    pointer-events: none;
+  }
+  /* The hero names the page in pixel letters here. The panel keeps its plain eyebrow. */
+  .inbox-copy .inbox-eyebrow span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .inbox-copy .inbox-eyebrow svg {
+    display: block;
+    width: 9.5rem;
+    height: auto;
+  }
+  .inbox-title {
+    width: 100%;
+    margin-top: 0.85rem;
+  }
+  .inbox-title svg {
+    display: none;
+  }
+  .inbox-title-words {
+    position: static;
+    display: block;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip-path: none;
+    white-space: normal;
+    font: 800 2rem/1.08 var(--font-display);
+    letter-spacing: -0.022em;
+    text-wrap: balance;
+  }
+  .inbox-title-words span {
+    display: block;
+  }
+  .inbox-line {
+    margin-top: 0.75rem;
+    font-size: 0.98rem;
+  }
+  .inbox-actions {
+    gap: 0.6rem;
+    margin-top: 0.9rem;
+  }
+  .inbox-actions a {
+    min-height: 2.75rem;
+    padding: 0.5rem 0.9rem;
+    font-size: 0.95rem;
+  }
+  .inbox-motion {
+    top: 0.3rem;
+    right: 0.35rem;
+  }
+  .inbox-steps {
+    position: static;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 0.25rem 0.5rem 0.6rem;
+  }
+  .inbox-steps button {
+    justify-content: flex-start;
+    font-size: 0.86rem;
+  }
+  .inbox-panel-scene {
+    height: max(20rem, 84.5vw);
+  }
+}
+
+/* Without scripts nothing draws the scene, so its still stands in. */
+@media (scripting: none) {
+  .inbox-stage,
+  .inbox-panel-scene {
+    background: #060c23 url("./still-desktop.webp") center bottom / cover no-repeat;
+  }
+}
+@media (scripting: none) and (max-width: 45rem) {
+  .inbox-stage,
+  .inbox-panel-scene {
+    background-image: url("./still-phone.webp");
+  }
+}
+
+/* In a low window the words take less room, so the whole scene and its steps
+   still stand on the first screen. */
+@media (min-width: 45.01rem) and (max-height: 44rem) {
+  .inbox-stage {
+    min-height: max(28rem, calc(100svh - var(--hg-header-height, 5rem)));
+    padding: 0.9rem 1rem 17rem;
+  }
+  .inbox-copy .inbox-eyebrow {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .inbox-title {
+    width: min(54vw, 40rem);
+    margin-top: 0;
+  }
+  .inbox-line {
+    width: min(100%, 58rem);
+    margin-top: 0.6rem;
+    font-size: 1.02rem;
+  }
+  .inbox-actions {
+    margin-top: 0.7rem;
+  }
+  .inbox-actions a {
+    min-height: 2.75rem;
+    padding-block: 0.5rem;
+  }
+}
+/* One line for each step, up to the width where they have room. */
+@media (min-width: 64.5rem) and (max-width: 76rem) {
+  .inbox-steps button {
+    gap: 0.45rem;
+    padding-inline: 0.25rem;
+    font-size: 0.84rem;
+  }
+}
+@media (min-width: 64.5rem) and (max-height: 44rem) {
+  .inbox-panel {
+    height: 29.5rem;
+  }
+  .inbox-panel-words {
+    gap: 0.6rem;
+    padding-top: 1.5rem;
+  }
+}
+
+@media (forced-colors: active) {
+  .inbox-scene,
+  .inbox-title svg {
+    display: none;
+  }
+  .inbox-title-words {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    white-space: normal;
+  }
+}

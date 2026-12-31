@@ -1,0 +1,356 @@
+/* THE FOUR PICTURES of "How it works" and the questions of the FAQ. The
+   pictures keep their own night colours in both themes, like the harbor. */
+@layer components {
+  .paid-bands {
+    /* The orange of the wordmark's cursor, readable in both themes. */
+    --paid-number: #e08016;
+  }
+  .paid-night {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    place-items: center;
+    margin: 0;
+    min-height: clamp(20rem, 35vw, 32rem);
+    padding: clamp(1.5rem, 5vw, 4.5rem) clamp(1rem, 4.5vw, 4.5rem);
+    overflow: hidden;
+    color: #fff9e5;
+    background: linear-gradient(#060c22, #0d2145 52%, #17506b 80%, #0b2a45 80.2%, #07182f);
+    border: 1px solid #2c4a68;
+    border-radius: var(--radius-card, 1rem);
+    box-shadow: var(--shadow-float);
+  }
+  /* Stars on the pixel grid of the harbor's sky: four layers of dots that
+     repeat at different distances, so no pattern shows. */
+  .paid-night::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 24%;
+    z-index: -1;
+    background-image:
+      radial-gradient(circle, #fff2ca 1.4px, transparent 1.6px), radial-gradient(circle, #75c9ff 1.2px, transparent 1.4px),
+      radial-gradient(circle, #92ffed 1.4px, transparent 1.6px), radial-gradient(circle, #58799b 1px, transparent 1.2px);
+    background-size:
+      211px 173px,
+      157px 127px,
+      263px 199px,
+      83px 61px;
+    background-position:
+      13px 29px,
+      97px 71px,
+      61px 113px,
+      37px 17px;
+    opacity: 0.75;
+  }
+  .paid-window {
+    width: min(100%, 46rem);
+    background: #071126;
+    border: 2px solid #588898;
+    border-radius: 8px;
+    box-shadow:
+      0 6px 0 #030a1a,
+      0 24px 50px #02081999;
+    overflow: hidden;
+  }
+  .paid-window-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    padding: 0.7rem 1rem;
+    font: 600 1rem var(--font-mono);
+    color: #a1fbd6;
+    background: #112537;
+    border-bottom: 2px solid #2c4a68;
+  }
+  .paid-dots {
+    width: 2.6rem;
+    height: 0.6rem;
+    background:
+      linear-gradient(#ff613c, #ff613c) 0 0 / 0.6rem 100% no-repeat,
+      linear-gradient(#ffb556, #ffb556) 1rem 0 / 0.6rem 100% no-repeat,
+      linear-gradient(#27d6c5, #27d6c5) 2rem 0 / 0.6rem 100% no-repeat;
+  }
+  .paid-profile {
+    display: flex;
+    gap: clamp(1rem, 2.4vw, 2rem);
+    padding: clamp(1.25rem, 2.6vw, 2.25rem);
+  }
+  .paid-portrait {
+    width: clamp(4.5rem, 10vw, 8.5rem);
+    flex: none;
+    align-self: flex-start;
+  }
+  .paid-promise {
+    font-size: clamp(1.125rem, 1.7vw, 1.5rem);
+    font-weight: 600;
+    line-height: 1.4;
+    text-wrap: pretty;
+  }
+  .paid-record {
+    font: 600 clamp(1rem, 1.2vw, 1.125rem) var(--font-mono);
+    color: #a1fbd6;
+  }
+  /* The lit sign from the scene, hung over the window's corner. */
+  .paid-sign {
+    position: absolute;
+    top: clamp(0.6rem, 2vw, 1.6rem);
+    right: clamp(1rem, 5vw, 5rem);
+    padding: 0.9rem 1.1rem;
+    color: #ffce78;
+    background: #1a1020;
+    border: 4px solid #ffb556;
+    box-shadow:
+      0 0 0 4px #8a4a2c,
+      0 0 34px #ffb55688;
+  }
+  .paid-sign svg {
+    height: 1.75rem;
+  }
+  .paid-letter {
+    width: min(100%, 40rem);
+    color: #1d2a3d;
+    background: #fff9e5;
+    border-radius: 8px;
+    box-shadow:
+      0 6px 0 #c9a56e,
+      0 24px 50px #02081999;
+    overflow: hidden;
+  }
+  .paid-letter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.25rem 1.5rem;
+    padding: 0.8rem 1.25rem;
+    font-size: 1rem;
+    color: #5b5142;
+    background: #f1dfb8;
+  }
+  .paid-lines {
+    display: grid;
+    gap: 0.8rem;
+    padding: 1.75rem 1.25rem 0.5rem;
+  }
+  .paid-lines i {
+    height: 0.7rem;
+    background: #dccfae;
+  }
+  .paid-lines i:nth-child(2) {
+    width: 86%;
+  }
+  .paid-lines i:nth-child(3) {
+    width: 52%;
+  }
+  .paid-signature {
+    display: flex;
+    align-items: center;
+    gap: 1.1rem;
+    margin: 1.25rem;
+    padding: 1.1rem 1.25rem;
+    font-size: clamp(1.05rem, 1.5vw, 1.3rem);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    background: #ffe9b8;
+    box-shadow: inset 0 0 0 3px #f0a03c;
+  }
+  .paid-condition {
+    color: #6b4a1d;
+  }
+  .paid-monitor {
+    position: relative;
+    width: min(100%, 47rem);
+    margin-top: clamp(3.4rem, 7vw, 6rem);
+    padding: clamp(0.7rem, 1.8vw, 1.5rem);
+    padding-bottom: 0;
+    background: #e9c892;
+    box-shadow:
+      inset 0 5px #fff2ca,
+      inset -8px 0 #b98f5e,
+      0 8px 0 #99795e,
+      0 28px 50px #02081999;
+  }
+  .paid-on-top {
+    position: absolute;
+    bottom: 100%;
+    left: 50%;
+    width: clamp(5.4rem, 11vw, 9rem);
+    transform: translateX(-50%);
+  }
+  .paid-glass {
+    position: relative;
+    padding: clamp(1rem, 2.4vw, 2rem);
+    font: 600 clamp(0.95rem, 1.36vw, 1.2rem) / 1.5 var(--font-mono);
+    color: #b9d3d6;
+    background: repeating-linear-gradient(#04101c 0 2px, #071726 2px 4px);
+    box-shadow: inset 0 0 0 5px #2b3444;
+  }
+  .paid-glass-title {
+    color: #a1fbd6;
+    padding-bottom: 0.9rem;
+  }
+  .paid-glass ul {
+    display: grid;
+    gap: 0.45rem;
+  }
+  .paid-glass li {
+    padding: 0.35rem 0.6rem;
+    margin-inline: -0.6rem;
+  }
+  .paid-glass b {
+    color: #ffce78;
+  }
+  .paid-glass span {
+    color: #ffffff;
+  }
+  .paid-glass em {
+    font-style: normal;
+    color: #ff9d6b;
+  }
+  .paid-glass li[data-state="opened"] em {
+    color: #27d6c5;
+  }
+  /* The message that the scene follows. */
+  .paid-glass li:nth-child(2) {
+    background: #ffb55626;
+    box-shadow: inset 3px 0 #ffb556;
+  }
+  .paid-chin {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.6rem;
+    padding: 0.75rem 0.6rem 0.9rem;
+  }
+  .paid-chin i {
+    width: 2.4rem;
+    height: 0.4rem;
+    background: #99795e;
+  }
+  .paid-chin i:first-child {
+    width: 0.55rem;
+    background: #ff613c;
+  }
+  .paid-money {
+    grid-template-columns: 1fr 1fr 0.72fr;
+    align-items: end;
+    gap: clamp(0.75rem, 3vw, 3rem);
+  }
+  .paid-money svg {
+    width: 100%;
+    height: auto;
+  }
+  .paid-money .paid-tag {
+    width: auto;
+    height: clamp(1rem, 1.7vw, 1.5rem);
+    margin: 0 auto 0.9rem;
+    color: #ffd76a;
+  }
+  .paid-my-wallet .paid-tag {
+    color: #8dfff0;
+  }
+  .paid-open-letter {
+    align-self: center;
+    filter: drop-shadow(0 0 26px #27d6c588);
+  }
+  .paid-my-wallet svg:last-child {
+    filter: drop-shadow(0 0 30px #ffb55677);
+  }
+
+  /* THE FAQ. Each question opens its answer without a script. */
+  .paid-more {
+    border-top: 1px solid var(--border);
+  }
+  .paid-more summary {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    min-height: 44px;
+    padding: 0.9rem 0;
+    font-weight: 600;
+    text-wrap: pretty;
+    list-style: none;
+    cursor: pointer;
+  }
+  .paid-more summary::-webkit-details-marker {
+    display: none;
+  }
+  .paid-more summary::after {
+    content: "+";
+    flex: none;
+    font: 700 1.25rem/1.2 var(--font-mono);
+    color: var(--muted-foreground);
+  }
+  .paid-more[open] summary::after {
+    content: "−";
+  }
+  .paid-more p {
+    padding-bottom: 1.1rem;
+    color: var(--muted-foreground);
+    text-wrap: pretty;
+  }
+
+  .paid-strip {
+    padding: 0.9rem 1rem;
+    color: #d8e6f2;
+    text-align: center;
+    text-wrap: pretty;
+    background: #0c1730;
+    border-block: 1px solid #22395a;
+  }
+  .paid-strip strong {
+    color: #ffb556;
+  }
+  .paid-copy {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    padding: 0 1.25rem;
+    font-weight: 650;
+    color: #12152b;
+    background: #ffb355;
+    border-radius: 4px;
+    box-shadow: inset 0 -3px #dd7430;
+    cursor: pointer;
+  }
+  .paid-copy:hover {
+    background: #ffce78;
+  }
+  .paid-copy:active {
+    box-shadow: inset 0 2px #dd7430;
+  }
+}
+@media (max-width: 45rem) {
+  .paid-profile {
+    flex-direction: column;
+  }
+  /* The sign hangs above the window, so the page's address stays in sight. */
+  .paid-night:has(.paid-sign) {
+    padding-top: 6.4rem;
+  }
+  .paid-sign {
+    top: 1.5rem;
+    right: 1.4rem;
+    padding: 0.7rem 0.85rem;
+  }
+  .paid-sign svg {
+    height: 1.35rem;
+  }
+  .paid-signature {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.6rem;
+    margin: 0.9rem;
+    padding: 0.9rem;
+    font-size: 1rem;
+  }
+  .paid-money {
+    grid-template-columns: 1fr 1fr;
+  }
+  .paid-money .paid-open-letter {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    width: 72%;
+    justify-self: center;
+  }
+}

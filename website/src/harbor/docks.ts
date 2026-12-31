@@ -7,7 +7,7 @@ const steel = "#315075",
   rim = "#6397a9",
   dark = "#060d1a",
   copper = "#ae593b";
-function type(p: Pixels, x: number, y: number, str: string, color: string, scale = 1) {
+export function type(p: Pixels, x: number, y: number, str: string, color: string, scale = 1) {
   for (const ch of str) {
     for (let i = 0; i < 7; i++)
       for (let j = 0; j < 5; j++) {

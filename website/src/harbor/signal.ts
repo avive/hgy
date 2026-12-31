@@ -154,14 +154,49 @@ function courier(p: Pixels, v: View, t: number, highlight: number) {
   }
 }
 
+/** What stands and moves in front of the sky and the water. */
+export interface Scene {
+  /** The seconds into the scene at which it starts, and the still that a
+   *  visitor who turned motion off sees. */
+  start: number;
+  view(width: number, height: number, host: HTMLElement): View;
+  /** What never moves, drawn once for each size. */
+  front(v: View): HTMLCanvasElement;
+  /** Behind the docks, at the browser's physical resolution. */
+  flights(p: Pixels, v: View, t: number, highlight: number): void;
+  /** In front of the docks, in the scene's own pixels. */
+  lights(p: Pixels, v: View, t: number, boost: number, look: number): void;
+}
+
+/** Where the words over a scene end, from the top of its host. */
+export function lastLine(host: HTMLElement): number {
+  const words = host.querySelector<HTMLElement>(".port-start");
+  return words ? words.getBoundingClientRect().bottom - host.getBoundingClientRect().top : 0;
+}
+
+const harbor: Scene = {
+  start: 0.65,
+  view: (width, height, host) => view(width, height, lastLine(host)),
+  front: docks,
+  flights: courier,
+  lights: broadcast,
+};
+
 // Cache the slow drawings at the size of the old machine. Only the signal,
 // water and light are sampled at the browser's physical resolution.
-export function operate(canvas: HTMLCanvasElement, host: HTMLElement) {
+// `watch` hears the scene's second after every frame, so the words beside
+// a scene can follow it.
+export function operate(
+  canvas: HTMLCanvasElement,
+  host: HTMLElement,
+  scene: Scene = harbor,
+  watch?: (seconds: number) => void,
+) {
   const ctx = canvas.getContext("2d", { alpha: false });
   if (!ctx) return;
   let active = false,
     inFrame = false,
-    t = 0.65,
+    t = scene.start,
     raf = 0,
     then = 0,
     boost = -20;
@@ -186,10 +221,11 @@ export function operate(canvas: HTMLCanvasElement, host: HTMLElement) {
     water(c, v, t, look, pulse, xs, ys);
     s.clearRect(0, 0, v.w, v.h);
     stars(sprites, v, t);
-    courier(new Pixels(c), v, t, age < 1.12 ? age : -1);
+    scene.flights(new Pixels(c), v, t, age < 1.12 ? age : -1);
     s.drawImage(front, 0, 0);
-    broadcast(sprites, v, t, age > 1.05 && age < 3.1 ? 1 : 0, look);
+    scene.lights(sprites, v, t, age > 1.05 && age < 3.1 ? 1 : 0, look);
     c.drawImage(s.canvas, 0, 0);
+    watch?.(t);
   };
   const resize = () => {
     const { clientWidth: w, clientHeight: h } = host;
@@ -201,14 +237,9 @@ export function operate(canvas: HTMLCanvasElement, host: HTMLElement) {
     const ratio = Math.min(window.devicePixelRatio || 1, 2, 2120 / w);
     canvas.width = round(w * ratio);
     canvas.height = round(h * ratio);
-    v = view(
-      w,
-      h,
-      host.querySelector<HTMLElement>(".port-start")!.getBoundingClientRect().bottom -
-        host.getBoundingClientRect().top,
-    );
+    v = scene.view(w, h, host);
     back = sky(v);
-    front = docks(v);
+    front = scene.front(v);
     sea = seaBed(v);
     sprites = bitmap(v.w, v.h);
     sized = true;
@@ -256,7 +287,10 @@ export function operate(canvas: HTMLCanvasElement, host: HTMLElement) {
   resize();
   visibility.observe(host);
   resizeEvents.observe(host);
-  resizeEvents.observe(host.querySelector(".port-copy")!);
+  // The words over a scene decide where its action starts, so the scene is
+  // drawn again when they change their size, as they do when a font arrives.
+  const words = host.querySelector(".port-copy, .inbox-copy");
+  if (words) resizeEvents.observe(words);
   host.addEventListener("pointermove", pointer);
   host.addEventListener("pointerleave", leave);
   document.addEventListener("visibilitychange", sync);
@@ -268,6 +302,11 @@ export function operate(canvas: HTMLCanvasElement, host: HTMLElement) {
     },
     send() {
       if (active) boost = t;
+    },
+    /** Shows the scene at one second: a step of its story, or its still. */
+    seek(seconds: number) {
+      t = seconds;
+      if (sized) paint();
     },
     dispose() {
       cancelAnimationFrame(raf);
