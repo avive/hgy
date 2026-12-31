@@ -12389,7 +12389,12 @@ async fn r1_unsettled_staged_removal_refuses_sends_preserves_429_and_recovers_cl
         "503 remove-member must fail non-zero"
     );
     let rem_stderr = String::from_utf8_lossy(&rem_503.stderr);
-    let expected_hint = format!("hgy group sync-mls {chn_s}");
+    let alice_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        alice.ks_path.display(),
+        alice.pass_file.display()
+    );
+    let expected_hint = format!("{alice_prefix} group sync-mls {chn_s}");
     assert!(
         rem_stderr.contains(&expected_hint),
         "ambiguous remove-member failure must name `{expected_hint}` in stderr/hint: {rem_stderr}"
@@ -13006,7 +13011,9 @@ async fn rr1_dropped_staged_removal_warns_fails_once_conflict_and_restages_on_re
     );
 
     let expected_rerun = format!(
-        "hgy group remove-member --group {chn_s} --agent {}",
+        "hgy --server {server_url} --keystore {} --passphrase-file {} group remove-member --group {chn_s} --agent {}",
+        alice.ks_path.display(),
+        alice.pass_file.display(),
         bob.aid_str
     );
 

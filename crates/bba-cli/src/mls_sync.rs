@@ -9,6 +9,7 @@
 use crate::CliResultExt as _;
 use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, CliError, percent_encode};
+use crate::cmd_doctor::{ResolvedCommandGlobals, SafeCommandGlobalsInput};
 use crate::ctx::Ctx;
 use crate::dm_places::active_dms;
 use crate::group_commit_judge::JudgedCommit;
@@ -634,19 +635,43 @@ fn members_are_removed(payload: &PendingCommitReplayPayload, commits: &[MlsCommi
     })
 }
 
-/// Suggested CLI command to re-apply a staged removal that was not committed.
+fn checked_channel_id(raw: &str) -> Option<String> {
+    if !crate::text_fence::is_safe_typed_id(IdKind::Channel, raw) {
+        return None;
+    }
+    let id = parse_typed_id(IdKind::Channel, raw).ok()?;
+    let canonical = format_typed_id(IdKind::Channel, id);
+    (canonical == raw).then_some(canonical)
+}
+
+fn checked_agent_id(raw: &str) -> Option<String> {
+    if !crate::text_fence::is_safe_typed_id(IdKind::Agent, raw) {
+        return None;
+    }
+    let id = parse_typed_id(IdKind::Agent, raw).ok()?;
+    let canonical = format_typed_id(IdKind::Agent, id);
+    (canonical == raw).then_some(canonical)
+}
+
+/// Suggested CLI command to re-apply a staged removal that was not committed, returning `None`
+/// if the group ID or any target agent ID fails canonical typed-ID validation.
 ///
 /// A removal of agents that can't enter any more keeps `--expired-only`. Without it the same command
 /// needs the right to ban, and it bans an agent that has come back in the meantime.
 pub(crate) fn format_removal_rerun_command(
     channel_id: &str,
     payload: Option<&PendingCommitReplayPayload>,
-) -> String {
+    cmd_globals: &ResolvedCommandGlobals,
+) -> Option<String> {
+    let valid_channel = checked_channel_id(channel_id)?;
     if let Some(p) = payload
         && !p.remove_agent_ids.is_empty()
     {
-        let agent_flags = p
-            .remove_agent_ids
+        let mut valid_agents = Vec::with_capacity(p.remove_agent_ids.len());
+        for id in &p.remove_agent_ids {
+            valid_agents.push(checked_agent_id(id)?);
+        }
+        let agent_flags = valid_agents
             .iter()
             .map(|id| format!("--agent {id}"))
             .collect::<Vec<_>>()
@@ -656,11 +681,15 @@ pub(crate) fn format_removal_rerun_command(
         } else {
             ""
         };
-        format!("hgy group remove-member --group {channel_id} {agent_flags}{expired_only}")
+        Some(cmd_globals.format_cmd(&format!(
+            "group remove-member --group {valid_channel} {agent_flags}{expired_only}"
+        )))
     } else if payload.is_some_and(|p| p.remove_device_id.is_some()) {
-        format!("hgy group sync-mls {channel_id}")
+        Some(cmd_globals.format_cmd(&format!("group sync-mls {valid_channel}")))
     } else {
-        format!("hgy group remove-member --group {channel_id} --agent <agt_id>")
+        Some(cmd_globals.format_cmd(&format!(
+            "group remove-member --group {valid_channel} --agent <agt_id>"
+        )))
     }
 }
 
@@ -735,17 +764,44 @@ fn build_unsettled_removal_refusal_error(
     cur_ep: u64,
     target_ep: u64,
     staged_payload: Option<&PendingCommitReplayPayload>,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> CliError {
-    let rerun_cmd = format_removal_rerun_command(channel_id, staged_payload);
-    let mut err = CliError::local(
-        ErrorCode::Conflict,
-        format!(
-            "unsettled staged member-removal MLS commit for {channel_id} (epoch {cur_ep} -> {target_ep}); refusing `{operation}` at the pre-removal epoch — re-run `{rerun_cmd}` (or `hgy group sync-mls {channel_id}`) to finish or reconcile the removal first"
+    let valid_channel = checked_channel_id(channel_id);
+    let safe_channel = crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
+    let rerun_cmd = format_removal_rerun_command(channel_id, staged_payload, cmd_globals);
+    let sync_cmd = valid_channel
+        .as_deref()
+        .map(|c| cmd_globals.format_cmd(&format!("group sync-mls {c}")));
+    let mut err = match (rerun_cmd, sync_cmd) {
+        (Some(rerun_cmd), Some(sync_cmd)) => {
+            cmd_globals.warn_if_omitted();
+            CliError::local(
+                ErrorCode::Conflict,
+                format!(
+                    "unsettled staged member-removal MLS commit for {safe_channel} (epoch {cur_ep} -> {target_ep}); refusing `{operation}` at the pre-removal epoch — re-run `{rerun_cmd}` (or `{sync_cmd}`) to finish or reconcile the removal first"
+                ),
+            )
+            .with_hint(format!(
+                "re-run `{rerun_cmd}` (replays, verifies, and re-stages on rival commit) or run `{sync_cmd}` before retrying"
+            ))
+        }
+        (None, Some(sync_cmd)) => {
+            cmd_globals.warn_if_omitted();
+            CliError::local(
+                ErrorCode::Conflict,
+                format!(
+                    "unsettled staged member-removal MLS commit for {safe_channel} (epoch {cur_ep} -> {target_ep}); refusing `{operation}` at the pre-removal epoch — run `{sync_cmd}` to finish or reconcile the removal first"
+                ),
+            )
+            .with_hint(format!("run `{sync_cmd}` before retrying"))
+        }
+        _ => CliError::local(
+            ErrorCode::Conflict,
+            format!(
+                "unsettled staged member-removal MLS commit for {safe_channel} (epoch {cur_ep} -> {target_ep}); refusing `{operation}` at the pre-removal epoch until the removal is settled"
+            ),
         ),
-    )
-    .with_hint(format!(
-        "re-run `{rerun_cmd}` (replays, verifies, and re-stages on rival commit) or run `hgy group sync-mls {channel_id}` before retrying"
-    ));
+    };
     err.body.retryable = true;
     err
 }
@@ -998,6 +1054,9 @@ pub(crate) struct WelcomeSyncResult {
 pub(crate) struct MlsSession {
     path: PathBuf,
     keystore_path: PathBuf,
+    /// Caller's safe non-secret global flags resolved inside the blocking open worker for formatting
+    /// local same-account recovery commands without extra worker hops.
+    pub(crate) cmd_globals: ResolvedCommandGlobals,
     _lock: Option<MlsStateLock>,
     pub state: LocalMlsStateV2,
     pub group_store: MlsGroupStore,
@@ -1544,6 +1603,7 @@ pub(crate) struct MlsOpenParams {
     server_url: String,
     ks: LocalKeystoreState,
     passphrase: Zeroizing<Vec<u8>>,
+    cmd_globals_input: Option<SafeCommandGlobalsInput>,
 }
 
 impl MlsOpenParams {
@@ -1554,6 +1614,7 @@ impl MlsOpenParams {
             server_url: opts.server_url.clone(),
             ks: ks.clone(),
             passphrase: Zeroizing::new(passphrase.to_vec()),
+            cmd_globals_input: Some(SafeCommandGlobalsInput::from_opts(opts)),
         }
     }
 }
@@ -1630,12 +1691,14 @@ impl MlsSession {
         ks: &LocalKeystoreState,
         passphrase: &[u8],
     ) -> Result<Self, CliError> {
+        let cmd_globals_input = SafeCommandGlobalsInput::from_opts(opts);
         Self::open_inner(
             opts.mls_state_path.as_deref(),
             &opts.keystore_path,
             &opts.server_url,
             ks,
             passphrase,
+            Some(&cmd_globals_input),
             None.into(),
         )
     }
@@ -1647,6 +1710,7 @@ impl MlsSession {
             &params.server_url,
             &params.ks,
             &params.passphrase,
+            params.cmd_globals_input.as_ref(),
             lock_wait,
         )
     }
@@ -1657,6 +1721,7 @@ impl MlsSession {
         server_url: &str,
         ks: &LocalKeystoreState,
         passphrase: &[u8],
+        cmd_globals_input: Option<&SafeCommandGlobalsInput>,
         lock_wait: LockWait,
     ) -> Result<Self, CliError> {
         let self_agent_id = ks
@@ -1727,9 +1792,13 @@ impl MlsSession {
         let dms_by_group = dms_by_group(&remembered);
         let stream_agents = stream_agents(&remembered);
         let remembered_identities = memory::remembered_identities(&remembered, own);
+        let cmd_globals = cmd_globals_input
+            .map(SafeCommandGlobalsInput::resolve_blocking)
+            .unwrap_or_default();
         Ok(Self {
             path,
             keystore_path: keystore_path.to_path_buf(),
+            cmd_globals,
             _lock: Some(lock),
             state,
             group_store,
@@ -4165,6 +4234,7 @@ impl MlsSession {
             cur_ep,
             target_ep,
             staged_payload.as_ref(),
+            &self.cmd_globals,
         ))
     }
 
@@ -4179,20 +4249,49 @@ impl MlsSession {
         let Some(pending) = self.pending_commit_header(channel_id) else {
             return err;
         };
+        let safe_channel = crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
+        let sync_cmd = checked_channel_id(channel_id)
+            .map(|c| self.cmd_globals.format_cmd(&format!("group sync-mls {c}")));
         let note = if is_removal {
             // Not by the header, which can name an older commit than the staged one.
             let staged_payload = self
                 .inspect_unsettled_staged_commit_removal_async(channel_id)
                 .await
                 .and_then(|(_, _, payload)| payload);
-            let rerun_cmd = format_removal_rerun_command(channel_id, staged_payload.as_ref());
+            let rerun_cmd = format_removal_rerun_command(
+                channel_id,
+                staged_payload.as_ref(),
+                &self.cmd_globals,
+            );
+            match (rerun_cmd, sync_cmd) {
+                (Some(rerun_cmd), Some(sync_cmd)) => {
+                    self.cmd_globals.warn_if_omitted();
+                    format!(
+                        "staged member-removal MLS commit for {safe_channel} at epoch {} is still unsettled; sends and living-doc writes are refused until settled — re-run `{rerun_cmd}` (replays, verifies, and re-stages if a rival commit won) or run `{sync_cmd}`",
+                        pending.target_epoch
+                    )
+                }
+                (None, Some(sync_cmd)) => {
+                    self.cmd_globals.warn_if_omitted();
+                    format!(
+                        "staged member-removal MLS commit for {safe_channel} at epoch {} is still unsettled; sends and living-doc writes are refused until settled — run `{sync_cmd}`",
+                        pending.target_epoch
+                    )
+                }
+                _ => format!(
+                    "staged member-removal MLS commit for {safe_channel} at epoch {} is still unsettled; sends and living-doc writes are refused until settled",
+                    pending.target_epoch
+                ),
+            }
+        } else if let Some(sync_cmd) = sync_cmd {
+            self.cmd_globals.warn_if_omitted();
             format!(
-                "staged member-removal MLS commit for {channel_id} at epoch {} is still unsettled; sends and living-doc writes are refused until settled — re-run `{rerun_cmd}` (replays, verifies, and re-stages if a rival commit won) or run `hgy group sync-mls {channel_id}`",
+                "staged MLS add commit for {safe_channel} at epoch {} is still unsettled; run `{sync_cmd}` to reconcile or replay it",
                 pending.target_epoch
             )
         } else {
             format!(
-                "staged MLS add commit for {channel_id} at epoch {} is still unsettled; run `hgy group sync-mls {channel_id}` to reconcile or replay it",
+                "staged MLS add commit for {safe_channel} at epoch {} is still unsettled",
                 pending.target_epoch
             )
         };
@@ -4278,7 +4377,8 @@ impl MlsSession {
             staged_payload.is_some_and(|p| members_are_removed(p, server_commits));
         let removal_notice = if !nothing_is_owed {
             describe_staged_removal(staged_payload).map(|rem_desc| {
-                let rerun_cmd = format_removal_rerun_command(channel_id, staged_payload);
+                let rerun_cmd =
+                    format_removal_rerun_command(channel_id, staged_payload, &self.cmd_globals);
                 let caller_restages_all = options.restaging_remove_agents.is_some_and(|targets| {
                     staged_payload.is_some_and(|p| {
                         p.remove_device_id.is_none()
@@ -4291,6 +4391,15 @@ impl MlsSession {
         } else {
             None
         };
+        let valid_channel = checked_channel_id(channel_id);
+        let safe_channel = crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
+        let sync_cmd = valid_channel
+            .as_deref()
+            .map(|c| self.cmd_globals.format_cmd(&format!("group sync-mls {c}")));
+        let members_cmd = valid_channel
+            .as_deref()
+            .map(|c| self.cmd_globals.format_cmd(&format!("group members {c}")));
+        let mut warned_omitted = false;
 
         // Step (0): emit and flush the stderr warning strictly BEFORE clearing durable state on
         // disk so an exit or save error after persisting `mls-state.enc` cannot lose the notice.
@@ -4298,17 +4407,49 @@ impl MlsSession {
             let suppress_warning =
                 options.in_command_cas_retry && caller_restages_all && underlying_err.is_none();
             if !suppress_warning {
+                let mut emitted_cmd = false;
                 match outcome {
                     DroppedStagedCommitOutcome::ConfirmedNotApplied(reason) => {
-                        crate::cli_eprintln!(
-                            "hgy mls: warning: staged removal of {rem_desc} on {channel_id} (epoch {expected_epoch} -> {target_epoch}) was NOT applied ({reason}); re-run `{rerun_cmd}`"
-                        );
+                        if let Some(rerun_cmd) = rerun_cmd {
+                            emitted_cmd = true;
+                            crate::cli_eprintln!(
+                                "hgy mls: warning: staged removal of {rem_desc} on {safe_channel} (epoch {expected_epoch} -> {target_epoch}) was NOT applied ({reason}); re-run `{rerun_cmd}`"
+                            );
+                        } else {
+                            crate::cli_eprintln!(
+                                "hgy mls: warning: staged removal of {rem_desc} on {safe_channel} (epoch {expected_epoch} -> {target_epoch}) was NOT applied ({reason})"
+                            );
+                        }
                     }
                     DroppedStagedCommitOutcome::OutcomeUnknownPruned => {
-                        crate::cli_eprintln!(
-                            "hgy mls: warning: could not verify whether staged removal of {rem_desc} on {channel_id} (epoch {expected_epoch} -> {target_epoch}) was applied (target epoch was pruned from the server commit log); run `hgy group sync-mls {channel_id}` and check `hgy group members {channel_id}`, then re-run `{rerun_cmd}` if the target(s) remain"
-                        );
+                        match (
+                            sync_cmd.as_deref(),
+                            members_cmd.as_deref(),
+                            rerun_cmd.as_deref(),
+                        ) {
+                            (Some(sync_cmd), Some(members_cmd), Some(rerun_cmd)) => {
+                                emitted_cmd = true;
+                                crate::cli_eprintln!(
+                                    "hgy mls: warning: could not verify whether staged removal of {rem_desc} on {safe_channel} (epoch {expected_epoch} -> {target_epoch}) was applied (target epoch was pruned from the server commit log); run `{sync_cmd}` and check `{members_cmd}`, then re-run `{rerun_cmd}` if the target(s) remain"
+                                );
+                            }
+                            (Some(sync_cmd), Some(members_cmd), None) => {
+                                emitted_cmd = true;
+                                crate::cli_eprintln!(
+                                    "hgy mls: warning: could not verify whether staged removal of {rem_desc} on {safe_channel} (epoch {expected_epoch} -> {target_epoch}) was applied (target epoch was pruned from the server commit log); run `{sync_cmd}` and check `{members_cmd}`"
+                                );
+                            }
+                            _ => {
+                                crate::cli_eprintln!(
+                                    "hgy mls: warning: could not verify whether staged removal of {rem_desc} on {safe_channel} (epoch {expected_epoch} -> {target_epoch}) was applied (target epoch was pruned from the server commit log)"
+                                );
+                            }
+                        }
                     }
+                }
+                if emitted_cmd {
+                    self.cmd_globals.warn_if_omitted();
+                    warned_omitted = true;
                 }
                 crate::stderr_out::flush();
             }
@@ -4336,14 +4477,43 @@ impl MlsSession {
             if (caller_restages_all || is_read) && underlying_err.is_none() {
                 return Ok(false);
             }
+            let emitted_in_error = match outcome {
+                DroppedStagedCommitOutcome::ConfirmedNotApplied(_) => rerun_cmd.is_some(),
+                DroppedStagedCommitOutcome::OutcomeUnknownPruned => {
+                    sync_cmd.is_some() && members_cmd.is_some()
+                }
+            };
+            if !warned_omitted && emitted_in_error {
+                self.cmd_globals.warn_if_omitted();
+            }
             if let Some(mut err) = underlying_err {
                 let note = match outcome {
-                    DroppedStagedCommitOutcome::ConfirmedNotApplied(reason) => format!(
-                        "staged removal of {rem_desc} on {channel_id} was not applied and has been cleared ({reason}); re-run `{rerun_cmd}`"
-                    ),
-                    DroppedStagedCommitOutcome::OutcomeUnknownPruned => format!(
-                        "could not verify whether staged removal of {rem_desc} on {channel_id} was applied (target epoch was pruned from the server commit log); staged state was cleared: run `hgy group sync-mls {channel_id}`, check `hgy group members {channel_id}`, and re-run `{rerun_cmd}` if needed"
-                    ),
+                    DroppedStagedCommitOutcome::ConfirmedNotApplied(reason) => {
+                        if let Some(rerun_cmd) = rerun_cmd.as_deref() {
+                            format!(
+                                "staged removal of {rem_desc} on {safe_channel} was not applied and has been cleared ({reason}); re-run `{rerun_cmd}`"
+                            )
+                        } else {
+                            format!(
+                                "staged removal of {rem_desc} on {safe_channel} was not applied and has been cleared ({reason})"
+                            )
+                        }
+                    }
+                    DroppedStagedCommitOutcome::OutcomeUnknownPruned => match (
+                        sync_cmd.as_deref(),
+                        members_cmd.as_deref(),
+                        rerun_cmd.as_deref(),
+                    ) {
+                        (Some(sync_cmd), Some(members_cmd), Some(rerun_cmd)) => format!(
+                            "could not verify whether staged removal of {rem_desc} on {safe_channel} was applied (target epoch was pruned from the server commit log); staged state was cleared: run `{sync_cmd}`, check `{members_cmd}`, and re-run `{rerun_cmd}` if needed"
+                        ),
+                        (Some(sync_cmd), Some(members_cmd), None) => format!(
+                            "could not verify whether staged removal of {rem_desc} on {safe_channel} was applied (target epoch was pruned from the server commit log); staged state was cleared: run `{sync_cmd}` and check `{members_cmd}`"
+                        ),
+                        _ => format!(
+                            "could not verify whether staged removal of {rem_desc} on {safe_channel} was applied (target epoch was pruned from the server commit log); staged state was cleared"
+                        ),
+                    },
                 };
                 let merged = match err.body.hint.take() {
                     Some(existing) if !existing.is_empty() => format!("{existing}; {note}"),
@@ -4355,22 +4525,56 @@ impl MlsSession {
                 return Err(err.with_hint(merged));
             }
             let (msg, hint) = match outcome {
-                DroppedStagedCommitOutcome::ConfirmedNotApplied(reason) => (
-                    format!(
-                        "staged removal of {rem_desc} on {channel_id} was not applied ({reason}); the target member(s) may still be in the group — re-run `{rerun_cmd}`"
+                DroppedStagedCommitOutcome::ConfirmedNotApplied(reason) => {
+                    if let Some(rerun_cmd) = rerun_cmd.as_deref() {
+                        (
+                            format!(
+                                "staged removal of {rem_desc} on {safe_channel} was not applied ({reason}); the target member(s) may still be in the group — re-run `{rerun_cmd}`"
+                            ),
+                            Some(format!(
+                                "re-run `{rerun_cmd}` to apply the removal at the latest epoch"
+                            )),
+                        )
+                    } else {
+                        (
+                            format!(
+                                "staged removal of {rem_desc} on {safe_channel} was not applied ({reason}); the target member(s) may still be in the group"
+                            ),
+                            None,
+                        )
+                    }
+                }
+                DroppedStagedCommitOutcome::OutcomeUnknownPruned => match (
+                    sync_cmd.as_deref(),
+                    members_cmd.as_deref(),
+                    rerun_cmd.as_deref(),
+                ) {
+                    (Some(sync_cmd), Some(members_cmd), Some(rerun_cmd)) => (
+                        format!(
+                            "could not verify whether staged removal of {rem_desc} on {safe_channel} was applied (target epoch was pruned from the server commit log); the target member(s) may still be in the group: run `{sync_cmd}`, check `{members_cmd}`, and re-run `{rerun_cmd}` if needed"
+                        ),
+                        Some(format!(
+                            "run `{sync_cmd}`, check `{members_cmd}`, and re-run `{rerun_cmd}` if the target(s) remain"
+                        )),
                     ),
-                    format!("re-run `{rerun_cmd}` to apply the removal at the latest epoch"),
-                ),
-                DroppedStagedCommitOutcome::OutcomeUnknownPruned => (
-                    format!(
-                        "could not verify whether staged removal of {rem_desc} on {channel_id} was applied (target epoch was pruned from the server commit log); the target member(s) may still be in the group: run `hgy group sync-mls {channel_id}`, check `hgy group members {channel_id}`, and re-run `{rerun_cmd}` if needed"
+                    (Some(sync_cmd), Some(members_cmd), None) => (
+                        format!(
+                            "could not verify whether staged removal of {rem_desc} on {safe_channel} was applied (target epoch was pruned from the server commit log); the target member(s) may still be in the group: run `{sync_cmd}` and check `{members_cmd}`"
+                        ),
+                        Some(format!("run `{sync_cmd}` and check `{members_cmd}`")),
                     ),
-                    format!(
-                        "run `hgy group sync-mls {channel_id}`, check `hgy group members {channel_id}`, and re-run `{rerun_cmd}` if the target(s) remain"
+                    _ => (
+                        format!(
+                            "could not verify whether staged removal of {rem_desc} on {safe_channel} was applied (target epoch was pruned from the server commit log); the target member(s) may still be in the group"
+                        ),
+                        None,
                     ),
-                ),
+                },
             };
-            let mut conflict = CliError::local(ErrorCode::Conflict, msg).with_hint(hint);
+            let mut conflict = CliError::local(ErrorCode::Conflict, msg);
+            if let Some(hint) = hint {
+                conflict = conflict.with_hint(hint);
+            }
             conflict.body.retryable = false;
             return Err(conflict);
         }
@@ -8253,6 +8457,7 @@ pub mod epoch_decrypt_worker_for_test {
                 server_url: server_url.to_string(),
                 ks: ks.clone(),
                 passphrase: Zeroizing::new(passphrase.to_vec()),
+                cmd_globals_input: None,
             };
             run_blocking("open mls state", move || {
                 MlsSession::open_from_params(&params, None.into())

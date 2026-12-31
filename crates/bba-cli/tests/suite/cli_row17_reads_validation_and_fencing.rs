@@ -461,17 +461,25 @@ async fn group_removals_validates_ids_and_cursor_in_single_fence() -> TestResult
         !hostile_inner.iter().any(|l| l.starts_with("next_cursor: ")),
         "hostile cursor must not print on trusted next_cursor: line:\n{hostile_stdout}"
     );
+    let expected_prefix = format!(
+        "hgy --server {} --keystore {} --passphrase-file {}",
+        server.base_url,
+        dir.path().join("keystore.json").display(),
+        pass_file.display()
+    );
     assert!(
         clean_inner.iter().any(|l| {
             l == &format!(
-                "Other removal lists: hgy group removals {grp_clean} --reason member_left (also invite_ended, account_deleted, revoked_device)"
+                "Other removal lists: {expected_prefix} group removals {grp_clean} --reason member_left (also invite_ended, account_deleted, revoked_device)"
             )
         }),
         "omitted --reason must always name a runnable --reason command and the other reasons even on non-empty list:\n{clean_stdout}"
     );
     assert!(
         clean_inner.iter().any(|l| {
-            l == &format!("Remove with: hgy group remove-member {grp_clean} --agent <agt_id>")
+            l == &format!(
+                "Remove with: {expected_prefix} group remove-member {grp_clean} --agent <agt_id>"
+            )
         }),
         "non-empty community_ban list must print the remove command:\n{clean_stdout}"
     );
@@ -583,10 +591,16 @@ async fn group_removals_reasons_cursor_validation_and_revoked_device_fencing() -
         !left_inner.iter().any(|l| l.contains(&zero_cmy)),
         "member_left must not print zero community_id:\n{left_stdout}"
     );
+    let expected_prefix = format!(
+        "hgy --server {} --keystore {} --passphrase-file {}",
+        server.base_url,
+        dir.path().join("keystore.json").display(),
+        pass_file.display()
+    );
     assert!(
         left_inner
             .iter()
-            .any(|l| l == &format!("Remove with: hgy group sync-mls {grp}")),
+            .any(|l| l == &format!("Remove with: {expected_prefix} group sync-mls {grp}")),
         "member_left must print sync-mls command:\n{left_stdout}"
     );
     assert!(
@@ -638,7 +652,7 @@ async fn group_removals_reasons_cursor_validation_and_revoked_device_fencing() -
     assert!(
         rev_inner
             .iter()
-            .any(|l| *l == format!("Remove with: hgy group sync-mls {grp}")),
+            .any(|l| *l == format!("Remove with: {expected_prefix} group sync-mls {grp}")),
         "revoked_device must print the sync-mls remove command:\n{rev_stdout}"
     );
 

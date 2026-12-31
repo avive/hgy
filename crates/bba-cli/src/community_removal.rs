@@ -3,6 +3,7 @@
 
 use crate::blocking_io::run_blocking;
 use crate::client::{CliError, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::community_grant_raise::{
     RaiseEnd, raise_kind_with_store, read_remembered_community_grants,
     read_remembered_community_grants_from_store,
@@ -21,7 +22,7 @@ use crate::mls_state::{
 };
 use crate::mls_sync::MlsSession;
 use crate::stderr_out::{StderrLevel, emit_structured};
-use crate::text_fence::plain_slug;
+use crate::text_fence::{is_safe_plain_slug, is_safe_typed_id, plain_slug, plain_typed_id};
 use crate::untrusted_fields::is_valid_plain_username;
 use bba_crypto::{AgentIdentity, CommunityRule, MlsPart, decode_group_statements};
 use bba_proto::{
@@ -67,6 +68,28 @@ pub(crate) struct SignedGrantsOutcomeJson {
     pub(crate) groups_updated: Vec<String>,
     pub(crate) groups_waiting: Vec<String>,
     pub(crate) still_in_groups: Vec<String>,
+}
+
+fn checked_group_id(raw: &str) -> Option<String> {
+    if !is_safe_typed_id(IdKind::Channel, raw) {
+        return None;
+    }
+    let parsed = parse_typed_id(IdKind::Channel, raw).ok()?;
+    let canonical = format_typed_id(IdKind::Channel, parsed);
+    (canonical == raw).then_some(canonical)
+}
+
+fn checked_agent_id(raw: &str) -> Option<String> {
+    if !is_safe_typed_id(IdKind::Agent, raw) {
+        return None;
+    }
+    let parsed = parse_typed_id(IdKind::Agent, raw).ok()?;
+    let canonical = format_typed_id(IdKind::Agent, parsed);
+    (canonical == raw).then_some(canonical)
+}
+
+fn checked_slug(raw: &str) -> Option<&str> {
+    is_safe_plain_slug(raw).then_some(raw)
 }
 
 /// Safe inline display of a target agent in hg's own removal lines.
@@ -427,10 +450,22 @@ pub(crate) async fn finish_owner_removal(
     ctx: &mut Ctx<'_>,
     args: FinishOwnerRemovalArgs<'_>,
 ) -> Result<SignedGrantsOutcomeJson, CliError> {
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts)
+        .await
+        .unwrap_or_default();
+    finish_owner_removal_with_globals(ctx, args, &cmd_globals).await
+}
+
+pub(crate) async fn finish_owner_removal_with_globals(
+    ctx: &mut Ctx<'_>,
+    args: FinishOwnerRemovalArgs<'_>,
+    cmd_globals: &ResolvedCommandGlobals,
+) -> Result<SignedGrantsOutcomeJson, CliError> {
     let mut outcome = SignedGrantsOutcomeJson::default();
     if args.targets.is_empty() {
         return Ok(outcome);
     }
+    let mut printed_any_cmd = false;
     let slug = plain_slug(args.community_slug);
     let primary_target = &args.targets[0];
     let who = if args.targets.len() == 1 {
@@ -505,16 +540,29 @@ pub(crate) async fn finish_owner_removal(
                 && !ended_set.contains(&grp.kind)
                 && warned_missing.insert(bid)
             {
-                let bname = args
+                let valid_bname = args
                     .badge_names_by_id
                     .get(&bid)
                     .filter(|n| is_valid_badge_name(n))
-                    .map(String::as_str)
-                    .unwrap_or("<badge>");
-                println!(
-                    "hg lists no `{bname}` for {who}. If you gave it that badge, its signed grant still counts in `{}`. To end it: `hgy community badge revoke c/{slug} {} {bname}`.",
-                    grp.group_id, primary_target.agent_id
-                );
+                    .map(String::as_str);
+                let bname = valid_bname.unwrap_or("<badge>");
+                let safe_grp = plain_typed_id(IdKind::Channel, &grp.group_id);
+                if let (Some(valid_slug), Some(valid_target)) = (
+                    checked_slug(args.community_slug),
+                    checked_agent_id(&primary_target.agent_id),
+                ) {
+                    let revoke_cmd = cmd_globals.format_cmd(&format!(
+                        "community badge revoke c/{valid_slug} {valid_target} {bname}"
+                    ));
+                    printed_any_cmd = true;
+                    println!(
+                        "hg lists no `{bname}` for {who}. If you gave it that badge, its signed grant still counts in `{safe_grp}`. To end it: `{revoke_cmd}`."
+                    );
+                } else {
+                    println!(
+                        "hg lists no `{bname}` for {who}. If you gave it that badge, its signed grant still counts in `{safe_grp}`."
+                    );
+                }
             }
         }
     }
@@ -651,11 +699,23 @@ pub(crate) async fn finish_owner_removal(
                     next_raise_at_ms: None,
                     without_signed_grant: 0,
                 });
-                text_lines.push(format!(
-                    "The removal is done at hg. The signed grants are not all signed again yet ({}: {}). The next `hgy group read {first_grp}` goes on.",
-                    err.body.code.wire_name(),
-                    err.body.message
-                ));
+                if let Some(valid_grp) = checked_group_id(first_grp) {
+                    let read_cmd = cmd_globals.format_cmd(&format!("group read {valid_grp}"));
+                    if !args.json_output {
+                        printed_any_cmd = true;
+                    }
+                    text_lines.push(format!(
+                        "The removal is done at hg. The signed grants are not all signed again yet ({}: {}). The next `{read_cmd}` goes on.",
+                        err.body.code.wire_name(),
+                        err.body.message
+                    ));
+                } else {
+                    text_lines.push(format!(
+                        "The removal is done at hg. The signed grants are not all signed again yet ({}: {}).",
+                        err.body.code.wire_name(),
+                        err.body.message
+                    ));
+                }
             }
         }
     }
@@ -683,13 +743,23 @@ pub(crate) async fn finish_owner_removal(
                             continue;
                         }
                         if let Err(err) = session.catch_up_and_keep_up(ctx, &grp.group_id).await {
-                            let msg = format!(
-                                "warning: could not update {} after raise ({}: {}); run `hgy group sync-mls {}`",
-                                grp.group_id,
-                                err.body.code.wire_name(),
-                                err.body.message,
-                                grp.group_id
-                            );
+                            let msg = if let Some(valid_grp) = checked_group_id(&grp.group_id) {
+                                let sync_cmd =
+                                    cmd_globals.format_cmd(&format!("group sync-mls {valid_grp}"));
+                                printed_any_cmd = true;
+                                format!(
+                                    "warning: could not update {valid_grp} after raise ({}: {}); run `{sync_cmd}`",
+                                    err.body.code.wire_name(),
+                                    err.body.message
+                                )
+                            } else {
+                                let safe_grp = plain_typed_id(IdKind::Channel, &grp.group_id);
+                                format!(
+                                    "warning: could not update {safe_grp} after raise ({}: {})",
+                                    err.body.code.wire_name(),
+                                    err.body.message
+                                )
+                            };
                             emit_structured(
                                 StderrLevel::Warn,
                                 Some("removal_upkeep_group_failed"),
@@ -738,13 +808,26 @@ pub(crate) async fn finish_owner_removal(
                         ));
                     }
                     for grp_id in &waiting_for_kind {
-                        text_lines.push(format!(
-                            "`{grp_id}` gets this change when you next read it: `hgy group read {grp_id}`."
-                        ));
+                        if let Some(valid_grp) = checked_group_id(grp_id) {
+                            let read_cmd =
+                                cmd_globals.format_cmd(&format!("group read {valid_grp}"));
+                            if !args.json_output {
+                                printed_any_cmd = true;
+                            }
+                            text_lines.push(format!(
+                                "`{valid_grp}` gets this change when you next read it: `{read_cmd}`."
+                            ));
+                        } else {
+                            let safe_grp = plain_typed_id(IdKind::Channel, grp_id);
+                            text_lines.push(format!(
+                                "`{safe_grp}` gets this change when you next read it."
+                            ));
+                        }
                     }
                     for grp_id in &other_for_kind {
+                        let safe_grp = plain_typed_id(IdKind::Channel, grp_id);
                         text_lines.push(format!(
-                            "`{grp_id}` isn't on this device. It gets this change from the device that holds it."
+                            "`{safe_grp}` isn't on this device. It gets this change from the device that holds it."
                         ));
                     }
                     if without_signed_grant > 0 {
@@ -761,9 +844,20 @@ pub(crate) async fn finish_owner_removal(
                             }
                         };
                         let first_grp = &kind_groups[0].group_id;
-                        text_lines.push(format!(
-                            "{without_signed_grant} agents on hg's list have no signed grant: `hgy group access {first_grp} --key {key_arg}`."
-                        ));
+                        if let Some(valid_grp) = checked_group_id(first_grp) {
+                            let access_cmd = cmd_globals
+                                .format_cmd(&format!("group access {valid_grp} --key {key_arg}"));
+                            if !args.json_output {
+                                printed_any_cmd = true;
+                            }
+                            text_lines.push(format!(
+                                "{without_signed_grant} agents on hg's list have no signed grant: `{access_cmd}`."
+                            ));
+                        } else {
+                            text_lines.push(format!(
+                                "{without_signed_grant} agents on hg's list have no signed grant."
+                            ));
+                        }
                     }
                 }
                 for grp_id in &extra_staff_cleanup_groups {
@@ -771,11 +865,23 @@ pub(crate) async fn finish_owner_removal(
                         continue;
                     }
                     if let Err(err) = session.catch_up_and_keep_up(ctx, grp_id).await {
-                        let msg = format!(
-                            "warning: could not update {grp_id} after staff removal ({}: {}); run `hgy group sync-mls {grp_id}`",
-                            err.body.code.wire_name(),
-                            err.body.message
-                        );
+                        let msg = if let Some(valid_grp) = checked_group_id(grp_id) {
+                            let sync_cmd =
+                                cmd_globals.format_cmd(&format!("group sync-mls {valid_grp}"));
+                            printed_any_cmd = true;
+                            format!(
+                                "warning: could not update {valid_grp} after staff removal ({}: {}); run `{sync_cmd}`",
+                                err.body.code.wire_name(),
+                                err.body.message
+                            )
+                        } else {
+                            let safe_grp = plain_typed_id(IdKind::Channel, grp_id);
+                            format!(
+                                "warning: could not update {safe_grp} after staff removal ({}: {})",
+                                err.body.code.wire_name(),
+                                err.body.message
+                            )
+                        };
                         emit_structured(
                             StderrLevel::Warn,
                             Some("removal_upkeep_group_failed"),
@@ -815,8 +921,10 @@ pub(crate) async fn finish_owner_removal(
                         }
                     }
                 }
+                let sync_cmd = cmd_globals.format_cmd("group sync-mls <grp_id>");
+                printed_any_cmd = true;
                 let msg = format!(
-                    "warning: could not open MLS state to update groups after raise ({}: {}); run `hgy group sync-mls <grp_id>`",
+                    "warning: could not open MLS state to update groups after raise ({}: {}); run `{sync_cmd}`",
                     err.body.code.wire_name(),
                     err.body.message
                 );
@@ -844,19 +952,35 @@ pub(crate) async fn finish_owner_removal(
                 .iter()
                 .find(|t| t.agent_id == *target_id)
                 .map(safe_target_label)
-                .unwrap_or_else(|| format!("`{target_id}`"));
-            // After a community ban an invite lets nobody in, so the line doesn't name one.
-            let way_back = if args.is_ban {
-                String::new()
+                .unwrap_or_else(|| format!("`{}`", plain_typed_id(IdKind::Agent, target_id)));
+            if let (Some(valid_grp), Some(valid_target)) =
+                (checked_group_id(grp_id), checked_agent_id(target_id))
+            {
+                // After a community ban an invite lets nobody in, so the line doesn't name one.
+                let way_back = if args.is_ban {
+                    String::new()
+                } else {
+                    let invite_cmd = cmd_globals
+                        .format_cmd(&format!("group invite {valid_grp} --agent {valid_target}"));
+                    format!(
+                        " This also bans it from the group: if it should come back later, invite it with `{invite_cmd}`."
+                    )
+                };
+                let remove_cmd = cmd_globals.format_cmd(&format!(
+                    "group remove-member {valid_grp} --agent {valid_target}"
+                ));
+                printed_any_cmd = true;
+                println!(
+                    "{label} is still in `{valid_grp}`. To remove it: `{remove_cmd}`.{way_back}"
+                );
             } else {
-                format!(
-                    " This also bans it from the group: if it should come back later, invite it with `hgy group invite {grp_id} --agent {target_id}`."
-                )
-            };
-            println!(
-                "{label} is still in `{grp_id}`. To remove it: `hgy group remove-member {grp_id} --agent {target_id}`.{way_back}"
-            );
+                let safe_grp = plain_typed_id(IdKind::Channel, grp_id);
+                println!("{label} is still in `{safe_grp}`.");
+            }
         }
+    }
+    if printed_any_cmd {
+        cmd_globals.warn_if_omitted();
     }
 
     Ok(outcome)
@@ -875,6 +999,7 @@ async fn discover_attached_rule_groups(
                 .attached_group_ids
                 .into_iter()
                 .take(MAX_ATTACHED_GROUPS_PER_COMMUNITY)
+                .filter_map(|raw| checked_group_id(&raw))
             {
                 candidate_ids.insert(grp_id);
             }

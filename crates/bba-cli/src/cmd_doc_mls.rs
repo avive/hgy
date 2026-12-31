@@ -12,7 +12,10 @@ use crate::mls_sync::{
 };
 use crate::{bad_input, print_json};
 use bba_crypto::{LivingDocContext, aes256_gcm_open, aes256_gcm_seal, living_doc_aead_aad};
-use bba_proto::{ErrorCode, LivingDocViewDto, RollbackLivingDocRequestDto, b64_decode, b64_encode};
+use bba_proto::{
+    ErrorCode, IdKind, LivingDocViewDto, RollbackLivingDocRequestDto, b64_decode, b64_encode,
+    format_typed_id,
+};
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use std::path::Path;
 use zeroize::Zeroizing;
@@ -98,9 +101,14 @@ pub(crate) async fn resolve_doc_key_and_session(
     let opts = ctx.opts;
     let mut session = MlsSession::open_async(opts, &ctx.ks, ctx.passphrase).await?;
     let group = if catch_up_mode == CommitCatchUpMode::MergeAll {
+        let canonical_channel = format_typed_id(IdKind::Channel, channel_raw);
         let preflight = BundleWritePreflight {
-            next_read_cmd: format!("hgy group read {channel} --unread"),
-            since_read_cmd_prefix: format!("hgy group read {channel} --since"),
+            next_read_cmd: session
+                .cmd_globals
+                .format_cmd(&format!("group read {canonical_channel} --unread")),
+            since_read_cmd_prefix: session
+                .cmd_globals
+                .format_cmd(&format!("group read {canonical_channel} --since")),
             is_dm: false,
             dm_peer_agent_id: None,
             bootstrap_policy: if allow_bootstrap {
@@ -112,13 +120,30 @@ pub(crate) async fn resolve_doc_key_and_session(
             pause_after_new_epoch_bootstrap: true,
             non_bundle_catch_up_mode: catch_up_mode,
         };
-        let (group, bundle_managed) = session
+        let (group, bundle_managed) = match session
             .prepare_channel_group_for_write(ctx, channel, &preflight, None)
-            .await?;
-        if bundle_managed {
-            session
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                if err.body.hint.as_deref().is_some_and(|h| {
+                    h.contains(&preflight.next_read_cmd)
+                        || h.contains(&preflight.since_read_cmd_prefix)
+                }) || err.body.message.contains(&preflight.next_read_cmd)
+                    || err.body.message.contains(&preflight.since_read_cmd_prefix)
+                {
+                    session.cmd_globals.warn_if_omitted();
+                }
+                return Err(err);
+            }
+        };
+        if bundle_managed
+            && let Err(err) = session
                 .verify_bundle_claim_ready_to_write(channel, &preflight.next_read_cmd)
-                .await?;
+                .await
+        {
+            session.cmd_globals.warn_if_omitted();
+            return Err(err);
         }
         session
             .refuse_if_unsettled_removal_commit_async(channel, "living doc write")

@@ -8,11 +8,12 @@ use crate::client::{CliError, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_channel_mls::execute_stateful_channel_remove_member;
 use crate::cmd_community::{normalize_community_target, screen_outbound_text};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::key_check::names::NamedAgent;
-use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
+use crate::text_fence::{PeerFieldLabel, TextOutputBuilder, is_safe_typed_id, plain_typed_id};
 use crate::{
     GlobalOpts, bad_input, keystore_err, next_str, sign_request_with_device, unexpected_arg_err,
 };
@@ -23,6 +24,15 @@ use bba_proto::{
     MAX_COMMUNITY_BAN_REASON_BYTES, format_typed_id, parse_typed_id,
 };
 use serde_json::json;
+
+fn checked_canonical_group_id(raw: &str) -> Option<String> {
+    if !is_safe_typed_id(IdKind::Channel, raw) {
+        return None;
+    }
+    let id = parse_typed_id(IdKind::Channel, raw).ok()?;
+    let canonical = format_typed_id(IdKind::Channel, id);
+    (canonical == raw).then_some(canonical)
+}
 
 /// Parse a strict positive duration string (`<n>s`, `<n>m`, `<n>h`, or `<n>d`) into milliseconds
 /// within `[min_ms, max_ms]`.
@@ -234,6 +244,7 @@ async fn run_community_ban_action(
     .await?;
 
     let mut ctx = Ctx::open_async(opts).await?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
     let actor_agent_str = ctx
         .ks
         .agent_id
@@ -356,10 +367,22 @@ async fn run_community_ban_action(
                     removed_groups.push(grp_id);
                 }
                 Err(err) => {
-                    crate::cli_eprintln!(
-                        "warn: ban recorded, but automatic MLS Remove for {target_agent_str} in {grp_id} failed ({}): run `hgy group remove-member {grp_id} --agent {target_agent_str}`",
-                        err.body.message
-                    );
+                    if let Some(valid_grp) = checked_canonical_group_id(&grp_id) {
+                        let remove_cmd = cmd_globals.format_cmd(&format!(
+                            "group remove-member {valid_grp} --agent {target_agent_str}"
+                        ));
+                        crate::cli_eprintln!(
+                            "warn: ban recorded, but automatic MLS Remove for {target_agent_str} in {valid_grp} failed ({}): run `{remove_cmd}`",
+                            err.body.message
+                        );
+                        cmd_globals.warn_if_omitted();
+                    } else {
+                        let safe_grp = plain_typed_id(IdKind::Channel, &grp_id);
+                        crate::cli_eprintln!(
+                            "warn: ban recorded, but automatic MLS Remove for {target_agent_str} in {safe_grp} failed ({})",
+                            err.body.message
+                        );
+                    }
                     remaining_groups.push(grp_id);
                 }
             }
@@ -394,7 +417,7 @@ async fn run_community_ban_action(
                 Some(c) => c,
                 None => Ctx::open_async(opts).await?,
             };
-            let outcome = crate::community_removal::finish_owner_removal(
+            let outcome = crate::community_removal::finish_owner_removal_with_globals(
                 &mut c,
                 crate::community_removal::FinishOwnerRemovalArgs {
                     community_id,
@@ -406,6 +429,7 @@ async fn run_community_ban_action(
                     is_ban: true,
                     json_output: true,
                 },
+                &cmd_globals,
             )
             .await?;
             if let Some(obj) = out.as_object_mut() {
@@ -451,7 +475,7 @@ async fn run_community_ban_action(
                         Some(c) => c,
                         None => Ctx::open_async(opts).await?,
                     };
-                    let _ = crate::community_removal::finish_owner_removal(
+                    let _ = crate::community_removal::finish_owner_removal_with_globals(
                         &mut c,
                         crate::community_removal::FinishOwnerRemovalArgs {
                             community_id,
@@ -463,6 +487,7 @@ async fn run_community_ban_action(
                             is_ban: true,
                             json_output: false,
                         },
+                        &cmd_globals,
                     )
                     .await?;
                 } else if !is_owner {
@@ -715,6 +740,7 @@ pub(crate) async fn cmd_group_removals(
     };
 
     let mut ctx = Ctx::open_async(opts).await?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
     let page: GroupRemovalsPageDto = match ctx.get_json(&path).await {
         Ok(page) => page,
         Err(mut err) => {
@@ -722,11 +748,15 @@ pub(crate) async fn cmd_group_removals(
                 && err.parsed_from_api_error
                 && err.body.code == bba_proto::ErrorCode::Forbidden
             {
+                let other_cmd = cmd_globals.format_cmd(&format!(
+                    "group removals {group_id_str} --reason member_left"
+                ));
+                cmd_globals.warn_if_omitted();
                 // Preserve the server's machine-readable `hint` (such as `right_required`)
                 // verbatim for scripts and `last_error.rs`; append human-readable guidance to
                 // `message` with one directly runnable command and the remaining reasons in words.
                 err.body.message.push_str(&format!(
-                    "; other removal lists are readable by any group admin: `hgy group removals {group_id_str} --reason member_left` (also invite_ended, account_deleted, revoked_device)"
+                    "; other removal lists are readable by any group admin: `{other_cmd}` (also invite_ended, account_deleted, revoked_device)"
                 ));
             }
             return Err(err);
@@ -774,6 +804,7 @@ pub(crate) async fn cmd_group_removals(
         }
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
+        let mut printed_any_cmd = false;
         if reason == GroupRemovalReason::RevokedDevice {
             if page.revoked_devices.is_empty() {
                 let mut h = out.header();
@@ -800,8 +831,11 @@ pub(crate) async fn cmd_group_removals(
                         })
                         .finish();
                 }
+                printed_any_cmd = true;
                 out.header()
-                    .lit("Remove with: hgy group sync-mls ")
+                    .lit("Remove with: hgy ")
+                    .safe_cli_globals(cmd_globals.prefix())
+                    .lit("group sync-mls ")
                     .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
                     .finish();
             }
@@ -843,8 +877,11 @@ pub(crate) async fn cmd_group_removals(
             }
             match reason {
                 GroupRemovalReason::CommunityBan => {
+                    printed_any_cmd = true;
                     out.header()
-                        .lit("Remove with: hgy group remove-member ")
+                        .lit("Remove with: hgy ")
+                        .safe_cli_globals(cmd_globals.prefix())
+                        .lit("group remove-member ")
                         .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
                         .lit(" --agent <agt_id>")
                         .finish();
@@ -852,8 +889,11 @@ pub(crate) async fn cmd_group_removals(
                 GroupRemovalReason::MemberLeft
                 | GroupRemovalReason::InviteEnded
                 | GroupRemovalReason::AccountDeleted => {
+                    printed_any_cmd = true;
                     out.header()
-                        .lit("Remove with: hgy group sync-mls ")
+                        .lit("Remove with: hgy ")
+                        .safe_cli_globals(cmd_globals.prefix())
+                        .lit("group sync-mls ")
                         .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
                         .finish();
                 }
@@ -866,13 +906,19 @@ pub(crate) async fn cmd_group_removals(
             out.push_cursor("next_cursor: ", cur);
         }
         if !explicit_reason {
+            printed_any_cmd = true;
             out.header()
-                .lit("Other removal lists: hgy group removals ")
+                .lit("Other removal lists: hgy ")
+                .safe_cli_globals(cmd_globals.prefix())
+                .lit("group removals ")
                 .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
                 .lit(" --reason member_left (also invite_ended, account_deleted, revoked_device)")
                 .finish();
         }
         out.print_always_wrapped(&format!("group_removals:{group_id_str}"))?;
+        if printed_any_cmd {
+            cmd_globals.warn_if_omitted();
+        }
     }
     crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &group_id_str).await;
     Ok(())

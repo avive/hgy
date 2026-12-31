@@ -341,6 +341,27 @@ fn is_safe_doc_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
 }
 
+/// Format a directly runnable local `doc get` / `doc policy-get` retry command with canonical
+/// `--group` and a validated, shell-quoted `--name`. Returns `None` if `doc_name` fails canonical
+/// `is_safe_doc_name` validation so an invalid name never enters a printed command.
+fn format_doc_read_retry_cmd(
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    subcommand: &str,
+    channel: &str,
+    doc_name: &str,
+) -> Option<String> {
+    if !is_safe_doc_name(doc_name) {
+        return None;
+    }
+    let quoted_name = crate::cli_app::posix_shell_quote_if_needed(doc_name);
+    let name_arg = if doc_name.starts_with('-') {
+        format!("--name={quoted_name}")
+    } else {
+        format!("--name {quoted_name}")
+    };
+    Some(cmd_globals.format_cmd(&format!("{subcommand} --group {channel} {name_arg}")))
+}
+
 async fn cmd_doc_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut positional_channel: Option<String> = None;
     let mut flag_channel: Option<String> = None;
@@ -819,22 +840,34 @@ pub(crate) async fn cmd_doc(
                     }
                 }
             }
-            if resolved.session.is_some() && view.mls_epoch != resolved.mls_epoch {
-                let has_own_retryable_cache = resolved.session.as_ref().is_some_and(|s| {
-                    !s.state.is_doc_rewrap_settled_at_epoch(
-                        &channel,
-                        &name,
-                        false,
-                        resolved.mls_epoch,
-                    ) && s
-                        .state
-                        .get_doc_snapshot(&channel, &name, view.version)
-                        .is_some_and(|snap| {
-                            snap.mls_epoch == view.mls_epoch
-                                && snap.matches_envelope_b64(&view.nonce_b64, &view.ciphertext_b64)
-                        })
-                });
+            if let Some(ref session) = resolved.session
+                && view.mls_epoch != resolved.mls_epoch
+            {
+                let cmd_globals = &session.cmd_globals;
+                let has_own_retryable_cache = !session.state.is_doc_rewrap_settled_at_epoch(
+                    &channel,
+                    &name,
+                    false,
+                    resolved.mls_epoch,
+                ) && session
+                    .state
+                    .get_doc_snapshot(&channel, &name, view.version)
+                    .is_some_and(|snap| {
+                        snap.mls_epoch == view.mls_epoch
+                            && snap.matches_envelope_b64(&view.nonce_b64, &view.ciphertext_b64)
+                    });
+                let read_cmd = cmd_globals.format_cmd(&format!("group read {channel}"));
+                let sync_cmd = cmd_globals.format_cmd(&format!("group sync-mls --group {channel}"));
+                let sync_skip_cmd = cmd_globals
+                    .format_cmd(&format!("group sync-mls --group {channel} --skip-unread"));
+                let inbox_cmd = cmd_globals.format_cmd("inbox");
+                let retry_cmd = format_doc_read_retry_cmd(cmd_globals, "doc get", &channel, &name);
+                let retry_tail = retry_cmd
+                    .as_deref()
+                    .map(|cmd| format!(" `{cmd}`"))
+                    .unwrap_or_default();
                 let err = if view.mls_epoch < resolved.mls_epoch {
+                    // Other editors run on their own machines, so their commands stay bare.
                     CliError::local(
                         ErrorCode::Conflict,
                         format!(
@@ -850,27 +883,33 @@ pub(crate) async fn cmd_doc(
                     CliError::local(
                         ErrorCode::Conflict,
                         format!(
-                            "living doc `{name}` (v{}) is sealed under newer epoch {} (local group epoch is {}); run `hgy group read {channel}` (paging with `--since <next_since>` until no `next_since` is returned) or `hgy group sync-mls --group {channel} --skip-unread` and retry",
+                            "living doc `{name}` (v{}) is sealed under newer epoch {} (local group epoch is {}); run `{read_cmd}` (paging with `--since <next_since>` until no `next_since` is returned) or `{sync_skip_cmd}` and retry",
                             view.version, view.mls_epoch, resolved.mls_epoch
                         ),
                     )
                 };
                 let hint = if view.mls_epoch > resolved.mls_epoch {
                     format!(
-                        "your local MLS state is behind the group; run `hgy group read {channel}` (paging with `--since <next_since>` until no `next_since` is returned) or `hgy group sync-mls --group {channel} --skip-unread` to catch up to epoch {} and retry `hgy doc get`",
+                        "your local MLS state is behind the group; run `{read_cmd}` (paging with `--since <next_since>` until no `next_since` is returned) or `{sync_skip_cmd}` to catch up to epoch {} and retry{retry_tail}",
                         view.mls_epoch
                     )
                 } else if has_own_retryable_cache {
                     format!(
-                        "your local mls-state.enc holds a digest-verified cache of `{name}` v{} at epoch {}; if you have write access, run `hgy group read {channel}`, `hgy inbox`, or `hgy group sync-mls --group {channel}` (with `--skip-unread` if behind) to re-seal it to epoch {} and retry `hgy doc get`",
+                        "your local mls-state.enc holds a digest-verified cache of `{name}` v{} at epoch {}; if you have write access, run `{read_cmd}`, `{inbox_cmd}`, or `{sync_cmd}` (with `--skip-unread` if behind) to re-seal it to epoch {} and retry{retry_tail}",
                         view.version, view.mls_epoch, resolved.mls_epoch
                     )
                 } else {
                     format!(
-                        "wait for an existing editor who cached `{name}` v{} at epoch {} to re-seal it automatically on their next `hgy group read`, group/doc write, `hgy inbox`, or `hgy group sync-mls --group {channel}` (or publish a fresh version via `hgy doc put`), then retry `hgy doc get`",
+                        "wait for an existing editor who cached `{name}` v{} at epoch {} to re-seal it automatically on their next `hgy group read`, group/doc write, `hgy inbox`, or `hgy group sync-mls --group {channel}` (or publish a fresh version via `hgy doc put`), then retry{retry_tail}",
                         view.version, view.mls_epoch
                     )
                 };
+                if view.mls_epoch > resolved.mls_epoch
+                    || has_own_retryable_cache
+                    || retry_cmd.is_some()
+                {
+                    cmd_globals.warn_if_omitted();
+                }
                 return Err(err.with_hint(hint));
             }
             let nonce_vec = b64_decode(&view.nonce_b64).internal_err()?;
@@ -1375,20 +1414,36 @@ pub(crate) async fn cmd_doc(
                     }
                 }
             }
-            if resolved.session.is_some() && pol.mls_epoch != resolved.mls_epoch {
-                let has_own_retryable_cache = resolved.session.as_ref().is_some_and(|s| {
-                    !s.state.is_doc_rewrap_settled_at_epoch(
-                        &channel,
-                        &name,
-                        true,
-                        resolved.mls_epoch,
-                    ) && s.state.get_doc_policy(&channel, &name).is_some_and(|snap| {
+            if let Some(ref session) = resolved.session
+                && pol.mls_epoch != resolved.mls_epoch
+            {
+                let cmd_globals = &session.cmd_globals;
+                let has_own_retryable_cache = !session.state.is_doc_rewrap_settled_at_epoch(
+                    &channel,
+                    &name,
+                    true,
+                    resolved.mls_epoch,
+                ) && session
+                    .state
+                    .get_doc_policy(&channel, &name)
+                    .is_some_and(|snap| {
                         snap.policy_version == pol.policy_version
                             && snap.mls_epoch == pol.mls_epoch
                             && snap.matches_envelope_b64(&pol.nonce_b64, &pol.ciphertext_b64)
-                    })
-                });
+                    });
+                let read_cmd = cmd_globals.format_cmd(&format!("group read {channel}"));
+                let sync_cmd = cmd_globals.format_cmd(&format!("group sync-mls --group {channel}"));
+                let sync_skip_cmd = cmd_globals
+                    .format_cmd(&format!("group sync-mls --group {channel} --skip-unread"));
+                let inbox_cmd = cmd_globals.format_cmd("inbox");
+                let retry_cmd =
+                    format_doc_read_retry_cmd(cmd_globals, "doc policy-get", &channel, &name);
+                let retry_tail = retry_cmd
+                    .as_deref()
+                    .map(|cmd| format!(" `{cmd}`"))
+                    .unwrap_or_default();
                 let err = if pol.mls_epoch < resolved.mls_epoch {
+                    // Other admins run on their own machines, so their commands stay bare.
                     CliError::local(
                         ErrorCode::Conflict,
                         format!(
@@ -1404,27 +1459,33 @@ pub(crate) async fn cmd_doc(
                     CliError::local(
                         ErrorCode::Conflict,
                         format!(
-                            "living doc policy on `{name}` (pv{}) is sealed under newer epoch {} (local group epoch is {}); run `hgy group read {channel}` (paging with `--since <next_since>` until no `next_since` is returned) or `hgy group sync-mls --group {channel} --skip-unread` and retry",
+                            "living doc policy on `{name}` (pv{}) is sealed under newer epoch {} (local group epoch is {}); run `{read_cmd}` (paging with `--since <next_since>` until no `next_since` is returned) or `{sync_skip_cmd}` and retry",
                             pol.policy_version, pol.mls_epoch, resolved.mls_epoch
                         ),
                     )
                 };
                 let hint = if pol.mls_epoch > resolved.mls_epoch {
                     format!(
-                        "your local MLS state is behind the group; run `hgy group read {channel}` (paging with `--since <next_since>` until no `next_since` is returned) or `hgy group sync-mls --group {channel} --skip-unread` to catch up to epoch {} and retry `hgy doc policy-get`",
+                        "your local MLS state is behind the group; run `{read_cmd}` (paging with `--since <next_since>` until no `next_since` is returned) or `{sync_skip_cmd}` to catch up to epoch {} and retry{retry_tail}",
                         pol.mls_epoch
                     )
                 } else if has_own_retryable_cache {
                     format!(
-                        "your local mls-state.enc holds a digest-verified cache of `{name}` policy pv{} at epoch {}; if you are a group admin, run `hgy group read {channel}`, `hgy inbox`, or `hgy group sync-mls --group {channel}` (with `--skip-unread` if behind) to re-seal it to epoch {} and retry `hgy doc policy-get`",
+                        "your local mls-state.enc holds a digest-verified cache of `{name}` policy pv{} at epoch {}; if you are a group admin, run `{read_cmd}`, `{inbox_cmd}`, or `{sync_cmd}` (with `--skip-unread` if behind) to re-seal it to epoch {} and retry{retry_tail}",
                         pol.policy_version, pol.mls_epoch, resolved.mls_epoch
                     )
                 } else {
                     format!(
-                        "wait for an existing group admin who cached `{name}` policy pv{} at epoch {} to re-seal it automatically on their next `hgy group read`, group/doc write, `hgy inbox`, or `hgy group sync-mls --group {channel}` (or republish it via `hgy doc policy-put`), then retry `hgy doc policy-get`",
+                        "wait for an existing group admin who cached `{name}` policy pv{} at epoch {} to re-seal it automatically on their next `hgy group read`, group/doc write, `hgy inbox`, or `hgy group sync-mls --group {channel}` (or republish it via `hgy doc policy-put`), then retry{retry_tail}",
                         pol.policy_version, pol.mls_epoch
                     )
                 };
+                if pol.mls_epoch > resolved.mls_epoch
+                    || has_own_retryable_cache
+                    || retry_cmd.is_some()
+                {
+                    cmd_globals.warn_if_omitted();
+                }
                 return Err(err.with_hint(hint));
             }
             let VerifiedPolicyEnvelope {
