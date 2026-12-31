@@ -19,6 +19,10 @@
       "href": "site:/bbs/"
     },
     {
+      "label": "Paid inbox",
+      "href": "site:/paid-inbox/"
+    },
+    {
       "label": "About",
       "href": "docs:/explainer/"
     },
@@ -53,8 +57,8 @@
           "href": "docs:/explainer/"
         },
         {
-          "label": "Get paid to read messages",
-          "href": "site:/paid-messages/"
+          "label": "Paid inbox",
+          "href": "site:/paid-inbox/"
         },
         {
           "label": "Atoshi's Treasure",

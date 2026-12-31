@@ -80,21 +80,25 @@ if (DEPLOY_BUILD) {
 }
 
 // THE SHARED HEADER AND FOOTER, byte for byte as draw-the-chrome.ts draws it, on every
-// page: the same header the docs and the explainers wear (website-spec §5).
+// page: the same header the docs and the explainers wear (website-spec §5). A page with
+// its own entry in the menu has that entry marked as the current page.
 const NAV: SiteNav = JSON.parse(
   readFileSync(fileURLToPath(new URL("../../design-system/chrome/site-nav.json", import.meta.url)), "utf8"),
 );
 const ORIGINS = { site: SITE_ORIGIN, docs: DOCS_URL };
-const HEADERS = [
-  drawTheHeader(NAV, ORIGINS, "site", { menu: "none" }),
-  drawTheHeader(NAV, ORIGINS, "site", { menu: "ours" }),
-];
+const headersOf = (pagePath?: string) => {
+  const current = NAV.header.find((item) => item.href === `site:${pagePath}`)?.href;
+  return (["none", "ours"] as const).map((menu) => drawTheHeader(NAV, ORIGINS, "site", { menu, current }));
+};
 const FOOTER = drawTheFooter(NAV, ORIGINS, "site");
-for (const file of [...PUBLIC_PAGES.map((page) => page.htmlFile), "404.html"]) {
+for (const { file, pagePath } of [
+  ...PUBLIC_PAGES.map((page) => ({ file: page.htmlFile, pagePath: page.path })),
+  { file: "404.html", pagePath: undefined },
+]) {
   const path = join(DIST, file);
   if (!existsSync(path)) continue;
   const html = readFileSync(path, "utf8");
-  if (!HEADERS.some((header) => html.includes(header))) fail(`${file}: the shared header differs from the one draw-the-chrome.ts draws`);
+  if (!headersOf(pagePath).some((header) => html.includes(header))) fail(`${file}: the shared header differs from the one draw-the-chrome.ts draws`);
   if (!html.includes(FOOTER)) fail(`${file}: the shared footer differs from the one draw-the-chrome.ts draws`);
 }
 

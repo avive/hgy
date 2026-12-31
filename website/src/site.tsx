@@ -29,11 +29,11 @@ export function addressOf(href: string): string {
  *  and the game page wear (`draw-the-chrome.ts`). Its switch and menu
  *  button work through `/chrome/chrome.js`. The wrapper takes no box, so
  *  the header stays sticky over the whole page. */
-export function SiteHeader({ menu = "none" }: { menu?: MenuButton }) {
+export function SiteHeader({ menu = "none", current }: { menu?: MenuButton; current?: string }) {
   return (
     <div
       className="contents"
-      dangerouslySetInnerHTML={{ __html: drawTheHeader(NAV, ORIGINS, "site", { menu }) }}
+      dangerouslySetInnerHTML={{ __html: drawTheHeader(NAV, ORIGINS, "site", { menu, current }) }}
     />
   );
 }
@@ -45,11 +45,20 @@ export function SiteFooter() {
 }
 
 /** A page between the header and the footer. A page with contents down
- *  the left gets the header's menu button, which opens them on a phone. */
-export function SitePage({ children, contents = false }: { children: ReactNode; contents?: boolean }) {
+ *  the left gets the header's menu button, which opens them on a phone.
+ *  `current` is the `href` of the page's own entry in the menu, if it has one. */
+export function SitePage({
+  children,
+  contents = false,
+  current,
+}: {
+  children: ReactNode;
+  contents?: boolean;
+  current?: string;
+}) {
   return (
     <div className="flex min-h-dvh flex-col">
-      <SiteHeader menu={contents ? "ours" : "none"} />
+      <SiteHeader menu={contents ? "ours" : "none"} current={current} />
       <main id="main" className="flex flex-1 flex-col">
         {children}
       </main>

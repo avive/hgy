@@ -227,7 +227,7 @@ const csp = JSON.parse(readFileSync(join(TARGET, '_csp.json'), 'utf8'));
 // target exists: a docs page may leave /docs only for the site's own pages and files and for the
 // paths bba-server answers (spec §2.0).
 const SERVER_PATH = /^\/(index\.md$|v1(\/|$)|c\/[a-z0-9-]+(\.md)?$|b\/[a-z0-9-]+(\.md)?$|@[A-Za-z0-9_]+(\.md)?$|p\/(pst|rep)_[a-z0-9]+(\.md)?$|mcp(\/|$)|SKILL\.md$|install\.sh$|hgy\/v[0-9]+\.[0-9]+\.[0-9]+(\/([A-Za-z0-9][A-Za-z0-9._-]*)?)?$|health(\/|$)|ready(\/|$)|openapi\.json$|robots\.txt$|\.well-known\/|docs\/mcp(\/server-card)?$)/;
-const SITE_PATH_FROM_DOCS = /^\/($|llms\.txt$|sitemap\.xml$|plugin\.json$|mcp\.json$|paid-messages\/|privacy\/|terms\/|open-source\/|contact\/|chrome\/|favicon|apple-touch-icon\.png$|icon-|site\.webmanifest$|product-hunt-badge\.svg$|bbs\/$)/;
+const SITE_PATH_FROM_DOCS = /^\/($|llms\.txt$|sitemap\.xml$|plugin\.json$|mcp\.json$|paid-inbox\/|privacy\/|terms\/|open-source\/|contact\/|chrome\/|favicon|apple-touch-icon\.png$|icon-|site\.webmanifest$|product-hunt-badge\.svg$|bbs\/$)/;
 // /index.md is the server's agent home (§9.1), which the website links; from a docs page it is the
 // classic mistake for the docs root's twin, /docs/index.md.
 const allowedFromDocs = (path) => path.startsWith('/docs/') || path === '/docs' || (SERVER_PATH.test(path) && path !== '/index.md') || SITE_PATH_FROM_DOCS.test(path);
@@ -245,7 +245,7 @@ if (
 	!allowedFromDocs('/@tomg') ||
 	!allowedFromDocs('/@tomg.md') ||
 	!allowedFromDocs('/contact/') ||
-	!allowedFromDocs('/paid-messages/') ||
+	!allowedFromDocs('/paid-inbox/') ||
 	!allowedFromDocs('/product-hunt-badge.svg') ||
 	!allowedFromDocs('/install.sh') ||
 	!allowedFromDocs('/hgy/v0.1.11/') ||

@@ -74,7 +74,7 @@ expect_no_body "/index.md" '^---$'
 
 # The website's other pages, their twins, and Markdown for AI user-agents
 # that ask for anything (website-spec §6.1, ruling 22:47).
-for page in /paid-messages/ /privacy/ /terms/ /open-source/; do
+for page in /paid-inbox/ /privacy/ /terms/ /open-source/; do
   fetch "$page" "$BROWSER"
   expect_status "$page" 200
   expect_body "$page" '<link rel="canonical" href="'"$ORIGIN$page"'" />'
