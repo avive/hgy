@@ -682,7 +682,10 @@ async fn paid_dm_send_draft_flow_statuses_smart_wallet_and_inline_sig_refusal() 
         let hint = v["hint"].as_str().unwrap_or_default();
         assert!(
             hint.contains("@rae takes $10.00 for a first message.")
-                && hint.contains("hgy dm send @rae --body <text> --pay 10 --from"),
+                && hint.contains(&format!(
+                    "hgy --server {server_url} --passphrase-file {} dm send @rae --body <text> --pay 10 --from",
+                    pass_file.display()
+                )),
             "unexpected 402 message_price hint: {hint}"
         );
     }
@@ -823,15 +826,17 @@ async fn paid_dm_send_draft_flow_statuses_smart_wallet_and_inline_sig_refusal() 
         "{d1_stdout}"
     );
     assert!(
-        d1_stdout.contains(
-            "Give `typed_data` from `hgy dm send --draft 1 --json` to the wallet's `sign` tool."
-        ),
+        d1_stdout.contains(&format!(
+            "Give `typed_data` from `hgy --server {server_url} --passphrase-file {} dm send --draft 1 --json` to the wallet's `sign` tool.",
+            pass_file.display()
+        )),
         "{d1_stdout}"
     );
     assert!(
-        d1_stdout.contains(
-            "Save the signature in a file, then run: hgy dm send --draft 1 --signature <file>"
-        ),
+        d1_stdout.contains(&format!(
+            "Save the signature in a file, then run: hgy --server {server_url} --passphrase-file {} dm send --draft 1 --signature <file>",
+            pass_file.display()
+        )),
         "{d1_stdout}"
     );
     assert!(drafts_path.exists());
@@ -1198,8 +1203,9 @@ async fn paid_dm_send_draft_flow_statuses_smart_wallet_and_inline_sig_refusal() 
         0
     );
 
-    // Creating a new draft after the store emptied MUST advance to ID 3 (never recycle 1), and a
-    // delayed `--draft 1 --signature <old_sig>` MUST return exit 5 NOT_FOUND with zero POSTs.
+    // Creating a new draft after the store emptied MUST advance to ID 3 (never recycle 1), and
+    // repeating `--draft 1 --signature <old_sig>` within 24 hours returns Draft 1's already-sent
+    // `dm_id` with zero POSTs (never binding to Draft 3).
     let d3 = run_hgy(
         &home,
         &server_url,
@@ -1247,14 +1253,22 @@ async fn paid_dm_send_draft_flow_statuses_smart_wallet_and_inline_sig_refusal() 
         ],
     )
     .await?;
-    assert_eq!(delayed_old_sig.status.code(), Some(5));
-    let delayed_v: Value = serde_json::from_slice(&delayed_old_sig.stderr)?;
-    assert_eq!(delayed_v["code"], "NOT_FOUND");
+    assert_eq!(
+        delayed_old_sig.status.code(),
+        Some(0),
+        "within 24h, repeating --draft 1 --signature must replay its already-sent dm_id: {}",
+        String::from_utf8_lossy(&delayed_old_sig.stderr)
+    );
+    let delayed_v: Value = serde_json::from_slice(&delayed_old_sig.stdout)?;
+    assert_eq!(delayed_v["dm_id"], send1_v["dm_id"]);
+    assert_eq!(delayed_v["draft_id"], 1);
+    assert_eq!(delayed_v["already_sent"], true);
+    assert_eq!(delayed_v["recovered"], true);
     let (tx, rx) = oneshot::channel();
     ctrl_tx.send(MockCtrl::TakePosts(tx))?;
     assert!(
         rx.await?.is_empty(),
-        "delayed --draft 1 must send zero POSTs (prior count {post_count_before_stale_reply})"
+        "replayed --draft 1 must send zero POSTs (prior count {post_count_before_stale_reply})"
     );
 
     let _ = stop_tx.send(());
@@ -1607,10 +1621,11 @@ async fn paid_dm_send_retry_lost_answer_stale_unneeded_rate_limit_and_pre_pay_li
     assert_eq!(s3.status.code(), Some(1));
     let s3_v: Value = serde_json::from_slice(&s3.stderr)?;
     assert!(
-        s3_v["hint"]
-            .as_str()
-            .unwrap_or("")
-            .contains("hgy dm send @rae --body <text>")
+        s3_v["hint"].as_str().unwrap_or("").contains(&format!(
+            "hgy --server {server_url} --passphrase-file {} dm send @rae --body <text>",
+            pass_file.display()
+        )),
+        "{s3_v}"
     );
     assert!(drafts_path.exists());
     assert_eq!(
@@ -2960,6 +2975,612 @@ async fn paid_dm_send_enforces_changed_pre_pay_approval_and_uncertain_monthly_ca
         1_000
     );
     assert_eq!(total_pending_entries(&read_spend_ledger_json(&ledger_b)), 0);
+
+    let _ = stop_tx.send(());
+    while srv_tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn paid_dm_draft_global_flags_missing_hooks_refusal_legacy_file_and_24h_sent_expiry()
+-> TestResult {
+    let dir = temp_dir("paid-dm-242-235")?;
+    let home = dir.join("home");
+    let hgy_dir = home.join(".hgy");
+    fs::create_dir_all(&hgy_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&hgy_dir, fs::Permissions::from_mode(0o700))?;
+    }
+    let pass = b"paid-dm-242-235-pass";
+    let pass_file = dir.join("pass");
+    write_mode(&pass_file, pass, 0o600)?;
+
+    let alice_raw = 714_001u64;
+    let alice_dev_raw = 724_001u64;
+    let rae_raw = 714_002u64;
+    let rae_dev_raw = 724_002u64;
+
+    let mut rae_ks = LocalKeystoreState::generate("rae-dev").map_err(|e| e.to_string())?;
+    rae_ks.agent_id = Some(format_typed_id(IdKind::Agent, rae_raw));
+    rae_ks.device_id = Some(format_typed_id(IdKind::Device, rae_dev_raw));
+    rae_ks.username = Some("rae".to_string());
+    crate::common::certified_keystore::certify_own_device(&mut rae_ks)?;
+
+    let mut alice_seed = LocalKeystoreState::generate("alice-dev").map_err(|e| e.to_string())?;
+    alice_seed.agent_id = Some(format_typed_id(IdKind::Agent, alice_raw));
+    alice_seed.device_id = Some(format_typed_id(IdKind::Device, alice_dev_raw));
+    alice_seed.username = Some("alice".to_string());
+    crate::common::certified_keystore::certify_own_device(&mut alice_seed)?;
+
+    let view = AgentMessagePriceViewDto {
+        message_price: Some(MessagePriceDto {
+            amount_cents: 1_000,
+            within_hours: 72,
+        }),
+        payout_address: Some(RAE_ADDR.to_string()),
+        payment: MessagePricePaymentStatus::Needed,
+        responsiveness: None,
+    };
+    let (server_url, ctrl_tx, stop_tx, mut srv_tasks) =
+        spawn_paid_sender_mock(&alice_seed, &rae_ks, view).await?;
+
+    let ks_path = hgy_dir.join("keystore.json");
+    alice_seed
+        .bind_trusted_origin(&server_url, true)
+        .map_err(|e| e.to_string())?;
+    alice_seed.set_session(
+        &server_url,
+        format!("bba_sess_{}", "e".repeat(64)),
+        now_unix_ms() + 3_600_000,
+    );
+    save_keystore(&ks_path, pass, &alice_seed).map_err(|e| e.to_string())?;
+
+    let ledger_a = dir.join("ledger-a.json");
+    let hooks_a = dir.join("hooks-a.toml");
+    write_mode(
+        &hooks_a,
+        format!(
+            "[pre_pay]\nmax_single_tx_usdc_cents = 2000\nmax_monthly_usdc_cents = 2000\nspend_ledger_path = \"{}\"\n",
+            ledger_a.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    let ledger_b = dir.join("ledger-b.json");
+    let hooks_b = dir.join("hooks-b.toml");
+    write_mode(
+        &hooks_b,
+        format!(
+            "[pre_pay]\nmax_single_tx_usdc_cents = 2000\nmax_monthly_usdc_cents = 2000\nspend_ledger_path = \"{}\"\n",
+            ledger_b.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    let ledger_cap_8 = dir.join("ledger-cap-8.json");
+    let hooks_cap_8 = dir.join("hooks-cap-8.toml");
+    write_mode(
+        &hooks_cap_8,
+        format!(
+            "[pre_pay]\nmax_single_tx_usdc_cents = 800\nmax_monthly_usdc_cents = 800\nspend_ledger_path = \"{}\"\n",
+            ledger_cap_8.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    let mls_dir = dir.join("mls-isolated");
+    fs::create_dir_all(&mls_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&mls_dir, fs::Permissions::from_mode(0o700))?;
+    }
+    let mls_state = mls_dir.join("mls-state.enc");
+
+    let sig_file = dir.join("sig.txt");
+    write_mode(&sig_file, SIG_65_CANARY.as_bytes(), 0o600)?;
+
+    // Run every command in a completely clean environment (`HOME`, `PATH`, and
+    // `HGY_CONNECT_RETRIES=0` only — no `HGY_HOME`, `HGY_SERVER`, `HGY_PASSPHRASE*`, or
+    // `HGY_HOOKS_CONFIG`), proving the printed command strings execute verbatim as given.
+    let run_clean = |extra: &[&str]| {
+        let home = home.clone();
+        let args: Vec<String> = extra.iter().map(|s| (*s).to_string()).collect();
+        async move {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            HgyRun::new(&home)
+                .no_connect_retries()
+                .stdin_null()
+                .output(&refs)
+                .await
+        }
+    };
+
+    let ks_str = ks_path.to_str().ok_or("utf8")?;
+    let mls_str = mls_state.to_str().ok_or("utf8")?;
+    let pass_str = pass_file.to_str().ok_or("utf8")?;
+    let hooks_a_str = hooks_a.to_str().ok_or("utf8")?;
+    let hooks_b_str = hooks_b.to_str().ok_or("utf8")?;
+    let hooks_cap_8_str = hooks_cap_8.to_str().ok_or("utf8")?;
+    let sig_str = sig_file.to_str().ok_or("utf8")?;
+    let pass_secret = std::str::from_utf8(pass)?;
+
+    let expected_cap_8_prefix = format!(
+        "hgy --server {server_url} --keystore {ks_str} --mls-state {mls_str} --passphrase-file {pass_str} --hooks-config {hooks_cap_8_str}"
+    );
+    let expected_a_prefix = format!(
+        "hgy --server {server_url} --keystore {ks_str} --mls-state {mls_str} --passphrase-file {pass_str} --hooks-config {hooks_a_str}"
+    );
+
+    // 0. Pre-draft hints (`402 PAYMENT_REQUIRED`, below-minimum `--pay`, and non-`needed`
+    //    pre-send status stops) carry all safe global flags (`--server`, `--keystore`,
+    //    `--mls-state`, `--passphrase-file`, `--hooks-config`), never leak passphrase contents,
+    //    and executing the printed `--pay 10` command in a clean shell enforces the `$8` cap.
+    ctrl_tx.send(MockCtrl::SetPostMode(
+        PostRequestMode::Return402MessagePrice {
+            amount_cents: 1_000,
+            within_hours: 72,
+        },
+    ))?;
+    let unpaid_402 = run_clean(&[
+        "--json",
+        "--server",
+        &server_url,
+        "--keystore",
+        ks_str,
+        "--mls-state",
+        mls_str,
+        "--passphrase-file",
+        pass_str,
+        "--hooks-config",
+        hooks_cap_8_str,
+        "dm",
+        "send",
+        "@rae",
+        "--body",
+        "unpaid first message",
+    ])
+    .await?;
+    assert_eq!(unpaid_402.status.code(), Some(3));
+    let unpaid_402_v: Value = serde_json::from_slice(&unpaid_402.stderr)?;
+    let hint_402 = unpaid_402_v["hint"].as_str().unwrap_or("");
+    let expected_402_cmd = format!(
+        "{expected_cap_8_prefix} dm send @rae --body <text> --pay 10 --from <0x... your owner's wallet>"
+    );
+    assert!(
+        hint_402.contains(&expected_402_cmd) && !hint_402.contains(pass_secret),
+        "402 hint must carry all safe globals without passphrase contents: {hint_402}"
+    );
+    let (_, printed_402_cmd) = hint_402
+        .split_once("then run: ")
+        .ok_or("402 hint missing 'then run: '")?;
+    let printed_402_tail = printed_402_cmd
+        .strip_prefix("hgy ")
+        .ok_or("402 command missing hgy prefix")?
+        .replace("<text>", "hello")
+        .replace("<0x... your owner's wallet>", ALICE_ADDR);
+    let argv_402: Vec<&str> = printed_402_tail.split_whitespace().collect();
+    let follow_402 = run_clean(&argv_402).await?;
+    assert_eq!(
+        follow_402.status.code(),
+        Some(4),
+        "following printed 402 command must keep --hooks-config and hit the $8 cap: {}",
+        String::from_utf8_lossy(&follow_402.stderr)
+    );
+    ctrl_tx.send(MockCtrl::SetPostMode(PostRequestMode::Accept))?;
+    let (tx_drain_402, rx_drain_402) = oneshot::channel();
+    ctrl_tx.send(MockCtrl::TakePosts(tx_drain_402))?;
+    let _ = rx_drain_402.await?;
+
+    let below_min = run_clean(&[
+        "--json",
+        "--server",
+        &server_url,
+        "--keystore",
+        ks_str,
+        "--mls-state",
+        mls_str,
+        "--passphrase-file",
+        pass_str,
+        "--hooks-config",
+        hooks_cap_8_str,
+        "dm",
+        "send",
+        "@rae",
+        "--body",
+        "too low",
+        "--pay",
+        "9.99",
+        "--from",
+        ALICE_ADDR,
+    ])
+    .await?;
+    assert_eq!(below_min.status.code(), Some(2));
+    let below_min_v: Value = serde_json::from_slice(&below_min.stderr)?;
+    let below_hint = below_min_v["hint"].as_str().unwrap_or("");
+    let expected_below_cmd =
+        format!("{expected_cap_8_prefix} dm send @rae --body <text> --pay 10 --from {ALICE_ADDR}");
+    assert!(
+        below_hint.contains(&expected_below_cmd) && !below_hint.contains(pass_secret),
+        "below-minimum hint must carry all safe globals without passphrase contents: {below_hint}"
+    );
+    let printed_below_cmd = below_hint
+        .strip_prefix("run `")
+        .and_then(|s| s.strip_suffix('`'))
+        .ok_or("below-minimum hint missing backticked command")?;
+    let printed_below_tail = printed_below_cmd
+        .strip_prefix("hgy ")
+        .ok_or("below-minimum command missing hgy prefix")?
+        .replace("<text>", "hello");
+    let argv_below: Vec<&str> = printed_below_tail.split_whitespace().collect();
+    let follow_below = run_clean(&argv_below).await?;
+    assert_eq!(
+        follow_below.status.code(),
+        Some(4),
+        "following printed below-minimum command must keep --hooks-config and hit the $8 cap: {}",
+        String::from_utf8_lossy(&follow_below.stderr)
+    );
+
+    for (status, expected_tail) in [
+        (
+            MessagePricePaymentStatus::Free,
+            "dm send @rae --body <text>",
+        ),
+        (
+            MessagePricePaymentStatus::RequestWaiting,
+            "dm list --view requests",
+        ),
+    ] {
+        ctrl_tx.send(MockCtrl::SetPriceView(AgentMessagePriceViewDto {
+            message_price: Some(MessagePriceDto {
+                amount_cents: 1_000,
+                within_hours: 72,
+            }),
+            payout_address: Some(RAE_ADDR.to_string()),
+            payment: status,
+            responsiveness: None,
+        }))?;
+        let stop_out = run_clean(&[
+            "--json",
+            "--server",
+            &server_url,
+            "--keystore",
+            ks_str,
+            "--mls-state",
+            mls_str,
+            "--passphrase-file",
+            pass_str,
+            "--hooks-config",
+            hooks_a_str,
+            "dm",
+            "send",
+            "@rae",
+            "--body",
+            "stop check",
+            "--pay",
+            "10",
+            "--from",
+            ALICE_ADDR,
+        ])
+        .await?;
+        assert_eq!(stop_out.status.code(), Some(1));
+        let stop_v: Value = serde_json::from_slice(&stop_out.stderr)?;
+        let stop_hint = stop_v["hint"].as_str().unwrap_or("");
+        assert!(
+            stop_hint.contains(&format!("{expected_a_prefix} {expected_tail}"))
+                && !stop_hint.contains(pass_secret),
+            "status {status:?} stop hint must carry all safe globals: {stop_hint}"
+        );
+    }
+    ctrl_tx.send(MockCtrl::SetPriceView(AgentMessagePriceViewDto {
+        message_price: Some(MessagePriceDto {
+            amount_cents: 1_000,
+            within_hours: 72,
+        }),
+        payout_address: Some(RAE_ADDR.to_string()),
+        payment: MessagePricePaymentStatus::Needed,
+        responsiveness: None,
+    }))?;
+
+    // 1. Draft created with explicit `--server`, `--keystore`, `--mls-state`,
+    //    `--passphrase-file`, and `--hooks-config`: every printed next command carries all five
+    //    flags (Mode 1 JSON, Mode 2 JSON & text, uncertain 503 hint, and 429 hint), never leaks
+    //    passphrase contents, and executes verbatim in a clean shell.
+    let d1 = run_clean(&[
+        "--json",
+        "--server",
+        &server_url,
+        "--keystore",
+        ks_str,
+        "--mls-state",
+        mls_str,
+        "--passphrase-file",
+        pass_str,
+        "--hooks-config",
+        hooks_a_str,
+        "dm",
+        "send",
+        "@rae",
+        "--body",
+        "Flags and missing hooks check",
+        "--pay",
+        "10",
+        "--from",
+        ALICE_ADDR,
+    ])
+    .await?;
+    assert_eq!(
+        d1.status.code(),
+        Some(0),
+        "create draft 1 failed: {}",
+        String::from_utf8_lossy(&d1.stderr)
+    );
+    let d1_stdout = String::from_utf8_lossy(&d1.stdout);
+    assert!(
+        !d1_stdout.contains(pass_secret),
+        "printed draft JSON must never echo passphrase contents"
+    );
+    let d1_v: Value = serde_json::from_slice(&d1.stdout)?;
+    let expected_show = format!("{expected_a_prefix} dm send --draft 1 --json");
+    let expected_send = format!("{expected_a_prefix} dm send --draft 1 --signature <file>");
+    assert_eq!(d1_v["next_commands"][0], expected_show);
+    assert_eq!(d1_v["next_commands"][1], expected_send);
+
+    // Execute the exact printed `--draft 1 --json` command word for word in a clean shell.
+    let show_argv: Vec<&str> = expected_show
+        .strip_prefix("hgy ")
+        .ok_or("show prefix")?
+        .split_whitespace()
+        .collect();
+    let show1 = run_clean(&show_argv).await?;
+    assert_eq!(
+        show1.status.code(),
+        Some(0),
+        "printed show command failed in clean shell: {}",
+        String::from_utf8_lossy(&show1.stderr)
+    );
+    let show1_v: Value = serde_json::from_slice(&show1.stdout)?;
+    assert_eq!(show1_v["next_command"], expected_send);
+
+    // 2. Sending Draft 1 WITHOUT `--hooks-config` OR with a different ledger (`hooks_b`) MUST
+    //    refuse (exit 4, LOCAL_POLICY_BLOCKED), name the missing hooks file, send 0 POSTs, and
+    //    leave Draft 1 and `ledger_a`'s reservation intact.
+    let no_hooks_send = run_clean(&[
+        "--json",
+        "--server",
+        &server_url,
+        "--keystore",
+        ks_str,
+        "--mls-state",
+        mls_str,
+        "--passphrase-file",
+        pass_str,
+        "dm",
+        "send",
+        "--draft",
+        "1",
+        "--signature",
+        sig_str,
+    ])
+    .await?;
+    assert_eq!(no_hooks_send.status.code(), Some(4));
+    let no_hooks_v: Value = serde_json::from_slice(&no_hooks_send.stderr)?;
+    assert_eq!(no_hooks_v["code"], "LOCAL_POLICY_BLOCKED");
+    let no_hooks_text = format!(
+        "{} {}",
+        no_hooks_v["message"].as_str().unwrap_or(""),
+        no_hooks_v["hint"].as_str().unwrap_or("")
+    );
+    assert!(
+        no_hooks_text.contains("hooks-a.toml") && no_hooks_text.contains("--hooks-config"),
+        "missing hooks refusal must name the missing hooks file: {no_hooks_v}"
+    );
+
+    let other_ledger_send = run_clean(&[
+        "--json",
+        "--server",
+        &server_url,
+        "--keystore",
+        ks_str,
+        "--mls-state",
+        mls_str,
+        "--passphrase-file",
+        pass_str,
+        "--hooks-config",
+        hooks_b_str,
+        "dm",
+        "send",
+        "--draft",
+        "1",
+        "--signature",
+        sig_str,
+    ])
+    .await?;
+    assert_eq!(other_ledger_send.status.code(), Some(4));
+    let other_v: Value = serde_json::from_slice(&other_ledger_send.stderr)?;
+    assert_eq!(other_v["code"], "LOCAL_POLICY_BLOCKED");
+    assert!(
+        other_v["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("hooks-a.toml")
+            && other_v["hint"]
+                .as_str()
+                .unwrap_or("")
+                .contains("hooks-a.toml"),
+        "wrong-ledger refusal must name the original hooks file: {other_v}"
+    );
+    assert!(
+        !ledger_b.exists(),
+        "wrong-ledger refusal must not write to the second spend ledger"
+    );
+    let (tx0, rx0) = oneshot::channel();
+    ctrl_tx.send(MockCtrl::TakePosts(tx0))?;
+    assert!(rx0.await?.is_empty(), "refused sends must send 0 POSTs");
+    assert_eq!(total_pending_entries(&read_spend_ledger_json(&ledger_a)), 1);
+
+    // 3. Uncertain 503 hint and Mode 2 uncertain note carry all five safe global flags too.
+    ctrl_tx.send(MockCtrl::SetPostMode(PostRequestMode::Return503))?;
+    let printed_send_with_sig = expected_send.replace("<file>", sig_str);
+    let send_json_cmd = format!("{printed_send_with_sig} --json");
+    let send_argv: Vec<&str> = send_json_cmd
+        .strip_prefix("hgy ")
+        .ok_or("send prefix")?
+        .split_whitespace()
+        .collect();
+    let uncertain_out = run_clean(&send_argv).await?;
+    assert_eq!(uncertain_out.status.code(), Some(1));
+    let uncertain_v: Value = serde_json::from_slice(&uncertain_out.stderr)?;
+    assert!(
+        uncertain_v["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains(&expected_send),
+        "uncertain send hint must include all safe caller global flags: {uncertain_v}"
+    );
+    let show_uncertain = run_clean(&show_argv).await?;
+    let show_uncertain_v: Value = serde_json::from_slice(&show_uncertain.stdout)?;
+    assert_eq!(show_uncertain_v["next_command"], expected_send);
+    assert!(
+        show_uncertain_v["note"]
+            .as_str()
+            .unwrap_or("")
+            .contains(&expected_send),
+        "uncertain draft note must include all safe caller global flags: {show_uncertain_v}"
+    );
+
+    // 4. Legacy 0.1.31 `dm-drafts.enc` (stored beside `--mls-state`, with no `sent_drafts` key
+    //    and no `hooks_config_path` in `pre_pay_receipt`) still loads cleanly, refuses when
+    //    `--hooks-config` is missing, and commits cleanly when running the exact printed send
+    //    command in a clean shell.
+    let drafts_path = resolve_paid_dm_drafts_path(&mls_state);
+    assert!(
+        !resolve_paid_dm_drafts_path(&hgy_dir.join("mls-state.enc")).exists(),
+        "drafts must live beside --mls-state, not beside --keystore"
+    );
+    let sealed_raw: SealedKeystore = serde_json::from_slice(&fs::read(&drafts_path)?)?;
+    let mut legacy_json: Value =
+        serde_json::from_slice(&open_mls_state(pass, &sealed_raw).map_err(|e| e.to_string())?)?;
+    legacy_json
+        .as_object_mut()
+        .ok_or("obj")?
+        .remove("sent_drafts");
+    legacy_json["drafts"][0]["pre_pay_receipt"]
+        .as_object_mut()
+        .ok_or("receipt")?
+        .remove("hooks_config_path");
+    let resealed_legacy =
+        seal_mls_state(pass, &serde_json::to_vec(&legacy_json)?).map_err(|e| e.to_string())?;
+    write_mode(&drafts_path, &serde_json::to_vec(&resealed_legacy)?, 0o600)?;
+
+    let legacy_missing = run_clean(&[
+        "--json",
+        "--server",
+        &server_url,
+        "--keystore",
+        ks_str,
+        "--mls-state",
+        mls_str,
+        "--passphrase-file",
+        pass_str,
+        "dm",
+        "send",
+        "--draft",
+        "1",
+        "--signature",
+        sig_str,
+    ])
+    .await?;
+    assert_eq!(legacy_missing.status.code(), Some(4));
+    let legacy_missing_v: Value = serde_json::from_slice(&legacy_missing.stderr)?;
+    assert_eq!(legacy_missing_v["code"], "LOCAL_POLICY_BLOCKED");
+    assert!(
+        legacy_missing_v["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("ledger-a.json"),
+        "legacy draft missing hooks refusal must name its spend ledger: {legacy_missing_v}"
+    );
+
+    ctrl_tx.send(MockCtrl::SetPostMode(PostRequestMode::Accept))?;
+    let sent_ok = run_clean(&send_argv).await?;
+    assert_eq!(
+        sent_ok.status.code(),
+        Some(0),
+        "printed send command failed in clean shell: {}",
+        String::from_utf8_lossy(&sent_ok.stderr)
+    );
+    let sent_v: Value = serde_json::from_slice(&sent_ok.stdout)?;
+    let dm_id = sent_v["dm_id"].as_str().ok_or("dm_id")?.to_string();
+    assert_eq!(
+        total_confirmed_cents(&read_spend_ledger_json(&ledger_a)),
+        1_000
+    );
+    assert_eq!(total_pending_entries(&read_spend_ledger_json(&ledger_a)), 0);
+
+    // 5. Repeating the exact printed send command within 24h in a clean shell returns the same DM
+    //    with 0 new POSTs, and running the exact printed show command reports `status ==
+    //    "already_sent"` with no `typed_data`.
+    let (tx1, rx1) = oneshot::channel();
+    ctrl_tx.send(MockCtrl::TakePosts(tx1))?;
+    let _ = rx1.await?;
+
+    let replay_send = run_clean(&send_argv).await?;
+    assert_eq!(replay_send.status.code(), Some(0));
+    let replay_v: Value = serde_json::from_slice(&replay_send.stdout)?;
+    assert_eq!(replay_v["dm_id"], dm_id);
+    assert_eq!(replay_v["already_sent"], true);
+    assert_eq!(replay_v["recovered"], true);
+
+    let replay_show = run_clean(&show_argv).await?;
+    assert_eq!(replay_show.status.code(), Some(0));
+    let replay_show_v: Value = serde_json::from_slice(&replay_show.stdout)?;
+    assert_eq!(replay_show_v["status"], "already_sent");
+    assert_eq!(replay_show_v["dm_id"], dm_id);
+    assert!(replay_show_v.get("typed_data").is_none());
+
+    let (tx2, rx2) = oneshot::channel();
+    ctrl_tx.send(MockCtrl::TakePosts(tx2))?;
+    assert!(
+        rx2.await?.is_empty(),
+        "24h sent-draft replay must send 0 POSTs"
+    );
+
+    // 6. After 24 hours, the sent-draft record expires and returns exit 5 NOT_FOUND whose hint
+    //    names `dm list` first (noting declined requests leave the list) and a new draft second,
+    //    preserving all safe global flags.
+    let sealed_sent: SealedKeystore = serde_json::from_slice(&fs::read(&drafts_path)?)?;
+    let mut state_sent: PaidDmDraftsFileV1 =
+        serde_json::from_slice(&open_mls_state(pass, &sealed_sent).map_err(|e| e.to_string())?)?;
+    assert_eq!(state_sent.sent_drafts.len(), 1);
+    state_sent.sent_drafts[0].expires_at_ms = 1;
+    let resealed_expired =
+        seal_mls_state(pass, &serde_json::to_vec(&state_sent)?).map_err(|e| e.to_string())?;
+    write_mode(&drafts_path, &serde_json::to_vec(&resealed_expired)?, 0o600)?;
+
+    let expired_send = run_clean(&send_argv).await?;
+    assert_eq!(expired_send.status.code(), Some(5));
+    let expired_v: Value = serde_json::from_slice(&expired_send.stderr)?;
+    assert_eq!(expired_v["code"], "NOT_FOUND");
+    let hint = expired_v["hint"].as_str().unwrap_or("");
+    let idx_list = hint.find("dm list");
+    let idx_new = hint.find("create a new draft");
+    assert!(
+        idx_list.is_some()
+            && idx_new.is_some()
+            && idx_list < idx_new
+            && hint.contains("declined")
+            && hint.contains(&expected_a_prefix)
+            && !hint.contains(pass_secret),
+        "expired sent-draft NOT_FOUND hint must suggest dm list (noting declines) before a new draft with all safe caller global flags: {expired_v}"
+    );
 
     let _ = stop_tx.send(());
     while srv_tasks.join_next().await.is_some() {}

@@ -168,6 +168,40 @@ impl SafeCommandGlobalsInput {
         }
         globals.format_command(None, include_keystore, include_mls_state, None, true, tail)
     }
+
+    /// Format the safe leading global flags prefix (`--server`, `--keystore`, `--mls-state`,
+    /// passphrase path/fd/keychain source without ever echoing secret contents, and
+    /// `--hooks-config`) with a trailing space when non-empty, plus any path flags omitted due
+    /// to non-UTF-8 or control characters. Call inside a blocking worker.
+    pub(crate) fn format_prefix_blocking(&self) -> (String, Vec<&'static str>) {
+        let default_ks =
+            crate::hooks_config::default_bba_state_path_ignoring_hgy_home("keystore.json");
+        let include_keystore =
+            self.snapshot.has_explicit_keystore_arg || self.snapshot.keystore_path != default_ks;
+        let include_mls_state = self.snapshot.mls_state_path.is_some();
+        let globals = self
+            .snapshot
+            .resolve_globals(self.resolved_passphrase_source);
+        let mut omitted = Vec::new();
+        if include_keystore && globals.keystore_flag.is_none() {
+            omitted.push("--keystore");
+        }
+        if include_mls_state && globals.mls_state_flag.is_none() {
+            omitted.push("--mls-state");
+        }
+        if (self.snapshot.explicit_passphrase_file_arg.is_some()
+            || (self.resolved_passphrase_source == Some(PassphraseSource::EnvPassphraseFile)
+                && self.snapshot.env_passphrase_file_path.is_some()))
+            && globals.passphrase_flag.is_none()
+        {
+            omitted.push("--passphrase-file");
+        }
+        if self.snapshot.hooks_config.is_some() && globals.hooks_config_flag.is_none() {
+            omitted.push("--hooks-config");
+        }
+        let prefix = globals.format_prefix(include_keystore, include_mls_state, true);
+        (prefix, omitted)
+    }
 }
 
 /// Snapshot of local options moved into the Stage 2+3 blocking worker so filesystem metadata,

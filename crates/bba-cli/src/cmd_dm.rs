@@ -575,10 +575,14 @@ async fn open_dm_with_opening_message(
                     .as_ref()
                     .and_then(|d| d.message_price.as_ref())
                 {
-                    Some(crate::cmd_dm_paid_draft::format_message_price_402_hint(
-                        &hint_display,
-                        mp,
-                    ))
+                    Some(
+                        crate::cmd_dm_paid_draft::format_message_price_402_hint(
+                            ctx.opts,
+                            &hint_display,
+                            mp,
+                        )
+                        .await?,
+                    )
                 } else if from_dm_send
                     && let Some(ch) = err.body.details.as_ref().and_then(|d| d.challenge.as_ref())
                 {

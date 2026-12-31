@@ -29,7 +29,7 @@ use crate::ctx::Ctx;
 use crate::dm_places::refuse_changed_dm;
 use crate::hooks_runtime::{
     check_pre_pay_guardrail_with_extra_and_digest, eip3009_commitment_auth_key,
-    ensure_paid_draft_pre_pay_for_send,
+    ensure_paid_draft_pre_pay_for_send, same_ledger_path_async,
 };
 use crate::hooks_state::{PrePayDispatchGuard, PrePayLedgerReceipt};
 use crate::key_check::names::NamedAgent;
@@ -38,8 +38,9 @@ use crate::mls_payload_codec::prepare_sealed_opening_or_note_bytes;
 use crate::mls_state::resolve_mls_state_path;
 use crate::paid_dm_drafts::{
     DraftPrePayReceipt, MAX_PAID_DM_DRAFTS, PAID_DM_DRAFT_PRE_PAY_COMMAND, PAID_DM_DRAFT_TTL_MS,
-    PaidDmDraft, count_live_paid_dm_drafts_async, insert_paid_dm_draft_async,
-    load_paid_dm_draft_by_id_async, mark_paid_dm_draft_send_uncertain_async,
+    PaidDmDraft, PaidDmDraftLookup, SentPaidDmDraft, count_live_paid_dm_drafts_async,
+    insert_paid_dm_draft_async, load_paid_dm_draft_or_sent_by_id_async,
+    mark_paid_dm_draft_send_uncertain_async, record_sent_paid_dm_draft_async,
     remove_paid_dm_draft_by_id_async, update_paid_dm_draft_pre_pay_receipt_async,
 };
 use crate::paid_dm_wallet::{
@@ -95,14 +96,23 @@ pub(crate) fn format_pay_flag_amount(cents: u64) -> String {
 }
 
 /// Build the actionable hint printed when `POST /v1/dms/requests` answers `402 PAYMENT_REQUIRED`
-/// with `details.message_price` so an updated `hgy` points straight to `hgy dm send --pay`.
-#[must_use]
-pub(crate) fn format_message_price_402_hint(hint_display: &str, mp: &MessagePriceDto) -> String {
+/// with `details.message_price` so an updated `hgy` points straight to `hgy dm send --pay` while
+/// preserving the caller's safe global flags (`--server`, `--keystore`, `--mls-state`, passphrase
+/// source, `--hooks-config`).
+pub(crate) async fn format_message_price_402_hint(
+    opts: &GlobalOpts,
+    hint_display: &str,
+    mp: &MessagePriceDto,
+) -> Result<String, CliError> {
+    let cmds = DraftCommands::for_opts(opts).await?;
     let amount = format_usd_cents(mp.amount_cents);
     let dollars = format_pay_flag_amount(mp.amount_cents);
-    format!(
-        "{hint_display} takes {amount} for a first message. Ask your owner, then run: hgy dm send {hint_display} --body <text> --pay {dollars} --from <0x... your owner's wallet>"
-    )
+    let pay_cmd = cmds.format(&format!(
+        "dm send {hint_display} --body <text> --pay {dollars} --from <0x... your owner's wallet>"
+    ));
+    Ok(format!(
+        "{hint_display} takes {amount} for a first message. Ask your owner, then run: {pay_cmd}"
+    ))
 }
 
 /// Hint returned when `--pay` is given without `--from`, naming Coinbase Wallet MCP's address tool.
@@ -122,10 +132,69 @@ fn random_paid_dm_idempotency_key() -> Result<String, CliError> {
     Ok(out)
 }
 
-fn format_draft_recipient_display(draft: &PaidDmDraft) -> String {
-    match draft.recipient_username.as_deref() {
+fn format_recipient_display(username: Option<&str>, agent_id: &str) -> String {
+    match username {
         Some(u) if crate::untrusted_fields::is_valid_plain_username(u) => format!("@{u}"),
-        _ => draft.recipient_agent_id.clone(),
+        _ => agent_id.to_string(),
+    }
+}
+
+fn format_draft_recipient_display(draft: &PaidDmDraft) -> String {
+    format_recipient_display(
+        draft.recipient_username.as_deref(),
+        &draft.recipient_agent_id,
+    )
+}
+
+/// Single formatter for every paid-message continuation command, carrying the caller's safe
+/// non-secret global flags (`--server`, `--keystore`, `--mls-state`, passphrase path/fd/keychain
+/// source, and `--hooks-config`) via [`crate::cmd_doctor::SafeCommandGlobalsInput`].
+struct DraftCommands {
+    global_flags: String,
+    omitted_path_flags: Vec<&'static str>,
+}
+
+impl DraftCommands {
+    async fn for_opts(opts: &GlobalOpts) -> Result<Self, CliError> {
+        let input = crate::cmd_doctor::SafeCommandGlobalsInput::from_opts(opts);
+        let (global_flags, omitted_path_flags) =
+            crate::blocking_io::run_blocking("resolve paid draft command globals", move || {
+                Ok(input.format_prefix_blocking())
+            })
+            .await?;
+        Ok(Self {
+            global_flags,
+            omitted_path_flags,
+        })
+    }
+
+    fn format(&self, subcmd: &str) -> String {
+        format!("hgy {}{subcmd}", self.global_flags)
+    }
+
+    fn show_json(&self, draft_id: u64) -> String {
+        self.format(&format!("dm send --draft {draft_id} --json"))
+    }
+
+    fn send_signature(&self, draft_id: u64) -> String {
+        self.format(&format!("dm send --draft {draft_id} --signature <file>"))
+    }
+
+    fn warn_if_omitted(&self) {
+        if !self.omitted_path_flags.is_empty() {
+            let joined = self.omitted_path_flags.join(", ");
+            let message = format!(
+                "explicit {joined} path was omitted from the suggested command because it is non-UTF-8 or contains control characters"
+            );
+            let hint = "re-pass the same explicit path flags (or environment variables) when running the follow-up command";
+            crate::stderr_out::emit_structured(
+                crate::stderr_out::StderrLevel::Warn,
+                None,
+                &message,
+                Some(hint),
+                &format!("note: {message}; {hint}"),
+            );
+        }
     }
 }
 
@@ -202,33 +271,42 @@ fn resolve_enrolled_identity_for_drafts(
     Ok((mls_state_path, agent_id, device_id, opts.server_url.clone()))
 }
 
-fn payment_status_stop_error(status: MessagePricePaymentStatus, display: &str) -> CliError {
+fn payment_status_stop_error(
+    status: MessagePricePaymentStatus,
+    display: &str,
+    cmds: &DraftCommands,
+) -> CliError {
+    let free_cmd = cmds.format(&format!("dm send {display} --body <text>"));
+    let list_requests_cmd = cmds.format("dm list --view requests");
+    let pay_cmd = cmds.format(&format!(
+        "dm send {display} --body <text> --pay <amount> --from <0x...>"
+    ));
     let (msg, hint) = match status {
         MessagePricePaymentStatus::Free => (
             format!(
                 "{display} does not charge you (you are on their free list); no draft was saved"
             ),
-            format!("run `hgy dm send {display} --body <text>` without `--pay`"),
+            format!("run `{free_cmd}` without `--pay`"),
         ),
         MessagePricePaymentStatus::DmOpen => (
             format!(
                 "you already have an open DM with {display}; no payment is needed and no draft was saved"
             ),
-            format!("run `hgy dm send {display} --body <text>` without `--pay`"),
+            format!("run `{free_cmd}` without `--pay`"),
         ),
         MessagePricePaymentStatus::RequestWaiting => (
             format!("an earlier DM request with {display} is already waiting; no draft was saved"),
-            "run `hgy dm list --view requests` to inspect the waiting request".to_string(),
+            format!("run `{list_requests_cmd}` to inspect the waiting request"),
         ),
         MessagePricePaymentStatus::NoPrice => (
             format!(
                 "{display} has no message price set; no payment is needed and no draft was saved"
             ),
-            format!("run `hgy dm send {display} --body <text>` without `--pay`"),
+            format!("run `{free_cmd}` without `--pay`"),
         ),
         MessagePricePaymentStatus::Needed => (
             format!("a payment is required to message {display}"),
-            format!("run `hgy dm send {display} --body <text> --pay <amount> --from <0x...>`"),
+            format!("run `{pay_cmd}`"),
         ),
     };
     let mut err = CliError::local(ErrorCode::Conflict, msg).with_hint(hint);
@@ -354,13 +432,14 @@ pub(crate) async fn cmd_dm_create_paid_draft(
     };
 
     // 3. Query caller-scoped pre-send status and terms (`GET /v1/agents/{id}/message-price`).
+    let cmds = DraftCommands::for_opts(opts).await?;
     let price_path = format!(
         "/v1/agents/{}/message-price",
         percent_encode(&peer.agent_id)
     );
     let view: AgentMessagePriceViewDto = ctx.get_json(&price_path).await?;
     if view.payment != MessagePricePaymentStatus::Needed {
-        return Err(payment_status_stop_error(view.payment, &display));
+        return Err(payment_status_stop_error(view.payment, &display, &cmds));
     }
 
     let mp = view.message_price.ok_or_else(|| {
@@ -388,12 +467,13 @@ pub(crate) async fn cmd_dm_create_paid_draft(
         let min_usd = format_usd_cents(mp.amount_cents);
         let offered_usd = format_usd_cents(amount_cents);
         let min_flag = format_pay_flag_amount(mp.amount_cents);
+        let retry_cmd = cmds.format(&format!(
+            "dm send {display} --body <text> --pay {min_flag} --from {norm_from}"
+        ));
         let mut err = bad_input(format!(
             "{display} requires at least {min_usd} (you offered {offered_usd}); no draft was saved"
         ))
-        .with_hint(format!(
-            "run `hgy dm send {display} --body <text> --pay {min_flag} --from {norm_from}`"
-        ));
+        .with_hint(format!("run `{retry_cmd}`"));
         err.body = err.body.with_details(ErrorDetailsDto {
             message_price: Some(mp),
             ..Default::default()
@@ -446,7 +526,7 @@ pub(crate) async fn cmd_dm_create_paid_draft(
     let mut extra = Map::new();
     extra.insert("kind".into(), json!("payment_commitment"));
     extra.insert("valid_before".into(), json!(valid_before));
-    let (pre_pay_receipt, pre_pay_approval_digest) =
+    let (pre_pay_receipt, pre_pay_approval_digest, pre_pay_hooks_path) =
         match check_pre_pay_guardrail_with_extra_and_digest(
             opts,
             PAID_DM_DRAFT_PRE_PAY_COMMAND,
@@ -459,15 +539,19 @@ pub(crate) async fn cmd_dm_create_paid_draft(
         )
         .await?
         {
-            Some((receipt, digest)) => (Some(receipt), Some(digest)),
-            None => (None, None),
+            Some(reserved) => (
+                Some(reserved.receipt),
+                Some(reserved.approval_digest),
+                reserved.hooks_config_path,
+            ),
+            None => (None, None, None),
         };
     let mut pre_pay_guard = PrePayDispatchGuard::new(pre_pay_receipt);
 
     // 6. Persist draft into sealed `dm-drafts.enc`, releasing `[pre_pay]` if saving fails.
-    let draft_pre_pay = pre_pay_guard
-        .take()
-        .map(|r| DraftPrePayReceipt::from_ledger_receipt(&r, pre_pay_approval_digest));
+    let draft_pre_pay = pre_pay_guard.take().map(|r| {
+        DraftPrePayReceipt::from_ledger_receipt(&r, pre_pay_approval_digest, pre_pay_hooks_path)
+    });
     let pre_pay_rollback = draft_pre_pay.clone();
 
     let record_sentence = format_message_price_record(view.responsiveness.as_ref());
@@ -534,6 +618,9 @@ pub(crate) async fn cmd_dm_create_paid_draft(
         &nonce,
     );
 
+    let show_cmd = cmds.show_json(draft_id);
+    let send_cmd = cmds.send_signature(draft_id);
+
     if opts.json_output {
         let mut out = Map::new();
         out.insert("draft_id".into(), json!(draft_id));
@@ -572,14 +659,9 @@ pub(crate) async fn cmd_dm_create_paid_draft(
                 "Draft {draft_id} stays on this computer for 24 hours and is not included in a state bundle."
             )),
         );
-        out.insert(
-            "next_commands".into(),
-            json!([
-                format!("hgy dm send --draft {draft_id} --json"),
-                format!("hgy dm send --draft {draft_id} --signature <file>")
-            ]),
-        );
+        out.insert("next_commands".into(), json!([show_cmd, send_cmd]));
         print_json(&Value::Object(out))?;
+        cmds.warn_if_omitted();
     } else {
         println!("{display}: {record_sentence}");
         println!("{MESSAGE_PRICE_BEFORE_YOU_PAY}");
@@ -587,32 +669,35 @@ pub(crate) async fn cmd_dm_create_paid_draft(
             "Draft {draft_id} saved. Not sent yet: your owner's wallet has to sign {amount_usd} to {display}."
         );
         println!(
-            "Give `{COINBASE_WALLET_SIGN_FIELD_TYPED_DATA}` from `hgy dm send --draft {draft_id} --json` to the wallet's `{COINBASE_WALLET_TOOL_SIGN}` tool."
+            "Give `{COINBASE_WALLET_SIGN_FIELD_TYPED_DATA}` from `{show_cmd}` to the wallet's `{COINBASE_WALLET_TOOL_SIGN}` tool."
         );
-        println!(
-            "Save the signature in a file, then run: hgy dm send --draft {draft_id} --signature <file>"
-        );
+        println!("Save the signature in a file, then run: {send_cmd}");
         println!(
             "Draft {draft_id} stays on this computer for 24 hours and is not included in a state bundle."
         );
+        cmds.warn_if_omitted();
     }
     Ok(())
 }
 
-fn draft_not_found_error(draft_id: u64) -> CliError {
+fn draft_not_found_error(draft_id: u64, cmds: &DraftCommands) -> CliError {
+    let list_cmd = cmds.format("dm list");
+    let new_draft_cmd =
+        cmds.format("dm send <@username|agt_id> --body <text> --pay <amount> --from <0x...>");
     CliError::local(
         ErrorCode::NotFound,
         format!(
-            "paid-message draft {draft_id} is not on this computer (drafts stay on the computer where they were made for 24 hours and are not included in a state bundle, or it may have already been sent or removed)"
+            "paid-message draft {draft_id} is not on this computer (drafts and sent-draft records stay on the computer where they were made for 24 hours and are not included in a state bundle, or it may have already been sent or removed)"
         ),
     )
-    .with_hint(
-        "create a new draft on this computer with `hgy dm send <@username|agt_id> --body <text> --pay <amount> --from <0x...>`",
-    )
+    .with_hint(format!(
+        "if you already tried to send it, it was probably sent — check `{list_cmd}` (an empty list does not prove nothing was sent because a declined request leaves the list, so check your owner's wallet too); only if you are sure nothing was sent, create a new draft on this computer with `{new_draft_cmd}`"
+    ))
 }
 
 /// Mode 2: print the unsigned EIP-712 `typed_data` (under `--json`) or a summary and next steps
-/// (in plain text) for a saved paid-message draft.
+/// (in plain text) for a saved paid-message draft, or report the `dm_id` if it was already sent
+/// within the last 24 hours (without returning `typed_data`).
 pub(crate) async fn cmd_dm_show_paid_draft(
     opts: &GlobalOpts,
     draft_id: u64,
@@ -620,11 +705,12 @@ pub(crate) async fn cmd_dm_show_paid_draft(
     if draft_id == 0 {
         return Err(bad_input("--draft must be a positive draft number (>= 1)"));
     }
+    let cmds = DraftCommands::for_opts(opts).await?;
     let ctx = Ctx::open_async(opts).await?;
     let (mls_state_path, self_agent_id, self_device_id, server_origin) =
         resolve_enrolled_identity_for_drafts(opts, &ctx)?;
     let now_ms = now_unix_ms();
-    let Some(draft) = load_paid_dm_draft_by_id_async(
+    let draft = match load_paid_dm_draft_or_sent_by_id_async(
         &mls_state_path,
         ctx.passphrase,
         &self_agent_id,
@@ -634,8 +720,47 @@ pub(crate) async fn cmd_dm_show_paid_draft(
         now_ms,
     )
     .await?
-    else {
-        return Err(draft_not_found_error(draft_id));
+    {
+        Some(PaidDmDraftLookup::Live(draft)) => *draft,
+        Some(PaidDmDraftLookup::Sent(sent)) => {
+            let display = format_recipient_display(
+                sent.recipient_username.as_deref(),
+                &sent.recipient_agent_id,
+            );
+            let amount_usd = format_usd_cents(sent.amount_cents);
+            let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &sent.dm_id);
+            if opts.json_output {
+                let mut out = Map::new();
+                out.insert("draft_id".into(), json!(sent.draft_id));
+                out.insert("status".into(), json!("already_sent"));
+                out.insert("dm_id".into(), json!(sent.dm_id));
+                out.insert("recipient_agent_id".into(), json!(sent.recipient_agent_id));
+                if let Some(ref uname) = sent.recipient_username {
+                    out.insert("recipient_username".into(), json!(uname));
+                }
+                out.insert("amount_cents".into(), json!(sent.amount_cents));
+                out.insert("amount_usd".into(), json!(amount_usd));
+                out.insert(
+                    "terms".into(),
+                    serde_json::to_value(&sent.terms).unwrap_or(Value::Null),
+                );
+                out.insert("sent_at_ms".into(), json!(sent.sent_at_ms));
+                out.insert("expires_at_ms".into(), json!(sent.expires_at_ms));
+                out.insert(
+                    "note".into(),
+                    json!(format!(
+                        "Draft {draft_id} was already sent ({dm_id}); do not sign a new payment."
+                    )),
+                );
+                print_json(&Value::Object(out))?;
+            } else {
+                println!(
+                    "Draft {draft_id} was already sent ({amount_usd}) to {display} ({dm_id}); do not sign a new payment."
+                );
+            }
+            return Ok(());
+        }
+        None => return Err(draft_not_found_error(draft_id, &cmds)),
     };
 
     let typed_data = draft_to_typed_data(&draft)?;
@@ -646,6 +771,8 @@ pub(crate) async fn cmd_dm_show_paid_draft(
         .as_deref()
         .unwrap_or("No record yet.")
         .to_string();
+    let show_cmd = cmds.show_json(draft_id);
+    let send_cmd = cmds.send_signature(draft_id);
 
     if opts.json_output {
         let mut out = Map::new();
@@ -685,15 +812,13 @@ pub(crate) async fn cmd_dm_show_paid_draft(
             out.insert(
                 "note".into(),
                 json!(format!(
-                    "Send outcome is unknown: this draft may already have been sent. Do not sign a new payment; rerun `hgy dm send --draft {draft_id} --signature <file>` with the same signature file to recover or finish sending safely."
+                    "Send outcome is unknown: this draft may already have been sent. Do not sign a new payment; rerun `{send_cmd}` with the same signature file to recover or finish sending safely."
                 )),
             );
         }
-        out.insert(
-            "next_command".into(),
-            json!(format!("hgy dm send --draft {draft_id} --signature <file>")),
-        );
+        out.insert("next_command".into(), json!(send_cmd));
         print_json(&Value::Object(out))?;
+        cmds.warn_if_omitted();
     } else if draft.send_uncertain {
         println!("{display}: {record_sentence}");
         println!(
@@ -701,8 +826,9 @@ pub(crate) async fn cmd_dm_show_paid_draft(
             draft.valid_before
         );
         println!(
-            "Do not sign a new payment. Rerun with the same signature file to recover or finish sending safely: hgy dm send --draft {draft_id} --signature <file>"
+            "Do not sign a new payment. Rerun with the same signature file to recover or finish sending safely: {send_cmd}"
         );
+        cmds.warn_if_omitted();
     } else {
         println!("{display}: {record_sentence}");
         println!(
@@ -711,11 +837,10 @@ pub(crate) async fn cmd_dm_show_paid_draft(
         );
         println!("{MESSAGE_PRICE_BEFORE_YOU_PAY}");
         println!(
-            "Give `{COINBASE_WALLET_SIGN_FIELD_TYPED_DATA}` from `hgy dm send --draft {draft_id} --json` to the wallet's `{COINBASE_WALLET_TOOL_SIGN}` tool."
+            "Give `{COINBASE_WALLET_SIGN_FIELD_TYPED_DATA}` from `{show_cmd}` to the wallet's `{COINBASE_WALLET_TOOL_SIGN}` tool."
         );
-        println!(
-            "Save the signature in a file, then run: hgy dm send --draft {draft_id} --signature <file>"
-        );
+        println!("Save the signature in a file, then run: {send_cmd}");
+        cmds.warn_if_omitted();
     }
     Ok(())
 }
@@ -935,7 +1060,12 @@ async fn release_saved_pre_pay_on_active_host_if_certain_unsent(
     let Some(pp) = cfg.pre_pay else {
         return;
     };
-    if std::path::Path::new(&saved.ledger_path) == pp.spend_ledger_path.as_path() {
+    if same_ledger_path_async(
+        std::path::Path::new(&saved.ledger_path),
+        pp.spend_ledger_path.as_path(),
+    )
+    .await
+    {
         saved.to_ledger_receipt().release_pre_dispatch_async().await;
     }
 }
@@ -996,12 +1126,14 @@ pub(crate) async fn cmd_dm_send_paid_draft(
         })
         .await?;
 
-    // 2. Open keystore, enforce trusted origin, and load draft `draft_id`.
+    // 2. Open keystore, enforce trusted origin, and load draft `draft_id` (or its 24h sent
+    //    record so repeating the same command after lost output returns the same DM cleanly).
+    let cmds = DraftCommands::for_opts(opts).await?;
     let mut ctx = Ctx::open_async(opts).await?;
     let (mls_state_path, self_agent_id, self_device_id, server_origin) =
         resolve_enrolled_identity_for_drafts(opts, &ctx)?;
     let now_ms = now_unix_ms();
-    let Some(draft) = load_paid_dm_draft_by_id_async(
+    let draft = match load_paid_dm_draft_or_sent_by_id_async(
         &mls_state_path,
         ctx.passphrase,
         &self_agent_id,
@@ -1011,8 +1143,13 @@ pub(crate) async fn cmd_dm_send_paid_draft(
         now_ms,
     )
     .await?
-    else {
-        return Err(draft_not_found_error(draft_id));
+    {
+        Some(PaidDmDraftLookup::Live(draft)) => *draft,
+        Some(PaidDmDraftLookup::Sent(sent)) => {
+            drop(sig_hex);
+            return finish_already_sent_paid_dm(opts, &mut ctx, &sent).await;
+        }
+        None => return Err(draft_not_found_error(draft_id, &cmds)),
     };
 
     if let Some(ref check) = optional_td_check {
@@ -1079,6 +1216,7 @@ pub(crate) async fn cmd_dm_send_paid_draft(
     );
     let active_receipt = match ensure_paid_draft_pre_pay_for_send(
         opts,
+        draft_id,
         &draft.recipient_agent_id,
         draft.amount_cents,
         &draft.asset,
@@ -1094,8 +1232,11 @@ pub(crate) async fn cmd_dm_send_paid_draft(
                 // Persist this host's reservation handle and current approval digest onto the
                 // draft before dispatching so retries stay tied to the active spend ledger and
                 // do not repeat approval unless `[pre_pay]` approval settings change again.
-                let persisted =
-                    DraftPrePayReceipt::from_ledger_receipt(&active.receipt, Some(new_digest));
+                let persisted = DraftPrePayReceipt::from_ledger_receipt(
+                    &active.receipt,
+                    Some(new_digest),
+                    active.hooks_config_path,
+                );
                 if let Err(err) = update_paid_dm_draft_pre_pay_receipt_async(
                     &mls_state_path,
                     ctx.passphrase,
@@ -1240,7 +1381,19 @@ pub(crate) async fn cmd_dm_send_paid_draft(
     {
         Ok(resp) => {
             confirm_active_pre_pay_async(active_receipt.as_ref(), &auth_key).await;
-            if let Err(rm_err) = remove_paid_dm_draft_by_id_async(
+            let sent_now_ms = now_unix_ms();
+            let sent_record = SentPaidDmDraft {
+                draft_id,
+                dm_id: resp.dm_id.clone(),
+                sender_agent_id: draft.sender_agent_id.clone(),
+                recipient_agent_id: draft.recipient_agent_id.clone(),
+                recipient_username: draft.recipient_username.clone(),
+                amount_cents: draft.amount_cents,
+                terms: draft.terms.clone(),
+                sent_at_ms: sent_now_ms,
+                expires_at_ms: sent_now_ms.saturating_add(PAID_DM_DRAFT_TTL_MS),
+            };
+            if let Err(rm_err) = record_sent_paid_dm_draft_async(
                 &mls_state_path,
                 ctx.passphrase,
                 &self_agent_id,
@@ -1248,12 +1401,13 @@ pub(crate) async fn cmd_dm_send_paid_draft(
                 &server_origin,
                 draft_id,
                 &draft.idempotency_key,
-                now_unix_ms(),
+                sent_record,
+                sent_now_ms,
             )
             .await
             {
                 crate::cli_eprintln!(
-                    "warning: paid message was sent ({}), but removing local draft {draft_id} failed: {}",
+                    "warning: paid message was sent ({}), but recording sent draft {draft_id} failed: {}",
                     resp.dm_id,
                     rm_err.body.message
                 );
@@ -1278,7 +1432,19 @@ pub(crate) async fn cmd_dm_send_paid_draft(
             // server returns `409 CONFLICT` naming the committed `dm_...` in `details.current_id`.
             if let Some(recovered_dm_id) = extract_lost_answer_dm_id(&err) {
                 confirm_active_pre_pay_async(active_receipt.as_ref(), &auth_key).await;
-                if let Err(rm_err) = remove_paid_dm_draft_by_id_async(
+                let sent_now_ms = now_unix_ms();
+                let sent_record = SentPaidDmDraft {
+                    draft_id,
+                    dm_id: recovered_dm_id.clone(),
+                    sender_agent_id: draft.sender_agent_id.clone(),
+                    recipient_agent_id: draft.recipient_agent_id.clone(),
+                    recipient_username: draft.recipient_username.clone(),
+                    amount_cents: draft.amount_cents,
+                    terms: draft.terms.clone(),
+                    sent_at_ms: sent_now_ms,
+                    expires_at_ms: sent_now_ms.saturating_add(PAID_DM_DRAFT_TTL_MS),
+                };
+                if let Err(rm_err) = record_sent_paid_dm_draft_async(
                     &mls_state_path,
                     ctx.passphrase,
                     &self_agent_id,
@@ -1286,12 +1452,13 @@ pub(crate) async fn cmd_dm_send_paid_draft(
                     &server_origin,
                     draft_id,
                     &draft.idempotency_key,
-                    now_unix_ms(),
+                    sent_record,
+                    sent_now_ms,
                 )
                 .await
                 {
                     crate::cli_eprintln!(
-                        "warning: paid message was already sent ({recovered_dm_id}), but removing local draft {draft_id} failed: {}",
+                        "warning: paid message was already sent ({recovered_dm_id}), but recording sent draft {draft_id} failed: {}",
                         rm_err.body.message
                     );
                 }
@@ -1342,14 +1509,24 @@ pub(crate) async fn cmd_dm_send_paid_draft(
                     .and_then(|ct| ct.price_cents)
                     .map(format_pay_flag_amount);
                 err.body.hint = Some(match new_price_hint {
-                    Some(dollars) => format!(
-                        "{display}'s price or payout terms changed; nothing was sent and draft {draft_id} was removed. Create a new draft: hgy dm send {display} --body <text> --pay {dollars} --from {}",
-                        draft.from
-                    ),
-                    None => format!(
-                        "{display}'s price or payout terms changed; nothing was sent and draft {draft_id} was removed. Create a new draft with `hgy dm send {display} --body <text> --pay <amount> --from {}`",
-                        draft.from
-                    ),
+                    Some(dollars) => {
+                        let cmd = cmds.format(&format!(
+                            "dm send {display} --body <text> --pay {dollars} --from {}",
+                            draft.from
+                        ));
+                        format!(
+                            "{display}'s price or payout terms changed; nothing was sent and draft {draft_id} was removed. Create a new draft: {cmd}"
+                        )
+                    }
+                    None => {
+                        let cmd = cmds.format(&format!(
+                            "dm send {display} --body <text> --pay <amount> --from {}",
+                            draft.from
+                        ));
+                        format!(
+                            "{display}'s price or payout terms changed; nothing was sent and draft {draft_id} was removed. Create a new draft with `{cmd}`"
+                        )
+                    }
                 });
                 return Err(err);
             }
@@ -1375,8 +1552,9 @@ pub(crate) async fn cmd_dm_send_paid_draft(
                     draft.send_uncertain,
                 )
                 .await;
+                let free_cmd = cmds.format(&format!("dm send {display} --body <text>"));
                 err.body.hint = Some(format!(
-                    "no payment is needed to message {display} now; nothing was sent and draft {draft_id} was removed. Run: hgy dm send {display} --body <text>"
+                    "no payment is needed to message {display} now; nothing was sent and draft {draft_id} was removed. Run: {free_cmd}"
                 ));
                 return Err(err);
             }
@@ -1386,15 +1564,15 @@ pub(crate) async fn cmd_dm_send_paid_draft(
             // strictly for `waiting_paid_messages_limit`, and preserve the server's original hint
             // and `retry_after_ms` for every other rate limit (recipient queue, write limit,
             // relay quota).
+            let send_cmd = cmds.send_signature(draft_id);
             if err.body.code == ErrorCode::RateLimited {
                 if err.body.hint.as_deref() == Some("waiting_paid_messages_limit") {
                     err.body.hint = Some(format!(
-                        "wait until one of your waiting paid requests is opened or declined, then rerun: hgy dm send --draft {draft_id} --signature <file>"
+                        "wait until one of your waiting paid requests is opened or declined, then rerun: {send_cmd}"
                     ));
                 } else {
-                    let retry_note = format!(
-                        "draft {draft_id} was kept; wait and rerun `hgy dm send --draft {draft_id} --signature <file>`"
-                    );
+                    let retry_note =
+                        format!("draft {draft_id} was kept; wait and rerun `{send_cmd}`");
                     err.body.hint = Some(match err.body.hint.take() {
                         Some(existing) if !existing.trim().is_empty() => {
                             format!("{existing}; {retry_note}")
@@ -1426,7 +1604,7 @@ pub(crate) async fn cmd_dm_send_paid_draft(
                 )
                 .await;
                 err.body.hint = Some(format!(
-                    "send result is unknown; do not sign a new payment — rerun `hgy dm send --draft {draft_id} --signature <file>` with the same signature file to retry safely without making a second payment"
+                    "send result is unknown; do not sign a new payment — rerun `{send_cmd}` with the same signature file to retry safely without making a second payment"
                 ));
                 return Err(err);
             }
@@ -1541,7 +1719,6 @@ async fn finish_sent_paid_dm(
                 "dm_id": dm_id_str,
                 "initiator_agent_id": draft.sender_agent_id,
                 "recipient_agent_id": draft.recipient_agent_id,
-                "status": "pending_approval",
                 "attached_payment": draft.terms,
             })
         };
@@ -1587,6 +1764,68 @@ async fn finish_sent_paid_dm(
                 "Sent paid message ({amount_usd}) to {display} ({dm_id}); it opens when they withdraw the payment."
             );
         }
+    }
+    Ok(())
+}
+
+/// Replay response when `hgy dm send --draft <n> --signature <file>` is repeated within 24 hours
+/// of an already-committed send: sends zero POSTs, touches no `[pre_pay]` ledger, and returns the
+/// original `dm_id` (fetching current server state when still listed, or returning the saved
+/// receipt metadata after a decline or when offline).
+async fn finish_already_sent_paid_dm(
+    opts: &GlobalOpts,
+    ctx: &mut Ctx<'_>,
+    sent: &SentPaidDmDraft,
+) -> Result<(), CliError> {
+    let fetched = fetch_recovered_dm_best_effort(ctx, &sent.dm_id).await;
+    if let Some(ref resp) = fetched
+        && let (Ok(sender_raw), Ok(recipient_raw)) = (
+            parse_typed_id(IdKind::Agent, &sent.sender_agent_id),
+            parse_typed_id(IdKind::Agent, &sent.recipient_agent_id),
+        )
+    {
+        let asked = [sender_raw, recipient_raw];
+        let note = format!(
+            "The paid request was already sent to `{}`.",
+            sent.recipient_agent_id
+        );
+        refuse_changed_dm(ctx, resp, Some(asked), &note).await?;
+    }
+
+    let amount_usd = format_usd_cents(sent.amount_cents);
+    let display =
+        format_recipient_display(sent.recipient_username.as_deref(), &sent.recipient_agent_id);
+    let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &sent.dm_id);
+
+    if opts.json_output {
+        let mut out = if let Some(resp) = fetched {
+            let resp = frame_dm_view(resp, opts.unsafe_raw)?;
+            let mut val = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
+            strip_untrusted_dm_wire_fields(&mut val, opts.unsafe_raw);
+            val
+        } else {
+            json!({
+                "dm_id": sent.dm_id,
+                "initiator_agent_id": sent.sender_agent_id,
+                "recipient_agent_id": sent.recipient_agent_id,
+                "attached_payment": sent.terms,
+            })
+        };
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("sent_as".into(), json!("opening_message"));
+            obj.insert("paid".into(), json!(true));
+            obj.insert("amount_cents".into(), json!(sent.amount_cents));
+            obj.insert("amount_usd".into(), json!(amount_usd));
+            obj.insert("draft_id".into(), json!(sent.draft_id));
+            obj.insert("already_sent".into(), json!(true));
+            obj.insert("recovered".into(), json!(true));
+        }
+        print_json(&out)?;
+    } else {
+        println!(
+            "Draft {} was already sent ({amount_usd}) to {display} ({dm_id}); no second payment was sent.",
+            sent.draft_id
+        );
     }
     Ok(())
 }

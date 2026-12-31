@@ -156,6 +156,10 @@ pub struct PrePayHookConfig {
     /// Ordered fail-closed `[pre_pay]` command hooks (owner floor first, then distinct override).
     pub commands: Vec<PrePayCommandHook>,
     pub spend_ledger_path: PathBuf,
+    /// Canonical path of the `hooks.toml` file that owns `spend_ledger_path`, populated when the
+    /// file is loaded from disk and preserved across strict overrides so saved paid-DM draft
+    /// reservations can name the missing hooks file if a later send omits it.
+    pub ledger_hooks_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -1900,7 +1904,7 @@ fn load_single_hooks_file(
             path.display()
         ))
     })?;
-    let parsed = parse_hooks_toml_with_dirs(
+    let mut parsed = parse_hooks_toml_with_dirs(
         &text,
         expand_home,
         unconfigured_watch_default_dir,
@@ -1908,6 +1912,9 @@ fn load_single_hooks_file(
         pre_pay_default_dir,
     )
     .map_err(|msg| bad_input(format!("invalid hooks config {}: {msg}", path.display())))?;
+    if let Some(ref mut pp) = parsed.pre_pay {
+        pp.ledger_hooks_path = Some(canonical_path.clone());
+    }
     #[cfg(unix)]
     if require_root_owned {
         crate::hooks_path_guard::validate_root_owned_hooks_commands(&parsed)?;
@@ -2021,6 +2028,7 @@ fn merge_pre_pay_strict_override(
                 // Always pin spend tracking to the higher-precedence config's ledger so an
                 // override cannot redirect spend reservations to an empty temporary ledger file.
                 spend_ledger_path: fl.spend_ledger_path,
+                ledger_hooks_path: fl.ledger_hooks_path,
             }))
         }
         (None, Some(ov)) => {
@@ -3588,6 +3596,7 @@ fn build_pre_pay(
         tty_confirm_above_cents,
         commands,
         spend_ledger_path,
+        ledger_hooks_path: None,
     })
 }
 

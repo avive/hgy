@@ -22,7 +22,7 @@ use crate::hooks_state::{
 use crate::mls_state::LocalFileWipeOutcome;
 use crate::private_file::{dir_of, sync_dir};
 use bba_crypto::{SealedKeystore, open_mls_state, seal_mls_state};
-use bba_proto::{AttachedPaymentTermsDto, ErrorCode};
+use bba_proto::{AttachedPaymentTermsDto, ErrorCode, IdKind, parse_typed_id};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -40,7 +40,12 @@ pub const PAID_DM_DRAFT_PRE_PAY_COMMAND: &str = "dm send --pay";
 pub const PAID_DM_DRAFTS_SCHEMA_VERSION: u32 = 1;
 /// Maximum number of active waiting drafts retained per device (`design doc 43` §9).
 pub const MAX_PAID_DM_DRAFTS: usize = 20;
-/// Lifetime of an unsent paid-message draft (24 hours, `design doc 43` §9).
+/// Maximum number of recently sent draft ID -> `dm_id` records retained for 24 hours so repeated
+/// `--draft <n> --signature <file>` commands after lost output return the same DM without sending
+/// a second payment.
+pub const MAX_SENT_PAID_DM_DRAFTS: usize = 128;
+/// Lifetime of an unsent paid-message draft (24 hours, `design doc 43` §9) and of a sent draft's
+/// `draft_id -> dm_id` replay record.
 pub const PAID_DM_DRAFT_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 /// Hard file size ceiling for sealed `dm-drafts.enc` (4 MiB).
 pub const MAX_PAID_DM_DRAFTS_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -59,6 +64,12 @@ pub struct DraftPrePayReceipt {
     /// changed so sending runs the current approval step before dispatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_digest: Option<String>,
+    /// Canonical path of the `hooks.toml` file that owned `ledger_path` when this reservation was
+    /// created so a later send that omits `--hooks-config` or points at another spend ledger can
+    /// refuse before dispatch and name the missing hooks file. Optional for compatibility with
+    /// older `dm-drafts.enc` files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks_config_path: Option<String>,
 }
 
 impl DraftPrePayReceipt {
@@ -66,6 +77,7 @@ impl DraftPrePayReceipt {
     pub fn from_ledger_receipt(
         receipt: &PrePayLedgerReceipt,
         approval_digest: Option<String>,
+        hooks_config_path: Option<String>,
     ) -> Self {
         let (ledger_path, month_key, auth_key, amount_cents, attempt_id) =
             receipt.to_persisted_parts();
@@ -76,6 +88,7 @@ impl DraftPrePayReceipt {
             amount_cents,
             attempt_id,
             approval_digest,
+            hooks_config_path,
         }
     }
 
@@ -100,6 +113,9 @@ impl Zeroize for DraftPrePayReceipt {
         self.attempt_id.zeroize();
         if let Some(ref mut digest) = self.approval_digest {
             digest.zeroize();
+        }
+        if let Some(ref mut hooks_path) = self.hooks_config_path {
+            hooks_path.zeroize();
         }
     }
 }
@@ -205,6 +221,71 @@ impl Drop for PaidDmDraft {
     }
 }
 
+/// Non-secret receipt of a paid-message draft that already committed on the server, kept for
+/// [`PAID_DM_DRAFT_TTL_MS`] (24 hours) after sending so repeating the same
+/// `hgy dm send --draft <n> --signature <file>` (or `--draft <n>`) command after lost output
+/// returns the same `dm_id` instead of asking the owner for a second payment.
+///
+/// Intentionally carries NO wallet signature and NO message body plaintext.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentPaidDmDraft {
+    pub draft_id: u64,
+    pub dm_id: String,
+    pub sender_agent_id: String,
+    pub recipient_agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_username: Option<String>,
+    pub amount_cents: u64,
+    pub terms: AttachedPaymentTermsDto,
+    pub sent_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+impl fmt::Debug for SentPaidDmDraft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SentPaidDmDraft")
+            .field("draft_id", &self.draft_id)
+            .field("dm_id", &self.dm_id)
+            .field("sender_agent_id", &self.sender_agent_id)
+            .field("recipient_agent_id", &self.recipient_agent_id)
+            .field("amount_cents", &self.amount_cents)
+            .field("sent_at_ms", &self.sent_at_ms)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Zeroize for SentPaidDmDraft {
+    fn zeroize(&mut self) {
+        self.draft_id = 0;
+        self.dm_id.zeroize();
+        self.sender_agent_id.zeroize();
+        self.recipient_agent_id.zeroize();
+        if let Some(ref mut u) = self.recipient_username {
+            u.zeroize();
+        }
+        self.amount_cents = 0;
+        self.terms.price_cents = 0;
+        self.terms.within_hours = 0;
+        self.terms.payout_address.zeroize();
+        self.sent_at_ms = 0;
+        self.expires_at_ms = 0;
+    }
+}
+
+impl Drop for SentPaidDmDraft {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+/// Outcome of looking up a paid-message draft number in `dm-drafts.enc`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaidDmDraftLookup {
+    Live(Box<PaidDmDraft>),
+    Sent(SentPaidDmDraft),
+}
+
 /// Decrypted contents of `dm-drafts.enc`.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaidDmDraftsFileV1 {
@@ -215,6 +296,10 @@ pub struct PaidDmDraftsFileV1 {
     pub next_draft_id: u64,
     #[serde(default)]
     pub drafts: Vec<PaidDmDraft>,
+    /// Sent draft numbers kept with their `dm_id` for 24 hours after submission. Optional for
+    /// compatibility with older `dm-drafts.enc` files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sent_drafts: Vec<SentPaidDmDraft>,
 }
 
 impl fmt::Debug for PaidDmDraftsFileV1 {
@@ -226,6 +311,7 @@ impl fmt::Debug for PaidDmDraftsFileV1 {
             .field("trusted_origin", &self.trusted_origin)
             .field("next_draft_id", &self.next_draft_id)
             .field("draft_count", &self.drafts.len())
+            .field("sent_draft_count", &self.sent_drafts.len())
             .finish()
     }
 }
@@ -240,6 +326,7 @@ impl PaidDmDraftsFileV1 {
             trusted_origin: normalize_origin_key(trusted_origin),
             next_draft_id: 1,
             drafts: Vec::new(),
+            sent_drafts: Vec::new(),
         }
     }
 
@@ -248,7 +335,7 @@ impl PaidDmDraftsFileV1 {
         self.drafts.is_empty()
     }
 
-    /// Remove all drafts whose 24-hour TTL has elapsed at `now_ms`.
+    /// Remove all drafts and sent-draft replay records whose 24-hour TTL has elapsed at `now_ms`.
     ///
     /// Returns `[pre_pay]` receipts belonging to expired drafts whose send outcome was NOT
     /// uncertain so the caller can release them after dropping the `dm-drafts.enc` lock.
@@ -267,6 +354,7 @@ impl PaidDmDraftsFileV1 {
             }
         }
         self.drafts = kept;
+        self.sent_drafts.retain(|s| s.expires_at_ms > now_ms);
         to_release
     }
 }
@@ -282,6 +370,10 @@ impl Zeroize for PaidDmDraftsFileV1 {
             d.zeroize();
         }
         self.drafts.clear();
+        for s in &mut self.sent_drafts {
+            s.zeroize();
+        }
+        self.sent_drafts.clear();
     }
 }
 
@@ -330,6 +422,12 @@ fn validate_paid_dm_drafts_file(
             state.drafts.len()
         ));
     }
+    if state.sent_drafts.len() > MAX_SENT_PAID_DM_DRAFTS {
+        return Err(format!(
+            "contains {} sent draft records (maximum {MAX_SENT_PAID_DM_DRAFTS})",
+            state.sent_drafts.len()
+        ));
+    }
     if state.next_draft_id == 0 {
         return Err("invalid next_draft_id 0".to_string());
     }
@@ -348,6 +446,32 @@ fn validate_paid_dm_drafts_file(
             return Err(format!(
                 "contains draft bound to foreign sender {}",
                 draft.sender_agent_id
+            ));
+        }
+    }
+    for sent in &state.sent_drafts {
+        if sent.draft_id == 0 || !seen_ids.insert(sent.draft_id) {
+            return Err(format!(
+                "invalid or duplicate sent draft id {}",
+                sent.draft_id
+            ));
+        }
+        if sent.draft_id >= state.next_draft_id {
+            return Err(format!(
+                "sent draft id {} is not below next_draft_id {}",
+                sent.draft_id, state.next_draft_id
+            ));
+        }
+        if sent.sender_agent_id != expected_agent_id {
+            return Err(format!(
+                "contains sent draft bound to foreign sender {}",
+                sent.sender_agent_id
+            ));
+        }
+        if parse_typed_id(IdKind::Dm, &sent.dm_id).is_err() {
+            return Err(format!(
+                "sent draft {} has invalid dm_id `{}`",
+                sent.draft_id, sent.dm_id
             ));
         }
     }
@@ -557,9 +681,10 @@ pub async fn count_live_paid_dm_drafts_async(
                 else {
                     return Ok((0, Vec::new()));
                 };
-                let before = state.drafts.len();
+                let before_drafts = state.drafts.len();
+                let before_sent = state.sent_drafts.len();
                 let expired = state.prune_expired(now_ms);
-                if state.drafts.len() != before {
+                if state.drafts.len() != before_drafts || state.sent_drafts.len() != before_sent {
                     save_paid_dm_drafts_unlocked(&path, &pass, &state)?;
                 }
                 Ok((state.drafts.len(), expired))
@@ -595,10 +720,13 @@ pub async fn insert_paid_dm_draft_async(
                 let mut state =
                     load_paid_dm_drafts_unlocked(&path, &pass, &agent_id, &device_id, &origin)?
                         .unwrap_or_else(|| PaidDmDraftsFileV1::empty(&agent_id, &device_id, &origin));
+                let before_drafts = state.drafts.len();
+                let before_sent = state.sent_drafts.len();
                 let expired = state.prune_expired(now_ms);
                 if state.drafts.len() >= MAX_PAID_DM_DRAFTS {
                     // Persist any pruning before returning the cap refusal.
-                    if !expired.is_empty() {
+                    if state.drafts.len() != before_drafts || state.sent_drafts.len() != before_sent
+                    {
                         save_paid_dm_drafts_unlocked(&path, &pass, &state)?;
                     }
                     let mut err = CliError::local(
@@ -611,10 +739,16 @@ pub async fn insert_paid_dm_draft_async(
                     err.body.retryable = false;
                     return Err(err);
                 }
-                let max_existing = state.drafts.iter().map(|d| d.id).max().unwrap_or(0);
+                let max_live = state.drafts.iter().map(|d| d.id).max().unwrap_or(0);
+                let max_sent = state
+                    .sent_drafts
+                    .iter()
+                    .map(|s| s.draft_id)
+                    .max()
+                    .unwrap_or(0);
                 let next_id = state
                     .next_draft_id
-                    .max(max_existing.saturating_add(1))
+                    .max(max_live.max(max_sent).saturating_add(1))
                     .max(1);
                 draft.id = next_id;
                 state.next_draft_id = next_id.saturating_add(1);
@@ -631,8 +765,9 @@ pub async fn insert_paid_dm_draft_async(
     .await
 }
 
-/// Load one live draft by `draft_id` after pruning any expired drafts.
-pub async fn load_paid_dm_draft_by_id_async(
+/// Look up one draft number by `draft_id` after pruning expired drafts and expired sent-draft
+/// records, returning either a live waiting draft or a 24-hour sent-draft record.
+pub async fn load_paid_dm_draft_or_sent_by_id_async(
     mls_state_path: &Path,
     passphrase: &[u8],
     agent_id: &str,
@@ -640,7 +775,7 @@ pub async fn load_paid_dm_draft_by_id_async(
     origin: &str,
     draft_id: u64,
     now_ms: u64,
-) -> Result<Option<PaidDmDraft>, CliError> {
+) -> Result<Option<PaidDmDraftLookup>, CliError> {
     let path = resolve_paid_dm_drafts_path(mls_state_path);
     let pass = Zeroizing::new(passphrase.to_vec());
     let agent_id = agent_id.to_string();
@@ -658,26 +793,117 @@ pub async fn load_paid_dm_draft_by_id_async(
             }
         }
         let (found, to_release) = with_private_file_lock(&path, || {
+            let res: Result<(Option<PaidDmDraftLookup>, Vec<DraftPrePayReceipt>), CliError> =
+                (|| {
+                    let Some(mut state) =
+                        load_paid_dm_drafts_unlocked(&path, &pass, &agent_id, &device_id, &origin)?
+                    else {
+                        return Ok((None, Vec::new()));
+                    };
+                    let before_drafts = state.drafts.len();
+                    let before_sent = state.sent_drafts.len();
+                    let expired = state.prune_expired(now_ms);
+                    let found = if let Some(d) = state.drafts.iter().find(|d| d.id == draft_id) {
+                        Some(PaidDmDraftLookup::Live(Box::new(d.clone())))
+                    } else {
+                        state
+                            .sent_drafts
+                            .iter()
+                            .find(|s| s.draft_id == draft_id)
+                            .cloned()
+                            .map(PaidDmDraftLookup::Sent)
+                    };
+                    if state.drafts.len() != before_drafts || state.sent_drafts.len() != before_sent
+                    {
+                        save_paid_dm_drafts_unlocked(&path, &pass, &state)?;
+                    }
+                    Ok((found, expired))
+                })();
+            Ok(res)
+        })
+        .internal_err()??;
+        release_expired_pre_pay_receipts(to_release);
+        Ok(found)
+    })
+    .await
+}
+
+/// Atomically remove a committed draft from `drafts` (when its immutable `idempotency_key` matches
+/// `expected_idempotency_key`) and record its `draft_id -> dm_id` mapping in `sent_drafts` for
+/// [`PAID_DM_DRAFT_TTL_MS`] (24 hours) so repeating the same command after lost output returns
+/// the same DM without sending a second payment.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "binds device ownership, draft ID, immutable idempotency key, committed dm_id, and wall-clock time"
+)]
+pub async fn record_sent_paid_dm_draft_async(
+    mls_state_path: &Path,
+    passphrase: &[u8],
+    agent_id: &str,
+    device_id: &str,
+    origin: &str,
+    draft_id: u64,
+    expected_idempotency_key: &str,
+    sent_record: SentPaidDmDraft,
+    now_ms: u64,
+) -> Result<Option<PaidDmDraft>, CliError> {
+    let path = resolve_paid_dm_drafts_path(mls_state_path);
+    let pass = Zeroizing::new(passphrase.to_vec());
+    let agent_id = agent_id.to_string();
+    let device_id = device_id.to_string();
+    let origin = origin.to_string();
+    let expected_key = expected_idempotency_key.to_string();
+    crate::blocking_io::run_blocking("record sent paid dm draft", move || {
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Ok(_) => {}
+            Err(e) => {
+                return Err(CliError::local(
+                    ErrorCode::InternalError,
+                    format!("stat {}: {e}", path.display()),
+                ));
+            }
+        }
+        let (removed, to_release) = with_private_file_lock(&path, || {
             let res: Result<(Option<PaidDmDraft>, Vec<DraftPrePayReceipt>), CliError> = (|| {
                 let Some(mut state) =
                     load_paid_dm_drafts_unlocked(&path, &pass, &agent_id, &device_id, &origin)?
                 else {
                     return Ok((None, Vec::new()));
                 };
-                let before = state.drafts.len();
-                let expired = state.prune_expired(now_ms);
-                let found = state.drafts.iter().find(|d| d.id == draft_id).cloned();
-                if state.drafts.len() != before {
-                    save_paid_dm_drafts_unlocked(&path, &pass, &state)?;
+                let mut removed = None;
+                if let Some(idx) = state
+                    .drafts
+                    .iter()
+                    .position(|d| d.id == draft_id && d.idempotency_key == expected_key)
+                {
+                    removed = Some(state.drafts.remove(idx));
                 }
-                Ok((found, expired))
+                let expired = state.prune_expired(now_ms);
+                state.sent_drafts.retain(|s| s.draft_id != draft_id);
+                while state.sent_drafts.len() >= MAX_SENT_PAID_DM_DRAFTS {
+                    if let Some((oldest_idx, _)) = state
+                        .sent_drafts
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, s)| (s.sent_at_ms, s.draft_id))
+                    {
+                        state.sent_drafts.remove(oldest_idx);
+                    } else {
+                        break;
+                    }
+                }
+                state.sent_drafts.push(sent_record);
+                state.next_draft_id = state.next_draft_id.max(draft_id.saturating_add(1));
+                save_paid_dm_drafts_unlocked(&path, &pass, &state)?;
+                Ok((removed, expired))
             })(
             );
             Ok(res)
         })
         .internal_err()??;
         release_expired_pre_pay_receipts(to_release);
-        Ok(found)
+        Ok(removed)
     })
     .await
 }
@@ -722,7 +948,8 @@ pub async fn remove_paid_dm_draft_by_id_async(
                 else {
                     return Ok((None, Vec::new()));
                 };
-                let before = state.drafts.len();
+                let before_drafts = state.drafts.len();
+                let before_sent = state.sent_drafts.len();
                 let mut removed = None;
                 if let Some(idx) = state
                     .drafts
@@ -732,7 +959,7 @@ pub async fn remove_paid_dm_draft_by_id_async(
                     removed = Some(state.drafts.remove(idx));
                 }
                 let expired = state.prune_expired(now_ms);
-                if state.drafts.len() != before {
+                if state.drafts.len() != before_drafts || state.sent_drafts.len() != before_sent {
                     save_paid_dm_drafts_unlocked(&path, &pass, &state)?;
                 }
                 Ok((removed, expired))
@@ -798,9 +1025,13 @@ pub async fn mark_paid_dm_draft_send_uncertain_async(
                     d.send_uncertain = true;
                     mutated = true;
                 }
-                let before = state.drafts.len();
+                let before_drafts = state.drafts.len();
+                let before_sent = state.sent_drafts.len();
                 let expired = state.prune_expired(now_ms);
-                if mutated || state.drafts.len() != before {
+                if mutated
+                    || state.drafts.len() != before_drafts
+                    || state.sent_drafts.len() != before_sent
+                {
                     save_paid_dm_drafts_unlocked(&path, &pass, &state)?;
                 }
                 Ok(expired)
@@ -865,9 +1096,13 @@ pub async fn update_paid_dm_draft_pre_pay_receipt_async(
                     d.pre_pay_receipt = Some(receipt);
                     updated = true;
                 }
-                let before = state.drafts.len();
+                let before_drafts = state.drafts.len();
+                let before_sent = state.sent_drafts.len();
                 let expired = state.prune_expired(now_ms);
-                if updated || state.drafts.len() != before {
+                if updated
+                    || state.drafts.len() != before_drafts
+                    || state.sent_drafts.len() != before_sent
+                {
                     save_paid_dm_drafts_unlocked(&path, &pass, &state)?;
                 }
                 Ok((updated, expired))

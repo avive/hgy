@@ -1832,12 +1832,20 @@ pub async fn check_pre_pay_guardrail_with_extra(
         extra_hook_fields,
     )
     .await?
-    .map(|(receipt, _)| receipt))
+    .map(|reserved| reserved.receipt))
 }
 
-/// Like [`check_pre_pay_guardrail_with_extra`], also returning [`pre_pay_approval_digest`] for the
-/// active merged `[pre_pay]` settings so multi-step local drafts can detect later approval policy
-/// changes before dispatch.
+/// Result of creating a fresh `[pre_pay]` spend-ledger reservation, bundling the ledger receipt,
+/// approval settings digest, and owning `hooks.toml` path for paid-DM drafts.
+pub(crate) struct ReservedPrePay {
+    pub receipt: PrePayLedgerReceipt,
+    pub approval_digest: String,
+    pub hooks_config_path: Option<String>,
+}
+
+/// Like [`check_pre_pay_guardrail_with_extra`], also returning [`pre_pay_approval_digest`] and the
+/// owning `hooks.toml` path for the active merged `[pre_pay]` settings so multi-step local drafts
+/// can detect later approval policy changes or a missing `--hooks-config` file before dispatch.
 #[allow(
     clippy::too_many_arguments,
     reason = "pre_pay guardrail binds CLI options, command label, target, verified amount/asset/pay_to, authorization key, and hook metadata"
@@ -1851,7 +1859,7 @@ pub(crate) async fn check_pre_pay_guardrail_with_extra_and_digest(
     pay_to: &str,
     auth_key: &str,
     extra_hook_fields: Option<&serde_json::Map<String, Value>>,
-) -> Result<Option<(PrePayLedgerReceipt, String)>, CliError> {
+) -> Result<Option<ReservedPrePay>, CliError> {
     let Some(cfg) = load_hooks_config_for_opts_inner_async(opts, false).await? else {
         return Ok(None);
     };
@@ -1924,7 +1932,15 @@ pub(crate) async fn check_pre_pay_guardrail_with_extra_and_digest(
         reserve_now_ms,
     )
     .await?;
-    Ok(Some((receipt, approval_digest)))
+    let hooks_config_path = pp
+        .ledger_hooks_path
+        .as_ref()
+        .map(|p| p.display().to_string());
+    Ok(Some(ReservedPrePay {
+        receipt,
+        approval_digest,
+        hooks_config_path,
+    }))
 }
 
 /// Active `[pre_pay]` state resolved for a saved paid-DM draft right before Mode 3 dispatch.
@@ -1934,16 +1950,88 @@ pub(crate) struct ActivePaidDraftPrePay {
     /// `approval_digest` onto `dm-drafts.enc` before sending so later retries do not repeat
     /// approval unless `[pre_pay]` approval settings change again.
     pub updated_approval_digest: Option<String>,
+    /// Canonical path of the `hooks.toml` file that owns `receipt`'s spend ledger, persisted on
+    /// `dm-drafts.enc` whenever `updated_approval_digest` is saved.
+    pub hooks_config_path: Option<String>,
     /// `true` strictly when this call created a new spend-ledger reservation (so persisting the
     /// draft fails safely by releasing the new reservation, while a reused pending hold is never
     /// released on local draft write errors).
     pub created_here: bool,
 }
 
+/// Compare two spend-ledger paths without blocking async worker threads, falling back to
+/// canonicalized parent + filename when raw paths differ (e.g., `/tmp` vs `/private/tmp`).
+pub(crate) async fn same_ledger_path_async(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let a = a.to_path_buf();
+    let b = b.to_path_buf();
+    crate::blocking_io::run_blocking("compare spend ledger paths", move || {
+        let norm = |p: &Path| -> Option<(std::path::PathBuf, std::ffi::OsString)> {
+            let file_name = p.file_name()?.to_os_string();
+            let parent = p
+                .parent()
+                .filter(|d| !d.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let canon_parent = std::fs::canonicalize(parent).ok()?;
+            Some((canon_parent, file_name))
+        };
+        Ok(matches!((norm(&a), norm(&b)), (Some(x), Some(y)) if x == y))
+    })
+    .await
+    .unwrap_or(false)
+}
+
+fn missing_saved_pre_pay_hooks_error(
+    draft_id: u64,
+    saved: &crate::paid_dm_drafts::DraftPrePayReceipt,
+    active_ledger: Option<&Path>,
+) -> CliError {
+    let message = match (saved.hooks_config_path.as_deref(), active_ledger) {
+        (Some(hp), None) => format!(
+            "paid-message draft {draft_id} has a saved [pre_pay] reservation from `{hp}` (ledger `{}`), but no [pre_pay] configuration is active; nothing was sent",
+            saved.ledger_path
+        ),
+        (None, None) => format!(
+            "paid-message draft {draft_id} has a saved [pre_pay] reservation in ledger `{}`, but no [pre_pay] configuration is active; nothing was sent",
+            saved.ledger_path
+        ),
+        (Some(hp), Some(other)) => format!(
+            "paid-message draft {draft_id} has a saved [pre_pay] reservation from `{hp}` (ledger `{}`), but the active [pre_pay] uses a different spend ledger (`{}`); nothing was sent",
+            saved.ledger_path,
+            other.display()
+        ),
+        (None, Some(other)) => format!(
+            "paid-message draft {draft_id} has a saved [pre_pay] reservation in ledger `{}`, but the active [pre_pay] uses a different spend ledger (`{}`); nothing was sent",
+            saved.ledger_path,
+            other.display()
+        ),
+    };
+    let hint = match saved.hooks_config_path.as_deref() {
+        Some(hp) => format!(
+            "rerun with `--hooks-config {}` (or set HGY_HOOKS_CONFIG) so the payment confirms against the original [pre_pay] spend ledger",
+            crate::cli_app::posix_shell_quote_if_needed(hp)
+        ),
+        None => format!(
+            "rerun with `--hooks-config <file>` (or set HGY_HOOKS_CONFIG) for the hooks file that uses spend ledger `{}`",
+            saved.ledger_path
+        ),
+    };
+    let mut err = CliError::local(ErrorCode::LocalPolicyBlocked, message).with_hint(hint);
+    err.body.retryable = false;
+    err
+}
+
 /// Enforce THIS host's active `[pre_pay]` caps, approval policy, and spend-ledger reservation
 /// strictly BEFORE dispatching a saved paid-DM draft (`hgy dm send --draft <n> --signature <file|->`).
 ///
-/// - When this host has no `[pre_pay]` section configured, returns `Ok(None)`.
+/// - When `saved_receipt` is `Some` (the draft reserved spend under `[pre_pay]` when created) and
+///   this invocation finds no `[pre_pay]` section OR a different `spend_ledger_path`, fails closed
+///   with `LOCAL_POLICY_BLOCKED` (exit `4`) naming the missing hooks file, sending nothing and
+///   leaving the draft and reservation intact.
+/// - When `saved_receipt` is `None` and this host has no `[pre_pay]` section configured, returns
+///   `Ok(None)`.
 /// - Always enforces `max_single_tx_usdc_cents` and (for every pending hold, including uncertain
 ///   retries) `max_monthly_usdc_cents` before touching the network; on refusal nothing is sent and
 ///   any existing hold and draft stay untouched.
@@ -1956,7 +2044,7 @@ pub(crate) struct ActivePaidDraftPrePay {
 ///   a second active attempt, and return `updated_approval_digest = Some(...)` so the caller saves
 ///   the new digest in the draft before dispatch.
 /// - When no reservation exists in this host's active ledger (e.g., the owner turned on `[pre_pay]`
-///   or configured a different spend ledger after the draft was made), runs the ordinary
+///   after an unguarded draft was made), runs the ordinary
 ///   [`check_pre_pay_guardrail_with_extra_and_digest`] flow once under
 ///   `PAID_DM_DRAFT_PRE_PAY_COMMAND` and returns `created_here = true`.
 #[allow(
@@ -1965,6 +2053,7 @@ pub(crate) struct ActivePaidDraftPrePay {
 )]
 pub(crate) async fn ensure_paid_draft_pre_pay_for_send(
     opts: &GlobalOpts,
+    draft_id: u64,
     target: &str,
     amount_cents: u64,
     asset: &str,
@@ -1974,11 +2063,31 @@ pub(crate) async fn ensure_paid_draft_pre_pay_for_send(
     saved_receipt: Option<&crate::paid_dm_drafts::DraftPrePayReceipt>,
 ) -> Result<Option<ActivePaidDraftPrePay>, CliError> {
     let Some(cfg) = load_hooks_config_for_opts_inner_async(opts, false).await? else {
+        if let Some(saved) = saved_receipt {
+            return Err(missing_saved_pre_pay_hooks_error(draft_id, saved, None));
+        }
         return Ok(None);
     };
     let Some(ref pp) = cfg.pre_pay else {
+        if let Some(saved) = saved_receipt {
+            return Err(missing_saved_pre_pay_hooks_error(draft_id, saved, None));
+        }
         return Ok(None);
     };
+    if let Some(saved) = saved_receipt
+        && !same_ledger_path_async(
+            Path::new(&saved.ledger_path),
+            pp.spend_ledger_path.as_path(),
+        )
+        .await
+    {
+        return Err(missing_saved_pre_pay_hooks_error(
+            draft_id,
+            saved,
+            Some(pp.spend_ledger_path.as_path()),
+        ));
+    }
+
     let command = crate::paid_dm_drafts::PAID_DM_DRAFT_PRE_PAY_COMMAND;
     if let Some(max_single) = pp.max_single_tx_usdc_cents
         && amount_cents > max_single
@@ -1992,9 +2101,11 @@ pub(crate) async fn ensure_paid_draft_pre_pay_for_send(
     }
 
     let current_digest = pre_pay_approval_digest(pp);
-    let saved_matching = saved_receipt.filter(|r| {
-        r.auth_key == auth_key && Path::new(&r.ledger_path) == pp.spend_ledger_path.as_path()
-    });
+    let active_hooks_path = pp
+        .ledger_hooks_path
+        .as_ref()
+        .map(|p| p.display().to_string());
+    let saved_matching = saved_receipt.filter(|r| r.auth_key == auth_key);
     let saved_attempt_id = saved_matching.map(|r| r.attempt_id.clone());
     let saved_approval_digest = saved_matching.and_then(|r| r.approval_digest.as_deref());
 
@@ -2014,6 +2125,7 @@ pub(crate) async fn ensure_paid_draft_pre_pay_for_send(
             Ok(Some(ActivePaidDraftPrePay {
                 receipt,
                 updated_approval_digest: None,
+                hooks_config_path: active_hooks_path,
                 created_here: false,
             }))
         }
@@ -2025,6 +2137,7 @@ pub(crate) async fn ensure_paid_draft_pre_pay_for_send(
                 return Ok(Some(ActivePaidDraftPrePay {
                     receipt,
                     updated_approval_digest: None,
+                    hooks_config_path: active_hooks_path,
                     created_here: false,
                 }));
             }
@@ -2048,6 +2161,7 @@ pub(crate) async fn ensure_paid_draft_pre_pay_for_send(
             Ok(Some(ActivePaidDraftPrePay {
                 receipt,
                 updated_approval_digest: Some(current_digest),
+                hooks_config_path: active_hooks_path,
                 created_here: false,
             }))
         }
@@ -2055,7 +2169,7 @@ pub(crate) async fn ensure_paid_draft_pre_pay_for_send(
             let mut extra = serde_json::Map::new();
             extra.insert("kind".into(), json!("payment_commitment"));
             extra.insert("valid_before".into(), json!(valid_before));
-            let Some((receipt, approval_digest)) = check_pre_pay_guardrail_with_extra_and_digest(
+            let Some(reserved) = check_pre_pay_guardrail_with_extra_and_digest(
                 opts,
                 command,
                 target,
@@ -2070,8 +2184,9 @@ pub(crate) async fn ensure_paid_draft_pre_pay_for_send(
                 return Ok(None);
             };
             Ok(Some(ActivePaidDraftPrePay {
-                receipt,
-                updated_approval_digest: Some(approval_digest),
+                receipt: reserved.receipt,
+                updated_approval_digest: Some(reserved.approval_digest),
+                hooks_config_path: reserved.hooks_config_path,
                 created_here: true,
             }))
         }

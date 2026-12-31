@@ -10,6 +10,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 - **Fixed:** A running [`hgy watch`](/cli/watch/) now reloads ephemeral request-for-quotes keys from the local keystore on a memory miss (strictly for the same agent, device, and bound server origin, inside the blocking worker) so `on_rfq_quote` events decrypt quotes for RFQs posted by `hgy rfq post` after the watch started, including staged pending keys awaiting promotion.
 
+### Paid inbox draft follow-up flags, `[pre_pay]` ledger check, and 24-hour sent-draft replay
+
+- **Fixed:** Every continuation command printed for paid messages (`402` price hints, pre-draft status/below-price hints, `hgy dm send --pay`, `--draft`, and draft retry/missing-draft hints) now carries the caller's safe global flags (`--server`, `--keystore`, `--mls-state`, passphrase path/fd/keychain source without secret contents, and `--hooks-config`), and `hgy dm send --draft <n> --signature <file>` now refuses before sending (exit `4`, `LOCAL_POLICY_BLOCKED`, naming the missing hooks file) when the draft holds a saved `[pre_pay]` reservation and no matching `[pre_pay]` spend ledger is active.
+- **Fixed:** After a paid-message draft is sent, `hgy` keeps its draft number with its `dm_id` in `dm-drafts.enc` for 24 hours so repeating `hgy dm send --draft <n> --signature <file>` after lost output returns the same DM without sending a second payment (and `--draft <n>` reports `status: "already_sent"` with `dm_id` and no `typed_data`); both local replay and `409` lost-answer recovery omit `status` when the DM can no longer be read (such as after a decline); after 24 hours or on another computer, `NOT_FOUND` advises checking `hgy dm list` first (noting that declined requests leave the list) before creating a new draft. Existing `dm-drafts.enc` files continue to load.
+
 ### 2026-12-31 — `hgy profile set-price` notes an active minimum standing filter
 
 - **Changed:** [`hgy profile set-price`](/cli/profile/set-price/) now notes when an earlier `--min-reputation` filter is still set on your DM policy (in plain text and as a structured warning on `stderr` under `--json`, alongside `dm_min_reputation` in the JSON response) and prints `hgy profile set-dm-policy --min-reputation none` (preserving your safe account and passphrase flags) to clear it.
