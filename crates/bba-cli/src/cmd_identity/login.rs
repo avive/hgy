@@ -9,6 +9,7 @@ use super::{
 };
 use crate::cli_app::next_guarded_option_value;
 use crate::client::{ApiRequest, CliError};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_pre_send_hook_with_timeout_cap_timed, now_unix_ms};
@@ -145,9 +146,11 @@ struct ExpectedRequest<'a> {
 #[derive(Clone, Copy)]
 struct AttemptTimeoutCtx<'a> {
     shown_target: Option<&'a str>,
+    retry_login: Option<(VerifiedIdentityKind, &'a str, bool)>,
     attempt_id: Option<&'a str>,
     approve: bool,
     last_post_uncertain: bool,
+    cmd_globals: &'a ResolvedCommandGlobals,
 }
 
 fn scoped_request_timeout(remaining: Duration) -> Duration {
@@ -195,6 +198,7 @@ fn is_provider_not_configured(err: &CliError) -> bool {
 fn clear_provider_not_configured_uncertainty(
     mut err: CliError,
     target_hint: Option<(VerifiedIdentityKind, &str)>,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> CliError {
     if is_provider_not_configured(&err) {
         err.delivery_uncertain = false;
@@ -205,8 +209,9 @@ fn clear_provider_not_configured_uncertainty(
             None => Some("<name>"),
         };
         if let Some(name) = post_target {
+            let post_cmd = cmd_globals.format_cmd(&format!("identity post x --account {name}"));
             err.body.message = format!(
-                "{}; verify with `hgy identity post x --account {name}`",
+                "{}; verify with `{post_cmd}`",
                 err.body.message.trim_end_matches(['.', ';', ' '])
             );
         }
@@ -214,13 +219,17 @@ fn clear_provider_not_configured_uncertainty(
     err
 }
 
-fn parse_site_kind_arg(raw: &str) -> Result<VerifiedIdentityKind, CliError> {
+fn parse_site_kind_arg(
+    raw: &str,
+    cmd_globals: &ResolvedCommandGlobals,
+) -> Result<VerifiedIdentityKind, CliError> {
     screen_outbound_arg(raw)?;
     let lower = raw.trim().to_ascii_lowercase();
     if lower == "domain" {
-        return Err(bad_input(
-            "site login applies to social accounts (for example `x`); verify a domain with `hgy identity domain <domain>`",
-        ));
+        return Err(bad_input(format!(
+            "site login applies to social accounts (for example `x`); verify a domain with `{}`",
+            cmd_globals.format_cmd("identity domain <domain>")
+        )));
     }
     VerifiedIdentityKind::from_wire(&lower)
         .filter(|k| k.is_site_account())
@@ -334,6 +343,7 @@ fn status_terminal_error(
     attempt_id: &str,
     st: &IdentityLoginStatusResponseDto,
     approve: bool,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> CliError {
     match st.state {
         IdentityLoginState::Refused => {
@@ -396,11 +406,13 @@ fn status_terminal_error(
         IdentityLoginState::Waiting => {
             let msg = if approve {
                 format!(
-                    "login attempt `{attempt_id}` is still waiting for browser confirmation; ask your owner to finish signing in or run `hgy identity login --wait`"
+                    "login attempt `{attempt_id}` is still waiting for browser confirmation; ask your owner to finish signing in, then run `{}`",
+                    cmd_globals.format_cmd(&format!("identity approve {attempt_id}"))
                 )
             } else {
                 format!(
-                    "login attempt `{attempt_id}` is still waiting for browser confirmation; turn it down with `hgy identity refuse {attempt_id}` once confirmed, or let it expire after 15 minutes"
+                    "login attempt `{attempt_id}` is still waiting for browser confirmation; turn it down with `{}` once confirmed, or let it expire after 15 minutes",
+                    cmd_globals.format_cmd(&format!("identity refuse {attempt_id}"))
                 )
             };
             let mut err = CliError::local(ErrorCode::Conflict, msg).with_hint("waiting");
@@ -632,14 +644,17 @@ async fn revalidate_keystore_identity(
 fn budget_timeout_error(ctx: AttemptTimeoutCtx<'_>) -> CliError {
     let AttemptTimeoutCtx {
         shown_target,
+        retry_login,
         attempt_id,
         approve,
         last_post_uncertain: delivery_uncertain,
+        cmd_globals,
     } = ctx;
+    let list_cmd = cmd_globals.format_cmd("identity list");
     let msg = if delivery_uncertain {
         match (approve, attempt_id) {
             (true, Some(id)) => format!(
-                "approval request for attempt `{id}` exceeded wait budget after an uncertain server response; check `hgy identity list` before retrying"
+                "approval request for attempt `{id}` exceeded wait budget after an uncertain server response; check `{list_cmd}` before retrying"
             ),
             (true, None) => {
                 "site login start exceeded wait budget after an uncertain server response"
@@ -680,24 +695,63 @@ fn budget_timeout_error(ctx: AttemptTimeoutCtx<'_>) -> CliError {
         CliError::local(ErrorCode::ServiceUnavailable, msg).with_hint(if delivery_uncertain {
             match (approve, attempt_id) {
                 (true, Some(id)) => {
-                    format!("run `hgy identity list` or `hgy identity approve {id}`")
+                    format!(
+                        "run `{list_cmd}` or `{}`",
+                        cmd_globals.format_cmd(&format!("identity approve {id}"))
+                    )
                 }
-                (true, None) => "run `hgy identity list` before starting a new attempt".to_string(),
-                (false, Some(id)) => format!("re-run `hgy identity refuse {id}`"),
-                (false, None) => "re-run `hgy identity refuse <attempt_id>`".to_string(),
+                (true, None) => format!("run `{list_cmd}` before starting a new attempt"),
+                (false, Some(id)) => {
+                    format!(
+                        "re-run `{}`",
+                        cmd_globals.format_cmd(&format!("identity refuse {id}"))
+                    )
+                }
+                (false, None) => {
+                    format!(
+                        "re-run `{}`",
+                        cmd_globals.format_cmd("identity refuse <attempt_id>")
+                    )
+                }
             }
         } else {
             match (approve, attempt_id) {
                 (true, Some(id)) => {
                     format!(
-                        "if your owner confirmed in the browser, run `hgy identity approve {id}`"
+                        "if your owner confirmed in the browser, run `{}`",
+                        cmd_globals.format_cmd(&format!("identity approve {id}"))
                     )
                 }
-                (true, None) => "retry `hgy identity login` with a fresh wait budget".to_string(),
-                (false, Some(id)) => {
-                    format!("retry turning down this attempt with `hgy identity refuse {id}`")
+                (true, None) => {
+                    let retry_tail = match retry_login {
+                        Some((kind, account, true)) => {
+                            format!(
+                                "identity login {} --account {account} --wait",
+                                kind.as_str()
+                            )
+                        }
+                        Some((kind, account, false)) => {
+                            format!("identity login {} --account {account}", kind.as_str())
+                        }
+                        None => "identity login <kind> --account <name> --wait".to_string(),
+                    };
+                    format!(
+                        "retry `{}` with a fresh wait budget",
+                        cmd_globals.format_cmd(&retry_tail)
+                    )
                 }
-                (false, None) => "retry with `hgy identity refuse <attempt_id>`".to_string(),
+                (false, Some(id)) => {
+                    format!(
+                        "retry turning down this attempt with `{}`",
+                        cmd_globals.format_cmd(&format!("identity refuse {id}"))
+                    )
+                }
+                (false, None) => {
+                    format!(
+                        "retry with `{}`",
+                        cmd_globals.format_cmd("identity refuse <attempt_id>")
+                    )
+                }
             }
         });
     err.body.retryable = true;
@@ -970,7 +1024,8 @@ async fn recover_approved_identity(
             return Err(CliError::local(
                 ErrorCode::Conflict,
                 format!(
-                    "attempt `{attempt_id}` is approved, but status did not identify which confirmed subject_id was approved; run `hgy identity list`"
+                    "attempt `{attempt_id}` is approved, but status did not identify which confirmed subject_id was approved; run `{}`",
+                    timeout_ctx.cmd_globals.format_cmd("identity list")
                 ),
             ));
         }
@@ -1036,16 +1091,18 @@ fn expired_inconclusive_error(
     attempt_id: &str,
     delivery_uncertain: bool,
     detail: &str,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> CliError {
+    let list_cmd = cmd_globals.format_cmd("identity list");
     let mut err = CliError::local(
         ErrorCode::ServiceUnavailable,
         format!(
-            "login attempt `{attempt_id}` reached `expired` after an approval request was sent ({detail}); inspect `hgy identity list` before starting again"
+            "login attempt `{attempt_id}` reached `expired` after an approval request was sent ({detail}); inspect `{list_cmd}` before starting again"
         ),
     )
-    .with_hint(
-        "run `hgy identity list` to verify whether this identity updated before starting a new attempt",
-    );
+    .with_hint(format!(
+        "run `{list_cmd}` to verify whether this identity updated before starting a new attempt"
+    ));
     err.body.retryable = false;
     err.delivery_uncertain = delivery_uncertain;
     err
@@ -1057,6 +1114,10 @@ fn expired_inconclusive_error(
 /// or `PreCommitSlot::Occupied`). `PreCommitSlot::Unknown`, failed settlement reads, unchanged
 /// same-ID renewals, or absences after an uncertain write never claim expiry proof or success —
 /// they return an inconclusive error directing the caller to `hgy identity list`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "settlement recovery binds attempt, status, pinned account, baseline, budget, and command globals"
+)]
 async fn recover_expired_settlement(
     ctx: &mut Ctx<'_>,
     attempt_id: &str,
@@ -1065,12 +1126,14 @@ async fn recover_expired_settlement(
     last_pre_slot: &PreCommitSlot,
     last_post_uncertain: bool,
     budget: &mut LoginBudget,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> Result<OwnVerifiedIdentityDto, CliError> {
     if matches!(last_pre_slot, PreCommitSlot::Unknown) {
         return Err(expired_inconclusive_error(
             attempt_id,
             last_post_uncertain,
             "pre-approval baseline was unavailable or changed before approval",
+            cmd_globals,
         ));
     }
 
@@ -1098,6 +1161,7 @@ async fn recover_expired_settlement(
                 attempt_id,
                 last_post_uncertain,
                 "reading `GET /v1/agents/me/identities` failed while checking settlement",
+                cmd_globals,
             ));
         }
     };
@@ -1115,8 +1179,9 @@ async fn recover_expired_settlement(
                 attempt_id,
                 true,
                 "approval write may still be settling and the confirmed identity is not yet listed",
+                cmd_globals,
             )),
-            None => Err(status_terminal_error(attempt_id, st, true)),
+            None => Err(status_terminal_error(attempt_id, st, true, cmd_globals)),
         },
         PreCommitSlot::Occupied(prior) => {
             if prior.subject_id == pin.subject_id {
@@ -1126,11 +1191,13 @@ async fn recover_expired_settlement(
                         attempt_id,
                         last_post_uncertain,
                         "verified identity row still shows the pre-approval generation",
+                        cmd_globals,
                     )),
                     None => Err(expired_inconclusive_error(
                         attempt_id,
                         last_post_uncertain,
                         "confirmed identity is not listed after an uncertain renewal attempt",
+                        cmd_globals,
                     )),
                 }
             } else {
@@ -1140,8 +1207,9 @@ async fn recover_expired_settlement(
                         attempt_id,
                         true,
                         "approval write may still be settling and the confirmed identity is not yet listed",
+                        cmd_globals,
                     )),
-                    None => Err(status_terminal_error(attempt_id, st, true)),
+                    None => Err(status_terminal_error(attempt_id, st, true, cmd_globals)),
                 }
             }
         }
@@ -1163,6 +1231,7 @@ async fn drive_attempt_to_answer(
     shown_target: Option<&str>,
     pre_start_slot: Option<&PreCommitSlot>,
     budget: &mut LoginBudget,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> Result<(), CliError> {
     let opts = ctx.opts;
     let status_path = format!("/v1/agents/me/identities/login/{attempt_id}");
@@ -1182,9 +1251,11 @@ async fn drive_attempt_to_answer(
     loop {
         let timeout_ctx = AttemptTimeoutCtx {
             shown_target,
+            retry_login: None,
             attempt_id: Some(attempt_id),
             approve,
             last_post_uncertain,
+            cmd_globals,
         };
         let remaining = budget.remaining();
         if remaining.is_zero() {
@@ -1218,6 +1289,7 @@ async fn drive_attempt_to_answer(
                 return Err(clear_provider_not_configured_uncertainty(
                     err,
                     expected.map(|e| (e.kind, e.name)),
+                    cmd_globals,
                 ));
             }
             Err(mut err)
@@ -1259,7 +1331,7 @@ async fn drive_attempt_to_answer(
         match st.state {
             IdentityLoginState::Waiting => {
                 if !wait_mode {
-                    return Err(status_terminal_error(attempt_id, &st, approve));
+                    return Err(status_terminal_error(attempt_id, &st, approve, cmd_globals));
                 }
                 let Some(sleep_for) = budget.compute_sleep(st.retry_after_ms) else {
                     return Err(budget_timeout_error(timeout_ctx));
@@ -1274,7 +1346,7 @@ async fn drive_attempt_to_answer(
             }
             IdentityLoginState::Approved => {
                 if !approve {
-                    return Err(status_terminal_error(attempt_id, &st, approve));
+                    return Err(status_terminal_error(attempt_id, &st, approve, cmd_globals));
                 }
                 let (matched, acct) = recover_approved_identity(
                     ctx,
@@ -1317,10 +1389,10 @@ async fn drive_attempt_to_answer(
                         None,
                     );
                 }
-                return Err(status_terminal_error(attempt_id, &st, approve));
+                return Err(status_terminal_error(attempt_id, &st, approve, cmd_globals));
             }
             IdentityLoginState::Replaced => {
-                return Err(status_terminal_error(attempt_id, &st, approve));
+                return Err(status_terminal_error(attempt_id, &st, approve, cmd_globals));
             }
             IdentityLoginState::Expired => {
                 if approve
@@ -1335,6 +1407,7 @@ async fn drive_attempt_to_answer(
                         &last_pre_slot,
                         last_post_uncertain,
                         budget,
+                        cmd_globals,
                     )
                     .await?;
                     let (outcome, prior) = classify_outcome(&last_pre_slot, Some(&matched), true);
@@ -1350,11 +1423,11 @@ async fn drive_attempt_to_answer(
                         prior,
                     );
                 }
-                return Err(status_terminal_error(attempt_id, &st, approve));
+                return Err(status_terminal_error(attempt_id, &st, approve, cmd_globals));
             }
             IdentityLoginState::Confirmed => {
                 let Some(ref account) = st.account else {
-                    return Err(status_terminal_error(attempt_id, &st, approve));
+                    return Err(status_terminal_error(attempt_id, &st, approve, cmd_globals));
                 };
                 let confirmed_kind = validate_confirmed_account(
                     attempt_id,
@@ -1463,6 +1536,7 @@ async fn drive_attempt_to_answer(
                             return Err(clear_provider_not_configured_uncertainty(
                                 err,
                                 expected.map(|e| (e.kind, e.name)),
+                                cmd_globals,
                             ));
                         }
                         let transient_service = err.parsed_from_api_error
@@ -1603,15 +1677,18 @@ pub(super) async fn cmd_identity_login(
         .ok_or_else(|| bad_input("usage: hgy identity login <kind> --account <name> [--wait]"))?;
     let raw_account = raw_account
         .ok_or_else(|| bad_input("usage: hgy identity login <kind> --account <name> [--wait]"))?;
-    let kind = parse_site_kind_arg(&raw_kind)?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let kind = parse_site_kind_arg(&raw_kind, &cmd_globals)?;
     let account_name = normalize_site_account_arg(kind, &raw_account)?;
     let shown_target = bba_safety::identity_shown_name(kind.as_str(), &account_name)
         .unwrap_or_else(|| account_name.clone());
     let pre_link_ctx = AttemptTimeoutCtx {
         shown_target: Some(&shown_target),
+        retry_login: Some((kind, account_name.as_str(), wait)),
         attempt_id: None,
         approve: true,
         last_post_uncertain: false,
+        cmd_globals: &cmd_globals,
     };
 
     let (wait_max, test_interval_override) =
@@ -1632,7 +1709,11 @@ pub(super) async fn cmd_identity_login(
     let agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
-            "keystore is not signed up; run `hgy signup` and `hgy verify` first",
+            format!(
+                "keystore is not signed up; run `{}` and `{}` first",
+                cmd_globals.format_cmd("signup"),
+                cmd_globals.format_cmd("verify")
+            ),
         )
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
@@ -1720,6 +1801,7 @@ pub(super) async fn cmd_identity_login(
                     let err = clear_provider_not_configured_uncertainty(
                         err,
                         Some((kind, account_name.as_str())),
+                        &cmd_globals,
                     );
                     if !is_provider_not_configured(&err)
                         && !err.parsed_from_api_error
@@ -1747,6 +1829,7 @@ pub(super) async fn cmd_identity_login(
                     clear_provider_not_configured_uncertainty(
                         err,
                         Some((kind, account_name.as_str())),
+                        &cmd_globals,
                     )
                 })?
         };
@@ -1765,22 +1848,27 @@ pub(super) async fn cmd_identity_login(
             };
             print_json(&out_dto)?;
         } else {
+            let approve_cmd = cmd_globals.format_cmd(&format!("identity approve {attempt_id}"));
+            let refuse_cmd = cmd_globals.format_cmd(&format!("identity refuse {attempt_id}"));
             println!(
                 "Send this sign-in link to your owner for {shown_target} (expires at {expires_iso}):\n\
                  {canonical_login_url}\n\
                  attempt_id={attempt_id}\n\
-                 Approve once confirmed: hgy identity approve {attempt_id}\n\
-                 Turn down: hgy identity refuse {attempt_id}"
+                 Approve once confirmed: {approve_cmd}\n\
+                 Turn down: {refuse_cmd}"
             );
+            cmd_globals.warn_if_omitted();
         }
         return Ok(());
     }
 
     let post_link_ctx = AttemptTimeoutCtx {
         shown_target: Some(&shown_target),
+        retry_login: None,
         attempt_id: Some(&attempt_id),
         approve: true,
         last_post_uncertain: false,
+        cmd_globals: &cmd_globals,
     };
 
     budget.observe_clock_and_expiry(start_clock, Some(start_resp.expires_at_ms));
@@ -1836,6 +1924,7 @@ pub(super) async fn cmd_identity_login(
         Some(&shown_target),
         pre_start_slot.as_ref(),
         &mut budget,
+        &cmd_globals,
     )
     .await
 }
@@ -1869,6 +1958,7 @@ pub(super) async fn cmd_identity_answer(
         })
     })?;
     let attempt_id = parse_attempt_id_arg(&raw_attempt)?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
 
     let (wait_max, test_interval_override) =
         login_wait_timings(IDENTITY_LOGIN_TTL_MS, IDENTITY_LOGIN_POLL_RETRY_AFTER_MS);
@@ -1878,9 +1968,11 @@ pub(super) async fn cmd_identity_answer(
     if budget.is_exhausted() {
         return Err(budget_timeout_error(AttemptTimeoutCtx {
             shown_target: None,
+            retry_login: None,
             attempt_id: Some(&attempt_id),
             approve,
             last_post_uncertain: false,
+            cmd_globals: &cmd_globals,
         }));
     }
     let ks = load_keystore_within_budget(opts, pass, &budget).await?;
@@ -1888,7 +1980,11 @@ pub(super) async fn cmd_identity_answer(
     let agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
-            "keystore is not signed up; run `hgy signup` and `hgy verify` first",
+            format!(
+                "keystore is not signed up; run `{}` and `{}` first",
+                cmd_globals.format_cmd("signup"),
+                cmd_globals.format_cmd("verify")
+            ),
         )
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
@@ -1927,6 +2023,7 @@ pub(super) async fn cmd_identity_answer(
         None,
         None,
         &mut budget,
+        &cmd_globals,
     )
     .await
 }

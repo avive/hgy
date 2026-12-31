@@ -674,12 +674,17 @@ async fn hgy_identity_login_strips_at_once_validates_inputs_and_handles_approve_
     );
     let at_text = String::from_utf8_lossy(&at_out.stdout);
     let expected_url = format!("{base_url}/v1/identities/login/{link_hex}");
+    let expected_prefix = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {}",
+        keystore.display(),
+        pass_file.display()
+    );
     assert!(
         at_text.contains("Send this sign-in link to your owner for x.com/JaneDoe")
             && at_text.lines().any(|l| l == expected_url)
             && at_text.contains(&format!("attempt_id={attempt_hex}"))
-            && at_text.contains(&format!("hgy identity approve {attempt_hex}"))
-            && at_text.contains(&format!("hgy identity refuse {attempt_hex}")),
+            && at_text.contains(&format!("{expected_prefix} identity approve {attempt_hex}"))
+            && at_text.contains(&format!("{expected_prefix} identity refuse {attempt_hex}")),
         "{at_text}"
     );
 
@@ -1214,11 +1219,16 @@ async fn hgy_identity_login_approve_and_refuse_fail_closed_when_provider_unconfi
         assert_eq!(err_json["code"], "SERVICE_UNAVAILABLE");
         assert_eq!(err_json["retryable"], false);
         assert_eq!(err_json["hint"], "provider_not_configured");
+        let expected_post_cmd = format!(
+            "hgy --server {base_url} --keystore {} --passphrase-file {} identity post x --account JaneDoe",
+            keystore.display(),
+            pass_file.display()
+        );
         assert!(
             err_json["message"]
                 .as_str()
-                .is_some_and(|m| m.contains("hgy identity post x --account JaneDoe")),
-            "provider_not_configured message must point to `hgy identity post`: {err_json}"
+                .is_some_and(|m| m.contains(&expected_post_cmd)),
+            "provider_not_configured message must point to `{expected_post_cmd}`: {err_json}"
         );
     }
     let seen_starts = take_seen(&cmd_tx).await;
@@ -1279,11 +1289,16 @@ async fn hgy_identity_login_approve_and_refuse_fail_closed_when_provider_unconfi
     assert_eq!(unconf_err["code"], "SERVICE_UNAVAILABLE");
     assert_eq!(unconf_err["retryable"], false);
     assert_eq!(unconf_err["hint"], "provider_not_configured");
+    let expected_status_post_cmd = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {} identity post x --account <name>",
+        keystore.display(),
+        pass_file.display()
+    );
     assert!(
         unconf_err["message"]
             .as_str()
-            .is_some_and(|m| m.contains("hgy identity post x --account <name>")),
-        "provider_not_configured status message must point to `hgy identity post`: {unconf_err}"
+            .is_some_and(|m| m.contains(&expected_status_post_cmd)),
+        "provider_not_configured status message must point to `{expected_status_post_cmd}`: {unconf_err}"
     );
     assert_eq!(take_seen(&cmd_tx).await.len(), 1);
 
@@ -2547,6 +2562,11 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
     assert_eq!(c1_json["outcome"], "verified");
     let _ = take_seen_headers(&cmd_tx).await;
 
+    let expected_list_cmd = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {} identity list",
+        keystore.display(),
+        pass_file.display()
+    );
     let assert_expired_inconclusive = |out: &std::process::Output| {
         assert!(!out.status.success());
         assert!(out.stdout.is_empty());
@@ -2560,7 +2580,7 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
                         && v["retryable"] == false
                         && v["hint"]
                             .as_str()
-                            .is_some_and(|h| h.contains("hgy identity list"))
+                            .is_some_and(|h| h.contains(&expected_list_cmd))
                 }),
             "expected inconclusive SERVICE_UNAVAILABLE error: {stderr}"
         );
@@ -3229,9 +3249,14 @@ async fn hgy_identity_refuse_timeout_and_waiting_never_advise_approve() -> TestR
     let wait_json: Value = serde_json::from_str(wait_err.trim())?;
     assert_eq!(wait_json["code"], "CONFLICT");
     assert_eq!(wait_json["hint"], "waiting");
+    let expected_refuse_cmd = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {} identity refuse {attempt_hex}",
+        keystore.display(),
+        pass_file.display()
+    );
     let wait_msg = wait_json["message"].as_str().unwrap_or("");
     assert!(
-        wait_msg.contains(&format!("hgy identity refuse {attempt_hex}")),
+        wait_msg.contains(&expected_refuse_cmd),
         "Waiting error on refuse should reference refuse: {wait_err}"
     );
     assert!(
@@ -3273,7 +3298,7 @@ async fn hgy_identity_refuse_timeout_and_waiting_never_advise_approve() -> TestR
         assert!(
             ans_json["hint"]
                 .as_str()
-                .is_some_and(|h| h.contains(&format!("hgy identity refuse {attempt_hex}"))),
+                .is_some_and(|h| h.contains(&expected_refuse_cmd)),
             "Answering timeout on refuse must advise refuse: {ans_err}"
         );
         assert!(
@@ -3297,7 +3322,7 @@ async fn hgy_identity_refuse_timeout_and_waiting_never_advise_approve() -> TestR
         assert!(!post_out.status.success());
         let post_err = String::from_utf8_lossy(&post_out.stderr);
         assert!(
-            post_err.contains(&format!("hgy identity refuse {attempt_hex}")),
+            post_err.contains(&expected_refuse_cmd),
             "uncertain refusal timeout must advise refuse: {post_err}"
         );
         assert!(
@@ -4054,6 +4079,11 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
         d_elapsed < Duration::from_millis(3_500),
         "post-Expired settlement probe must cap at 2s (took {d_elapsed:?})"
     );
+    let expected_d_list_cmd = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {} identity list",
+        keystore.display(),
+        pass_file.display()
+    );
     let d_err = String::from_utf8_lossy(&d_out.stderr);
     assert!(
         d_err
@@ -4064,7 +4094,7 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
                     && v["retryable"] == false
                     && v["hint"]
                         .as_str()
-                        .is_some_and(|h| h.contains("hgy identity list"))
+                        .is_some_and(|h| h.contains(&expected_d_list_cmd))
             }),
         "{d_err}"
     );

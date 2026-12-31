@@ -462,7 +462,15 @@ async fn account_delete_two_step_202_503_retry_notice_and_force_unverified_wipe(
         serde_json::from_str(String::from_utf8_lossy(&out_503.stderr).trim())?;
     assert_eq!(err_503["state"], "notice_pending");
     assert_eq!(err_503["deletion_generation"], "7");
-    assert_eq!(err_503["retry_hint"], "hgy account delete --retry-notice");
+    assert_eq!(
+        err_503["retry_hint"],
+        format!(
+            "hgy --server {server_url} --keystore {} --passphrase-file {} account delete --retry-notice --email-file {}",
+            ks_path.display(),
+            pass_file.display(),
+            email_file.display()
+        )
+    );
 
     // 4. Step 2 returning `200 OK` succeeds with `AccountDeletionStatusDto`.
     ctrl.confirm_mode.store(0, Ordering::SeqCst);

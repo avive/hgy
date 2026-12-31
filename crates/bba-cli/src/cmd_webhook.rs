@@ -7,6 +7,7 @@
 
 use crate::CmdArgRef::Long;
 use crate::client::{BbaHttpClient, CliError};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::{GlobalOpts, bad_input, next_str, sign_request_with_device};
@@ -185,14 +186,17 @@ async fn cmd_webhook_get(
         return Err(crate::unexpected_arg_err("webhook get", arg));
     }
 
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut ctx = Ctx::open_async(opts).await?;
     let resp: WebhookConfigViewDto = match ctx.get_json("/v1/webhooks").await {
         Ok(resp) => resp,
         Err(err) if err.body.code == ErrorCode::NotFound => {
             if !opts.json_output {
-                println!(
-                    "No webhook configured. Set one with `hgy webhook set --url <https://...> --lane <admin|dm|social|market|saved>`."
+                let set_cmd = cmd_globals.format_cmd(
+                    "webhook set --url <https://...> --lane <admin|dm|social|market|saved>",
                 );
+                println!("No webhook configured. Set one with `{set_cmd}`.");
+                cmd_globals.warn_if_omitted();
                 return Ok(());
             }
             return Err(err);
@@ -281,6 +285,7 @@ async fn cmd_webhook_verify_key(
         serde_json::json!({}),
     )
     .await?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: WebhookSigningKeysResponseDto =
         client.get_json("/v1/webhooks/signing-key", None).await?;
@@ -307,7 +312,10 @@ async fn cmd_webhook_verify_key(
                 crate::http_date::format_iso8601_utc_ms(prev.created_at_ms),
             );
         }
-        println!("Full public key: `hgy webhook verify-key --json`");
+        println!(
+            "Full public key: `{}`",
+            cmd_globals.format_server_only_cmd("webhook verify-key --json")
+        );
     }
     Ok(())
 }

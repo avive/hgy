@@ -407,8 +407,13 @@ async fn account_delete_step1_prints_exact_next_command_and_step2_requires_email
             "--email-stdin",
         ])
         .await;
+    let expected_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
     let expected_stdin = format!(
-        "hgy --server {server_url} account delete --confirm-username juniper_del --token {tok} --generation 3 --code <8-char-code> --email-stdin"
+        "{expected_prefix} account delete --confirm-username juniper_del --token {tok} --generation 3 --code <8-char-code> --email-stdin"
     );
     assert!(
         stdout_stdin.contains(&expected_stdin),
@@ -430,7 +435,7 @@ async fn account_delete_step1_prints_exact_next_command_and_step2_requires_email
         ])
         .await;
     let expected_file = format!(
-        "hgy --server {server_url} account delete --confirm-username juniper_del --token {tok} --generation 3 --code <8-char-code> --email-file {email_path_str}"
+        "{expected_prefix} account delete --confirm-username juniper_del --token {tok} --generation 3 --code <8-char-code> --email-file {email_path_str}"
     );
     assert!(
         stdout_file.contains(&expected_file),

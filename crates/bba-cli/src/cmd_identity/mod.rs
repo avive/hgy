@@ -11,6 +11,7 @@ mod login;
 mod post;
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_accountless_read_pre_send;
@@ -44,7 +45,6 @@ pub(super) fn login_wait_timings(
         let max_ms = std::env::var("HGY_TEST_IDENTITY_WAIT_MAX_MS")
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
-            .filter(|&ms| ms >= 1)
             .unwrap_or(default_max_ms);
         let interval = std::env::var("HGY_TEST_IDENTITY_WAIT_INTERVAL_MS")
             .ok()
@@ -275,16 +275,19 @@ fn domain_wait_timeout_error(
     record_line: &str,
     last_result: Option<IdentityCheckResult>,
     uncertain_in_flight: bool,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> CliError {
+    let list_cmd = cmd_globals.format_cmd("identity list");
+    let check_cmd = cmd_globals.format_cmd(&format!("identity domain {domain} --check"));
     if uncertain_in_flight {
         let mut err = CliError::local(
             ErrorCode::ServiceUnavailable,
             format!(
-                "domain verification for `{domain}` timed out while a check request was in flight; it may already have completed on the server — inspect `hgy identity list` before retrying"
+                "domain verification for `{domain}` timed out while a check request was in flight; it may already have completed on the server — inspect `{list_cmd}` before retrying"
             ),
         )
         .with_hint(format!(
-            "run `hgy identity list`; if `{domain}` is not listed, retry `hgy identity domain {domain} --check`"
+            "run `{list_cmd}`; if `{domain}` is not listed, retry `{check_cmd}`"
         ));
         err.body.retryable = false;
         err.delivery_uncertain = true;
@@ -296,7 +299,7 @@ fn domain_wait_timeout_error(
             format!("domain verification for `{domain}` timed out with result `{res_word}`"),
         )
         .with_hint(format!(
-            "ensure `{record_line}` is published and run `hgy identity domain {domain} --check`"
+            "ensure `{record_line}` is published and run `{check_cmd}`"
         ));
         err.body.retryable = true;
         err
@@ -329,6 +332,7 @@ async fn cmd_identity_domain(
     }
     let domain = parse_domain_arg(&raw_domain)?;
 
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&opts.server_url)
@@ -336,7 +340,11 @@ async fn cmd_identity_domain(
     let agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
-            "keystore is not signed up; run `hgy signup` and `hgy verify` first",
+            format!(
+                "keystore is not signed up; run `{}` and `{}` first",
+                cmd_globals.format_cmd("signup"),
+                cmd_globals.format_cmd("verify")
+            ),
         )
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
@@ -345,6 +353,8 @@ async fn cmd_identity_domain(
     let record_name = format!("_hyperground.{domain}");
     let record_value = format!("agent={agent_id}");
     let record_line = format!("{record_name}.  TXT  \"{record_value}\"");
+    let check_cmd = cmd_globals.format_cmd(&format!("identity domain {domain} --check"));
+    let list_cmd = cmd_globals.format_cmd("identity list");
 
     if !check {
         if opts.json_output {
@@ -359,14 +369,17 @@ async fn cmd_identity_domain(
                 "checked": false,
             }))?;
         } else {
+            let wait_cmd =
+                cmd_globals.format_cmd(&format!("identity domain {domain} --check --wait"));
             println!(
-                "Publish this DNS TXT record for {domain}, then run `hgy identity domain {domain} --check`:\n\n\
+                "Publish this DNS TXT record for {domain}, then run `{check_cmd}`:\n\n\
                  {record_line}\n\n\
                  Host: {record_name}\n\
                  Type: TXT\n\
                  Value: {record_value}\n\
-                 Wait while DNS spreads (retries every 10 minutes up to 1 hour): hgy identity domain {domain} --check --wait"
+                 Wait while DNS spreads (retries every 10 minutes up to 1 hour): {wait_cmd}"
             );
+            cmd_globals.warn_if_omitted();
         }
         return Ok(());
     }
@@ -409,7 +422,7 @@ async fn cmd_identity_domain(
                     err.body.retryable = false;
                     if err.body.hint.is_none() {
                         err = err.with_hint(format!(
-                            "domain check request for `{domain}` timed out or lost connection in flight; inspect `hgy identity list` before retrying"
+                            "domain check request for `{domain}` timed out or lost connection in flight; inspect `{list_cmd}` before retrying"
                         ));
                     }
                 }
@@ -431,6 +444,7 @@ async fn cmd_identity_domain(
                         &record_line,
                         None,
                         false,
+                        &cmd_globals,
                     ));
                 }
             };
@@ -444,6 +458,7 @@ async fn cmd_identity_domain(
                     &record_line,
                     last_result,
                     false,
+                    &cmd_globals,
                 ));
             }
             if poll_index > 0 {
@@ -475,6 +490,7 @@ async fn cmd_identity_domain(
                                 &record_line,
                                 last_result,
                                 false,
+                                &cmd_globals,
                             ));
                         }
                         Ok(Ok(Err(e))) => return Err(keystore_err(e)),
@@ -507,6 +523,7 @@ async fn cmd_identity_domain(
                     &record_line,
                     last_result,
                     false,
+                    &cmd_globals,
                 ));
             }
             let req = match tokio::time::timeout_at(
@@ -528,6 +545,7 @@ async fn cmd_identity_domain(
                         &record_line,
                         last_result,
                         false,
+                        &cmd_globals,
                     ));
                 }
             };
@@ -538,6 +556,7 @@ async fn cmd_identity_domain(
                     &record_line,
                     last_result,
                     false,
+                    &cmd_globals,
                 ));
             }
             // Give the HTTP client slightly more than `remaining` so `timeout_at` enforces one
@@ -563,6 +582,7 @@ async fn cmd_identity_domain(
                         &record_line,
                         last_result,
                         true,
+                        &cmd_globals,
                     ));
                 }
             };
@@ -579,6 +599,7 @@ async fn cmd_identity_domain(
                             &record_line,
                             last_result,
                             false,
+                            &cmd_globals,
                         ));
                     }
                     crate::stderr_out::emit_structured(
@@ -602,6 +623,7 @@ async fn cmd_identity_domain(
                             &record_line,
                             last_result,
                             false,
+                            &cmd_globals,
                         ));
                     }
                 }
@@ -626,13 +648,14 @@ async fn cmd_identity_domain(
                             &record_line,
                             last_result,
                             true,
+                            &cmd_globals,
                         ));
                     }
                     if err.delivery_uncertain && !err.parsed_from_api_error {
                         err.body.retryable = false;
                         if err.body.hint.is_none() {
                             err = err.with_hint(format!(
-                                "domain check request for `{domain}` timed out or lost connection in flight; inspect `hgy identity list` before retrying"
+                                "domain check request for `{domain}` timed out or lost connection in flight; inspect `{list_cmd}` before retrying"
                             ));
                         }
                     }
@@ -677,14 +700,16 @@ async fn cmd_identity_domain(
             IdentityCheckResult::NamesOtherAgent => {
                 println!(
                     "Result: names_other_agent — `_hyperground.{domain}` names other agent(s), not {agent_id}.\n\
-                     Add another TXT record at `{record_name}` with `{record_value}` (keeping existing agents' records), then run `hgy identity domain {domain} --check`."
+                     Add another TXT record at `{record_name}` with `{record_value}` (keeping existing agents' records), then run `{check_cmd}`."
                 );
+                cmd_globals.warn_if_omitted();
             }
             IdentityCheckResult::Unreachable => {
                 println!(
                     "Result: unreachable — the resolvers disagreed or did not return complete answers.\n\
-                     Try again shortly: hgy identity domain {domain} --check"
+                     Try again shortly: {check_cmd}"
                 );
+                cmd_globals.warn_if_omitted();
             }
         }
     }
@@ -699,11 +724,16 @@ async fn cmd_identity_list(
         return Err(crate::unexpected_arg_err("identity list", arg));
     }
 
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut ctx = Ctx::open_async(opts).await?;
     if ctx.ks.agent_id.is_none() {
         return Err(CliError::local(
             ErrorCode::Unauthorized,
-            "keystore is not signed up; run `hgy signup` and `hgy verify` first",
+            format!(
+                "keystore is not signed up; run `{}` and `{}` first",
+                cmd_globals.format_cmd("signup"),
+                cmd_globals.format_cmd("verify")
+            ),
         ));
     }
     let dto: OwnVerifiedIdentitiesDto = ctx.get_json("/v1/agents/me/identities").await?;
@@ -724,16 +754,23 @@ async fn cmd_identity_list(
         print_json(&out)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
-        if dto.items.is_empty() {
-            out.push_label(
-                "No verified identities yet.\nVerify a domain: hgy identity domain <domain> --check\nVerify an X, LinkedIn, or website identity: hgy identity post <x|linkedin|website> --account <name>",
-            );
+        let is_empty = dto.items.is_empty();
+        if is_empty {
+            let domain_cmd = cmd_globals.format_cmd("identity domain <domain> --check");
+            let post_cmd =
+                cmd_globals.format_cmd("identity post <x|linkedin|website> --account <name>");
+            out.push_own_line(&format!(
+                "No verified identities yet.\nVerify a domain: {domain_cmd}\nVerify an X, LinkedIn, or website identity: {post_cmd}"
+            ));
         } else {
             for item in &dto.items {
                 push_own_identity_text(&mut out, item);
             }
         }
         out.print_always_wrapped("identity:list")?;
+        if is_empty {
+            cmd_globals.warn_if_omitted();
+        }
     }
     Ok(())
 }
@@ -747,8 +784,12 @@ enum RemoveTarget {
     BareSiteKind(VerifiedIdentityKind),
 }
 
-fn parse_remove_target(raw: &str) -> Result<RemoveTarget, CliError> {
+fn parse_remove_target(
+    raw: &str,
+    cmd_globals: &ResolvedCommandGlobals,
+) -> Result<RemoveTarget, CliError> {
     screen_outbound_arg(raw)?;
+    let list_cmd = cmd_globals.format_cmd("identity list");
     let trimmed = raw.trim();
     if let Some((raw_kind, raw_subject)) = trimmed.split_once(':') {
         let kind_lower = raw_kind.trim().to_ascii_lowercase();
@@ -758,9 +799,9 @@ fn parse_remove_target(raw: &str) -> Result<RemoveTarget, CliError> {
             let trimmed_subject = raw_subject.trim();
             if kind == VerifiedIdentityKind::Website {
                 let host = normalize_identity_domain(trimmed_subject).ok_or_else(|| {
-                    bad_input(
-                        "invalid website host; pass `website:<host>` in lowercase from `hgy identity list` (for example `website:name.github.io`)",
-                    )
+                    bad_input(format!(
+                        "invalid website host; pass `website:<host>` in lowercase from `{list_cmd}` (for example `website:name.github.io`)"
+                    ))
                 })?;
                 return Ok(RemoveTarget::SiteSubject {
                     kind,
@@ -771,7 +812,7 @@ fn parse_remove_target(raw: &str) -> Result<RemoveTarget, CliError> {
                 || !is_valid_subject_id_for_kind(kind.as_str(), trimmed_subject)
             {
                 return Err(bad_input(format!(
-                    "invalid {} account ID `{raw_subject}`; pass `{}:<id>` from `hgy identity list`",
+                    "invalid {} account ID `{raw_subject}`; pass `{}:<id>` from `{list_cmd}`",
                     kind.as_str(),
                     kind.as_str()
                 )));
@@ -782,9 +823,10 @@ fn parse_remove_target(raw: &str) -> Result<RemoveTarget, CliError> {
             });
         }
         if kind_lower == "domain" {
-            return Err(bad_input(
-                "domains do not take a `domain:` prefix; pass `<domain>` directly (for example `hgy identity remove acme.com`)",
-            ));
+            let remove_example = cmd_globals.format_cmd("identity remove acme.com");
+            return Err(bad_input(format!(
+                "domains do not take a `domain:` prefix; pass `<domain>` directly (for example `{remove_example}`)"
+            )));
         }
         return Err(bad_input(
             "target must be a verified host (such as acme.com or name.github.io) or an exact typed ID (such as x:name:acme, linkedin:name:acme, or website:name.github.io)",
@@ -830,11 +872,13 @@ async fn cmd_identity_remove(
     let raw_target = raw_target.ok_or_else(|| {
         bad_input("usage: hgy identity remove <domain|kind:id> [--generation <n>]")
     })?;
-    let target = parse_remove_target(&raw_target)?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let list_cmd = cmd_globals.format_cmd("identity list");
+    let target = parse_remove_target(&raw_target, &cmd_globals)?;
     if matches!(target, RemoveTarget::BareSiteKind(_)) && expected_generation.is_some() {
-        return Err(bad_input(
-            "--generation cannot be combined with a bare site kind; pass <kind>:<id> from `hgy identity list`",
-        ));
+        return Err(bad_input(format!(
+            "--generation cannot be combined with a bare site kind; pass <kind>:<id> from `{list_cmd}`"
+        )));
     }
 
     let mut ctx = Ctx::open_async(opts).await?;
@@ -844,7 +888,11 @@ async fn cmd_identity_remove(
     let agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
-            "keystore is not signed up; run `hgy signup` and `hgy verify` first",
+            format!(
+                "keystore is not signed up; run `{}` and `{}` first",
+                cmd_globals.format_cmd("signup"),
+                cmd_globals.format_cmd("verify")
+            ),
         )
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
@@ -865,6 +913,7 @@ async fn cmd_identity_remove(
                                 .unwrap_or_else(|| item.name.clone())
                         })
                         .map_or_else(String::new, |s| format!(" (`{s}`)"));
+                let remove_exact_cmd = cmd_globals.format_cmd(&format!("identity remove {exact}"));
                 CliError::local(
                     ErrorCode::InvalidInput,
                     if is_website {
@@ -880,12 +929,12 @@ async fn cmd_identity_remove(
                         )
                     },
                 )
-                .with_hint(format!("run `hgy identity remove {exact}`"))
+                .with_hint(format!("run `{remove_exact_cmd}`"))
             }
             Some(_) => CliError::local(
                 ErrorCode::InvalidInput,
                 format!(
-                    "removing a {} {} requires its exact ID (`{}:<id>`), not bare `{}`; run `hgy identity list` to inspect the ID (no removal request sent)",
+                    "removing a {} {} requires its exact ID (`{}:<id>`), not bare `{}`; run `{list_cmd}` to inspect the ID (no removal request sent)",
                     kind.as_str(),
                     if is_website { "host" } else { "account" },
                     kind.as_str(),
@@ -907,11 +956,14 @@ async fn cmd_identity_remove(
                 },
             )
             .with_hint(if is_website {
-                "run `hgy identity list` to inspect verified identities, then `hgy identity remove website:<host>`".to_string()
+                format!(
+                    "run `{list_cmd}` to inspect verified identities, then `{}`",
+                    cmd_globals.format_cmd("identity remove website:<host>")
+                )
             } else {
                 format!(
-                    "run `hgy identity list` to inspect verified identities, then `hgy identity remove {}:<id>`",
-                    kind.as_str()
+                    "run `{list_cmd}` to inspect verified identities, then `{}`",
+                    cmd_globals.format_cmd(&format!("identity remove {}:<id>", kind.as_str()))
                 )
             }),
         };
@@ -952,6 +1004,8 @@ async fn cmd_identity_remove(
                 let req_exact = format!("{}:{subject_id}", kind.as_str());
                 let mut err = if is_valid_subject_id_for_kind(kind.as_str(), &other.subject_id) {
                     let other_exact = format!("{}:{}", kind.as_str(), other.subject_id);
+                    let remove_other_cmd =
+                        cmd_globals.format_cmd(&format!("identity remove {other_exact}"));
                     CliError::local(
                         ErrorCode::NotFound,
                         format!(
@@ -960,7 +1014,7 @@ async fn cmd_identity_remove(
                         ),
                     )
                     .with_hint(format!(
-                        "run `hgy identity remove {other_exact}` to remove the current {}",
+                        "run `{remove_other_cmd}` to remove the current {}",
                         if *kind == VerifiedIdentityKind::Website {
                             "website"
                         } else {
@@ -971,7 +1025,7 @@ async fn cmd_identity_remove(
                     CliError::local(
                         ErrorCode::NotFound,
                         format!(
-                            "verified identity `{req_exact}` is not on this agent (slot `{}` holds another identity; run `hgy identity list` to inspect it)",
+                            "verified identity `{req_exact}` is not on this agent (slot `{}` holds another identity; run `{list_cmd}` to inspect it)",
                             kind.as_str()
                         ),
                     )
@@ -1235,6 +1289,11 @@ async fn cmd_identity_find(
     )
     .await?;
 
+    let cmd_globals = if opts.json_output {
+        None
+    } else {
+        Some(ResolvedCommandGlobals::resolve_async(opts).await?)
+    };
     let client = BbaHttpClient::from_opts(opts);
     let dto: IdentityLookupDto = client.get_json(&path, None).await?;
 
@@ -1242,6 +1301,9 @@ async fn cmd_identity_find(
         let framed = frame_identity_lookup(dto, opts.unsafe_raw)?;
         print_json(&framed)?;
     } else {
+        let server_prefix = cmd_globals
+            .as_ref()
+            .map_or("", ResolvedCommandGlobals::server_prefix);
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         out.header()
             .lit("Verified holders for ")
@@ -1257,9 +1319,11 @@ async fn cmd_identity_find(
             if dto.has_more
                 && let Some(ref nc) = dto.next_cursor
             {
-                if opts.unsafe_raw || crate::text_fence::is_safe_typed_id(IdKind::Agent, nc) {
+                if crate::text_fence::is_safe_typed_id(IdKind::Agent, nc) {
                     out.header()
-                        .lit("Next page: hgy identity find ")
+                        .lit("Next page: hgy ")
+                        .safe_cli_globals(server_prefix)
+                        .lit("identity find ")
                         .host(PeerFieldLabel::Target, &domain)
                         .lit(" --after ")
                         .id(IdKind::Agent, PeerFieldLabel::NextCursor, nc)

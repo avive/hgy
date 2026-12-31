@@ -704,8 +704,9 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     assert!(
         find_stdout.contains(&format!("@acme [{agent_id}]"))
             && find_stdout.contains(&format!(
-                "Next page: hgy identity find acme.com --after {bob_id}"
-            )),
+                "Next page: hgy --server {base_url} identity find acme.com --after {bob_id}"
+            ))
+            && !find_stdout.contains("--keystore"),
         "{find_stdout}"
     );
     let reqs = take_seen(&cmd_tx).await;
@@ -1209,10 +1210,15 @@ async fn hgy_identity_domain_wait_single_deadline_and_in_flight_uncertainty() ->
                     err_sub["retryable"], false,
                     "in-flight timeout must not be blindly retryable: {err_sub}"
                 );
+                let expected_inflight_list = format!(
+                    "hgy --server {url2} --keystore {} --passphrase-file {} identity list",
+                    keystore.display(),
+                    pass_file.display()
+                );
                 assert!(
-                    err_sub["message"]
-                        .as_str()
-                        .is_some_and(|m| m.contains("in flight") && m.contains("hgy identity list")),
+                    err_sub["message"].as_str().is_some_and(
+                        |m| m.contains("in flight") && m.contains(&expected_inflight_list)
+                    ),
                     "{err_sub}"
                 );
                 assert_eq!(seen_sub.len(), 1);

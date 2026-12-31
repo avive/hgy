@@ -3,8 +3,9 @@
 //! - `hgy identity post website --account <host> [--check]`
 
 use super::{frame_own_verified_identity, push_own_identity_text};
-use crate::cli_app::{next_guarded_option_value, signup_next_command_globals};
+use crate::cli_app::next_guarded_option_value;
 use crate::client::{ApiRequest, CliError};
+use crate::cmd_doctor::SafeCommandGlobalsInput;
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::http_date::format_iso8601_utc_ms;
@@ -40,13 +41,16 @@ fn clear_site_not_enabled_uncertainty(mut err: CliError) -> CliError {
     err
 }
 
-fn parse_post_site_kind_arg(raw: &str) -> Result<VerifiedIdentityKind, CliError> {
+fn parse_post_site_kind_arg(
+    raw: &str,
+    global_flags: &str,
+) -> Result<VerifiedIdentityKind, CliError> {
     screen_outbound_arg(raw)?;
     let lower = raw.trim().to_ascii_lowercase();
     if lower == "domain" {
-        return Err(bad_input(
-            "verifying a domain uses a DNS TXT record; run `hgy identity domain <domain>`",
-        ));
+        return Err(bad_input(format!(
+            "verifying a domain uses a DNS TXT record; run `hgy {global_flags}identity domain <domain>`"
+        )));
     }
     match VerifiedIdentityKind::from_wire(&lower) {
         Some(
@@ -54,13 +58,13 @@ fn parse_post_site_kind_arg(raw: &str) -> Result<VerifiedIdentityKind, CliError>
             | VerifiedIdentityKind::Linkedin
             | VerifiedIdentityKind::Website),
         ) => Ok(k),
-        _ => Err(bad_input(
-            "supported kinds for posted-code verification are `x`, `linkedin`, and `website` (verify domains with `hgy identity domain <domain>`)",
-        )),
+        _ => Err(bad_input(format!(
+            "supported kinds for posted-code verification are `x`, `linkedin`, and `website` (verify domains with `hgy {global_flags}identity domain <domain>`)"
+        ))),
     }
 }
 
-fn invalid_website_host_error(trimmed: &str) -> CliError {
+fn invalid_website_host_error(trimmed: &str, global_flags: &str) -> CliError {
     let without_scheme = trimmed
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
@@ -92,7 +96,7 @@ fn invalid_website_host_error(trimmed: &str) -> CliError {
             .filter(|seg| is_valid_linkedin_name(seg))
             .unwrap_or("<name>");
         return bad_input(format!(
-            "a LinkedIn profile is verified as a `linkedin` account, not a `website`; run `hgy identity post linkedin --account {suggested}`"
+            "a LinkedIn profile is verified as a `linkedin` account, not a `website`; run `hgy {global_flags}identity post linkedin --account {suggested}`"
         ));
     }
     if host == "x.com" || host == "twitter.com" {
@@ -117,13 +121,13 @@ fn invalid_website_host_error(trimmed: &str) -> CliError {
             .and_then(normalize_x_username)
             .unwrap_or("<name>");
         return bad_input(format!(
-            "an X account is verified as an `x` account, not a `website`; run `hgy identity post x --account {suggested}`"
+            "an X account is verified as an `x` account, not a `website`; run `hgy {global_flags}identity post x --account {suggested}`"
         ));
     }
     if trimmed.contains("://") || trimmed.contains('/') {
-        return bad_input(
-            "invalid website host: give a bare public lowercase host such as `name.github.io` with no scheme, path, or port (`https://<host>/` is read); accounts on sites or pages under shared hosts such as Linktree are not supported yet (verify `x` or `linkedin` with `hgy identity post <x|linkedin> --account <name>`)",
-        );
+        return bad_input(format!(
+            "invalid website host: give a bare public lowercase host such as `name.github.io` with no scheme, path, or port (`https://<host>/` is read); accounts on sites or pages under shared hosts such as Linktree are not supported yet (verify `x` or `linkedin` with `hgy {global_flags}identity post <x|linkedin> --account <name>`)"
+        ));
     }
     bad_input(
         "invalid website host: must be a public multi-label hostname such as `name.github.io` (at most 240 bytes, no scheme, port, path, IP address, or trailing dot; write non-ASCII names in `xn--` form)",
@@ -132,12 +136,16 @@ fn invalid_website_host_error(trimmed: &str) -> CliError {
 
 /// Strip at most one leading `@` for `x`/`linkedin` without changing case, or lowercase and validate
 /// a bare public DNS host for `website`. Never echoes invalid input.
-fn normalize_post_account_arg(kind: VerifiedIdentityKind, raw: &str) -> Result<String, CliError> {
+fn normalize_post_account_arg(
+    kind: VerifiedIdentityKind,
+    raw: &str,
+    global_flags: &str,
+) -> Result<String, CliError> {
     screen_outbound_arg(raw)?;
     if kind == VerifiedIdentityKind::Website {
         let trimmed = raw.trim();
         return normalize_identity_domain(trimmed)
-            .ok_or_else(|| invalid_website_host_error(trimmed));
+            .ok_or_else(|| invalid_website_host_error(trimmed, global_flags));
     }
     let stripped = raw.strip_prefix('@').unwrap_or(raw);
     if !is_valid_identity_name(kind.as_str(), stripped) {
@@ -209,7 +217,13 @@ pub(super) async fn cmd_identity_post(
             "usage: hgy identity post <x|linkedin|website> --account <name> [--check --url '<address>']",
         )
     })?;
-    let kind = parse_post_site_kind_arg(&raw_kind)?;
+    let globals_input = SafeCommandGlobalsInput::from_opts(opts);
+    let (global_flags, omitted_path_flags) =
+        crate::blocking_io::run_blocking("resolve safe command global flags", move || {
+            Ok(globals_input.format_prefix_blocking())
+        })
+        .await?;
+    let kind = parse_post_site_kind_arg(&raw_kind, &global_flags)?;
     if raw_url.is_some() && kind == VerifiedIdentityKind::Website {
         return Err(bad_input(
             "--url is not allowed for `website`: hg reads the home page `https://<host>/` of the host in `--account`",
@@ -218,7 +232,7 @@ pub(super) async fn cmd_identity_post(
     if raw_url.is_some() && !check {
         return Err(bad_input("--url requires --check"));
     }
-    let account_name = normalize_post_account_arg(kind, &raw_account)?;
+    let account_name = normalize_post_account_arg(kind, &raw_account, &global_flags)?;
     let post_id = if check && kind != VerifiedIdentityKind::Website {
         let raw_url = raw_url.ok_or_else(|| {
             bad_input(
@@ -241,7 +255,9 @@ pub(super) async fn cmd_identity_post(
     let agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
-            "keystore is not signed up; run `hgy signup` and `hgy verify` first",
+            format!(
+                "keystore is not signed up; run `hgy {global_flags}signup` and `hgy {global_flags}verify` first"
+            ),
         )
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
@@ -251,7 +267,6 @@ pub(super) async fn cmd_identity_post(
     let is_website = kind == VerifiedIdentityKind::Website;
     let shown_target =
         identity_shown_name(site, &account_name).unwrap_or_else(|| account_name.clone());
-    let (global_flags, omitted_path_flags) = signup_next_command_globals(opts).await?;
     let omitted_suffix = if omitted_path_flags.is_empty() {
         String::new()
     } else {

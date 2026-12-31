@@ -556,12 +556,14 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
     let vk_out = hgy.output(&["webhook", "verify-key"]).await?;
     assert!(vk_out.status.success());
     let vk_txt = String::from_utf8_lossy(&vk_out.stdout);
+    let expected_vk_cmd = format!("hgy --server {server_url} webhook verify-key --json");
     assert!(
         vk_txt.contains("suite=MlDsa87")
             && vk_txt.contains("created=2025-12-16T21:20:00Z")
             && vk_txt.contains("expires=2025-12-17T21:20:00Z")
             && vk_txt.contains("fingerprint=sha384:")
-            && vk_txt.contains("hgy webhook verify-key --json")
+            && vk_txt.contains(&expected_vk_cmd)
+            && !vk_txt.contains("--keystore")
             && !vk_txt.contains("pubkey_b64=")
             && !vk_txt.contains("AAAA")
             && !vk_txt.contains("_ms="),
@@ -579,6 +581,11 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
     //     targets so unknown agents/blocks aren't conflated with unconfigured streams), keeps
     //     stderr empty, and preserves exit 5; `--json` stays exit 5 `NOT_FOUND` on stderr with
     //     empty stdout for both.
+    let expected_webhook_set = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {} webhook set",
+        ks_root_path.display(),
+        pass_file.display(),
+    );
     let expected_stream_enable = format!(
         "hgy --server {server_url} --keystore {} --passphrase-file {} social stream enable",
         ks_root_path.display(),
@@ -589,7 +596,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
             &["webhook", "get"][..],
             0,
             "No webhook configured.",
-            Some("hgy webhook set"),
+            Some(expected_webhook_set.as_str()),
             None,
         ),
         (

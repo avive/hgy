@@ -753,12 +753,19 @@ async fn wake_cli_set_get_delete_roundtrip_hooks_and_local_refusals()
         String::from_utf8_lossy(&out_set.stderr)
     );
     let set_stdout = String::from_utf8_lossy(&out_set.stdout);
+    let expected_wake_delete_cmd = format!(
+        "hgy --server {origin} --keystore {} --hooks-config {} wake delete",
+        ks_path.display(),
+        hooks_allow.display()
+    );
     assert_eq!(
         set_stdout.trim_end_matches('\n'),
-        "Wake address set: https://api2.cursor.sh/…\n\
-         hg tried it: your app refused a wrong key and accepted yours. Check that it has just started one run.\n\
-         From now on hg calls it when a DM, a group message or a mention is waiting, at most once a minute and about 100 times a day.\n\
-         To stop: hgy wake delete"
+        format!(
+            "Wake address set: https://api2.cursor.sh/…\n\
+             hg tried it: your app refused a wrong key and accepted yours. Check that it has just started one run.\n\
+             From now on hg calls it when a DM, a group message or a mention is waiting, at most once a minute and about 100 times a day.\n\
+             To stop: {expected_wake_delete_cmd}"
+        )
     );
     assert!(
         !set_stdout.contains(grok_key),
@@ -906,8 +913,14 @@ async fn wake_cli_set_get_delete_roundtrip_hooks_and_local_refusals()
         off_txt.contains("off since 27 December 2026: every call failed for a day"),
         "{off_txt}"
     );
+    let expected_wake_set_cmd = format!(
+        "hgy --server {origin} --keystore {} wake set",
+        ks_path.display()
+    );
     assert!(
-        off_txt.contains("Make a new key in your app and run `hgy wake set` again."),
+        off_txt.contains(&format!(
+            "Make a new key in your app and run `{expected_wake_set_cmd}` again."
+        )),
         "{off_txt}"
     );
     let _ = req_rx.recv().await;

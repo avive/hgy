@@ -209,11 +209,24 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
 
     // 3. Invalid local args, short links, non-ASCII LinkedIn names, and option-like secrets
     //    must exit 2 without echoing bad inputs or sending HTTP.
+    let expected_local_prefix = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {}",
+        keystore.display(),
+        pass_file.display()
+    );
+    let expect_domain_cmd = format!("{expected_local_prefix} identity domain");
+    let expect_x_acme_bot = format!("{expected_local_prefix} identity post x --account Acme_Bot");
+    let expect_x_acme = format!("{expected_local_prefix} identity post x --account acme");
+    let expect_x_placeholder = format!("{expected_local_prefix} identity post x --account <name>");
+    let expect_li_jane =
+        format!("{expected_local_prefix} identity post linkedin --account Jane-Doe");
+    let expect_li_placeholder =
+        format!("{expected_local_prefix} identity post linkedin --account <name>");
     let bad_cases: &[(&[&str], Option<&str>, &[&str])] = &[
         (
             &["identity", "post", "domain", "--account", "acme.com"],
             None,
-            &["hgy identity domain"],
+            &[expect_domain_cmd.as_str()],
         ),
         (
             &["identity", "post", "facebook", "--account", "acme"],
@@ -256,12 +269,12 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
                 "https://x.com/Acme_Bot",
             ],
             None,
-            &["hgy identity post x --account Acme_Bot"],
+            &[expect_x_acme_bot.as_str()],
         ),
         (
             &["identity", "post", "website", "--account", "x.com/acme"],
             None,
-            &["hgy identity post x --account acme"],
+            &[expect_x_acme.as_str()],
         ),
         (
             &[
@@ -272,7 +285,7 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
                 "https://x.com/bad*name",
             ],
             Some("bad*name"),
-            &["hgy identity post x --account <name>"],
+            &[expect_x_placeholder.as_str()],
         ),
         (
             &[
@@ -283,7 +296,7 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
                 "https://www.linkedin.com/in/Jane-Doe/",
             ],
             None,
-            &["hgy identity post linkedin --account Jane-Doe"],
+            &[expect_li_jane.as_str()],
         ),
         (
             &[
@@ -294,7 +307,7 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
                 "https://www.linkedin.com/in/bad*name",
             ],
             Some("bad*name"),
-            &["hgy identity post linkedin --account <name>"],
+            &[expect_li_placeholder.as_str()],
         ),
         (
             &["identity", "post", "website", "--account", "linktr.ee/acme"],
@@ -1099,20 +1112,32 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
         }
     };
 
-    let expected_x_recheck = format!(
-        "hgy --server {base_url} identity post x --account Acme_Bot --check --url '<post-url>'"
-    );
+    let expected_prefix = match &hooks_cfg {
+        Some(cfg) => format!(
+            "hgy --server {base_url} --keystore {} --passphrase-file {} --hooks-config {}",
+            keystore.display(),
+            pass_file.display(),
+            cfg.display()
+        ),
+        None => format!(
+            "hgy --server {base_url} --keystore {} --passphrase-file {}",
+            keystore.display(),
+            pass_file.display()
+        ),
+    };
+    let expected_x_recheck =
+        format!("{expected_prefix} identity post x --account Acme_Bot --check --url '<post-url>'");
     let expected_x_new_recheck = format!(
-        "hgy --server {base_url} identity post x --account Acme_Bot --check --url '<new-post-url>'"
+        "{expected_prefix} identity post x --account Acme_Bot --check --url '<new-post-url>'"
     );
     let expected_x_restart = format!(
-        "start again with `hgy --server {base_url} identity post x --account Acme_Bot` for a new code"
+        "start again with `{expected_prefix} identity post x --account Acme_Bot` for a new code"
     );
     let expected_web_recheck =
-        format!("hgy --server {base_url} identity post website --account name.github.io --check");
+        format!("{expected_prefix} identity post website --account name.github.io --check");
     let expected_web_redir_post =
-        format!("hgy --server {base_url} identity post website --account <final-host>");
-    let expected_web_redir_domain = format!("hgy --server {base_url} identity domain <domain>");
+        format!("{expected_prefix} identity post website --account <final-host>");
+    let expected_web_redir_domain = format!("{expected_prefix} identity domain <domain>");
 
     // 1. Start X (@Acme_Bot strips @, keeps case) -> text output
     let start_x = run(&["identity", "post", "x", "--account", "@Acme_Bot"]).await?;
@@ -2394,9 +2419,7 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
 
     let default_home = dir.join("default-home");
     fs::create_dir_all(&default_home)?;
-    let default_pf = dir.join("default-pass.txt");
-    write_mode(&default_pf, b"default-origin-pass", 0o600)?;
-    let hgy_default = HgyRun::new(&default_home).passphrase_file_env(&default_pf);
+    let hgy_default = HgyRun::new(&default_home).passphrase_env("default-origin-pass");
     assert!(
         hgy_default
             .output(&["init", "--label", "default-globals"])

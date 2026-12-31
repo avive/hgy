@@ -18,6 +18,7 @@ use crate::client::{
     ACCOUNT_GONE_NEXT_STEP, CliError, canonicalize_origin_best_effort, percent_encode,
 };
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::{KeystoreRootKeyStatus, LocalKeystoreState};
@@ -810,6 +811,12 @@ pub(crate) async fn cmd_standing(
         None
     };
 
+    let appeal_globals = if summary.suspended && active_pending_appeal.is_none() {
+        Some(ResolvedCommandGlobals::resolve_async(opts).await?)
+    } else {
+        None
+    };
+
     if summary.suspended {
         let mut h = out.header();
         h.lit("Suspension: ");
@@ -825,7 +832,12 @@ pub(crate) async fn cmd_standing(
                 .id(IdKind::Appeal, PeerFieldLabel::AppealId, &pending.appeal_id)
                 .lit(" pending)");
         } else {
-            h.lit(" — file an appeal with `hgy appeal --reason '<explanation>'`");
+            let appeal_prefix = appeal_globals
+                .as_ref()
+                .map_or("", ResolvedCommandGlobals::prefix);
+            h.lit(" — file an appeal with `hgy ")
+                .safe_cli_globals(appeal_prefix)
+                .lit("appeal --reason '<explanation>'`");
         }
         h.finish();
     } else {
@@ -862,7 +874,11 @@ pub(crate) async fn cmd_standing(
             }
         }
     }
-    out.print_always_wrapped("standing")
+    out.print_always_wrapped("standing")?;
+    if let Some(ref g) = appeal_globals {
+        g.warn_if_omitted();
+    }
+    Ok(())
 }
 
 /// `hgy appeal --reason <text> [--json]` or `hgy appeal <list|get|resolve> ...`
@@ -917,6 +933,7 @@ pub(crate) async fn cmd_appeal(
     )
     .await?;
 
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
@@ -964,7 +981,10 @@ pub(crate) async fn cmd_appeal(
         Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
             err,
             false,
-            "Suspension appeal submission outcome is uncertain (your appeal may already have been filed). Run `hgy standing` to check your appeals before retrying.".to_string(),
+            format!(
+                "Suspension appeal submission outcome is uncertain (your appeal may already have been filed). Run `{}` to check your appeals before retrying.",
+                cmd_globals.format_cmd("standing")
+            ),
         )),
         Err(err) => Err(err),
     }
@@ -1135,6 +1155,7 @@ async fn cmd_appeal_resolve(
     )
     .await?;
 
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut ctx = Ctx::open_async(opts).await?;
     let mut req = ResolveAppealRequestDto {
         resolution,
@@ -1181,7 +1202,8 @@ async fn cmd_appeal_resolve(
             err,
             false,
             format!(
-                "Appeal resolution outcome is uncertain (appeal {appeal_id} may already have been resolved). Run `hgy appeal get {appeal_id}` to check its status before retrying."
+                "Appeal resolution outcome is uncertain (appeal {appeal_id} may already have been resolved). Run `{}` to check its status before retrying.",
+                cmd_globals.format_cmd(&format!("appeal get {appeal_id}"))
             ),
         )),
         Err(err) => Err(err),

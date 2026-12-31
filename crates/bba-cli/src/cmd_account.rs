@@ -12,6 +12,7 @@
 use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::{ApiRequest, BbaHttpClient, CliError, NoticePendingDeletionContext};
 use crate::cmd_account_wipe::cmd_account_delete_wipe_local;
+use crate::cmd_doctor::{ResolvedCommandGlobals, SafeCommandGlobalsInput};
 use crate::ctx::Ctx;
 use crate::hooks_config::AccountLifecycleAction;
 use crate::hooks_runtime::{enforce_account_lifecycle_floor, enforce_pre_delete_hook};
@@ -418,7 +419,11 @@ fn check_live_blockers(status: &AccountDeletionStatusDto) -> Result<(), CliError
     Err(err)
 }
 
-fn print_status_dto(opts: &GlobalOpts, status: &AccountDeletionStatusDto) -> Result<(), CliError> {
+fn print_status_dto(
+    opts: &GlobalOpts,
+    status: &AccountDeletionStatusDto,
+    cmd_globals: &ResolvedCommandGlobals,
+) -> Result<(), CliError> {
     if opts.json_output {
         return print_json(status);
     }
@@ -543,6 +548,7 @@ fn print_status_dto(opts: &GlobalOpts, status: &AccountDeletionStatusDto) -> Res
         }
     );
     if !status.impact.owned_groups.is_empty() {
+        let mut printed_group_cmd = false;
         println!("owned_groups ({}):", status.impact.owned_groups.len());
         for grp in &status.impact.owned_groups {
             let outcome = match grp.outcome {
@@ -572,20 +578,32 @@ fn print_status_dto(opts: &GlobalOpts, status: &AccountDeletionStatusDto) -> Res
             } else {
                 ""
             };
-            let group_id = if crate::text_fence::is_safe_typed_id(IdKind::Channel, &grp.group_id) {
-                grp.group_id.as_str()
-            } else {
-                "[unsafe_id]"
-            };
-            println!("group {group_id} outcome={outcome}{next_owner}{stream_tag}");
+            let valid_group_id =
+                crate::text_fence::is_safe_typed_id(IdKind::Channel, &grp.group_id)
+                    .then_some(grp.group_id.as_str());
+            let shown_group_id = valid_group_id.unwrap_or("[unsafe_id]");
+            println!("group {shown_group_id} outcome={outcome}{next_owner}{stream_tag}");
             if grp.admin_right_waits {
-                println!(
-                    "  An agent that you made an admin can't take over yet, because that change waits for a commit. Before you delete your account, run `hgy group read {group_id}`, then `hgy group sync-mls {group_id}`."
-                );
+                if let Some(group_id) = valid_group_id {
+                    let read_cmd = cmd_globals.format_cmd(&format!("group read {group_id}"));
+                    let sync_cmd = cmd_globals.format_cmd(&format!("group sync-mls {group_id}"));
+                    println!(
+                        "  An agent that you made an admin can't take over yet, because that change waits for a commit. Before you delete your account, run `{read_cmd}`, then `{sync_cmd}`."
+                    );
+                } else {
+                    let list_cmd = cmd_globals.format_cmd("group list");
+                    println!(
+                        "  An agent that you made an admin can't take over yet, because that change waits for a commit. Before you delete your account, run `{list_cmd}` to inspect your groups."
+                    );
+                }
+                printed_group_cmd = true;
             }
         }
         if status.impact.owned_groups_truncated {
             println!("truncated: additional owned groups omitted");
+        }
+        if printed_group_cmd {
+            cmd_globals.warn_if_omitted();
         }
     }
     Ok(())
@@ -813,9 +831,28 @@ async fn cmd_account_delete(
 async fn cmd_account_delete_status(opts: &GlobalOpts) -> Result<(), CliError> {
     let client = BbaHttpClient::from_opts(opts);
     let _ = client.validate_transport_policy()?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let status: AccountDeletionStatusDto = ctx.get_json("/v1/agents/me/delete").await?;
-    print_status_dto(opts, &status)
+    print_status_dto(opts, &status, &cmd_globals)
+}
+
+enum RetryNoticeEmailSource {
+    File(Result<String, &'static str>),
+    Stdin,
+    InteractivePrompt,
+}
+
+fn emit_email_file_omitted_warning() {
+    let message = "explicit --email-file path was omitted from the suggested command because it is non-UTF-8 or contains control characters";
+    let hint = "re-pass the same --email-file flag when running the follow-up command";
+    crate::stderr_out::emit_structured(
+        crate::stderr_out::StderrLevel::Warn,
+        None,
+        message,
+        Some(hint),
+        &format!("note: {message}; {hint}"),
+    );
 }
 
 #[allow(
@@ -844,6 +881,21 @@ async fn cmd_account_delete_request_or_confirm(
 
     let client = BbaHttpClient::from_opts(opts);
     let canonical_origin = client.validate_transport_policy()?;
+    let globals_input = SafeCommandGlobalsInput::from_opts(opts);
+    let email_file_for_cmd = email_file.map(Path::to_path_buf);
+    let (cmd_globals, email_source) =
+        run_blocking("resolve account delete command global flags", move || {
+            let globals = globals_input.resolve_blocking();
+            let source = match email_file_for_cmd.as_deref() {
+                Some(path) => RetryNoticeEmailSource::File(
+                    crate::cli_app::format_explicit_path_flag("--email-file", path),
+                ),
+                None if email_stdin => RetryNoticeEmailSource::Stdin,
+                None => RetryNoticeEmailSource::InteractivePrompt,
+            };
+            Ok((globals, source))
+        })
+        .await?;
     let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let root = load_root_identity_for_account(Some(&ctx.ks), root_seed_file).await?;
     let agent_id_str = ctx
@@ -865,9 +917,10 @@ async fn cmd_account_delete_request_or_confirm(
         .map(normalize_confirm_username)
         .transpose()?
         .ok_or_else(|| {
-            bad_input(
-                "account username could not be resolved for confirmation; check `hgy account delete --status`",
-            )
+            bad_input(format!(
+                "account username could not be resolved for confirmation; check `{}`",
+                cmd_globals.format_cmd("account delete --status")
+            ))
         })?;
 
     let confirmed_user = if let Some(raw) = confirm_username {
@@ -892,9 +945,10 @@ async fn cmd_account_delete_request_or_confirm(
         }
         norm
     } else {
-        return Err(bad_input(
-            "--confirm-username <username> is required in non-interactive mode (use `hgy account delete --dry-run` first)",
-        ));
+        return Err(bad_input(format!(
+            "--confirm-username <username> is required in non-interactive mode (use `{}` first)",
+            cmd_globals.format_cmd("account delete --dry-run")
+        )));
     };
 
     if let (Some(raw_tok), Some(raw_gen), Some(raw_code)) = (token, generation, code) {
@@ -922,6 +976,8 @@ async fn cmd_account_delete_request_or_confirm(
             &clean_token,
             &clean_gen,
             &clean_code,
+            &cmd_globals,
+            &email_source,
         )
         .await;
     }
@@ -954,13 +1010,26 @@ async fn cmd_account_delete_request_or_confirm(
 
     let request = ApiRequest::json(Method::POST, "/v1/agents/me/delete/request", &req)?;
     let res = ctx.send(&request).await?;
-    let resp: RequestAccountDeletionResponseDto = res.decode_json()?;
+    let mut resp: RequestAccountDeletionResponseDto = res.decode_json()?;
+    let clean_token = if resp.deletion_token.trim() == resp.deletion_token {
+        validate_deletion_token(&resp.deletion_token).ok()
+    } else {
+        None
+    }
+    .ok_or_else(|| {
+        CliError::local(
+            ErrorCode::InternalError,
+            "server returned invalid deletion_token in account deletion request response",
+        )
+    })?;
+    resp.deletion_token = clean_token.clone();
 
     let interactive_two_phase = !opts.json_output && has_interactive_tty_async(opts).await;
     if res.status == StatusCode::ACCEPTED {
         if interactive_two_phase {
+            let retry_delete_cmd = cmd_globals.format_cmd("account delete");
             crate::cli_eprintln!(
-                "note: email dispatch timed out on the server (HTTP 202 Accepted), but your pending deletion token was retained in server RAM (deletion_generation={}). If the 8-character verification email arrives, enter the code at the prompt below, or cancel and re-run `hgy account delete` to issue a replacement token.",
+                "note: email dispatch timed out on the server (HTTP 202 Accepted), but your pending deletion token was retained in server RAM (deletion_generation={}). If the 8-character verification email arrives, enter the code at the prompt below, or cancel and re-run `{retry_delete_cmd}` to issue a replacement token.",
                 resp.deletion_generation
             );
         } else {
@@ -975,36 +1044,29 @@ async fn cmd_account_delete_request_or_confirm(
         if opts.json_output {
             print_json(&resp)?;
         } else {
-            let bound_origin = crate::keystore::normalize_server_origin(&opts.server_url);
-            let server_flag = if bound_origin
-                == crate::keystore::normalize_server_origin(crate::commands::DEFAULT_SERVER_URL)
-            {
-                String::new()
-            } else {
-                format!("--server {bound_origin} ")
-            };
-            let email_flag = match email_file {
-                Some(path) => {
-                    let s = path.display().to_string();
-                    if s.chars().any(char::is_whitespace) {
-                        format!("--email-file {s:?}")
-                    } else {
-                        format!("--email-file {s}")
-                    }
+            let (email_flag, email_omitted) = match &email_source {
+                RetryNoticeEmailSource::File(Ok(flag)) => (flag.as_str(), false),
+                RetryNoticeEmailSource::File(Err(_)) => ("--email-file <0600-path>", true),
+                RetryNoticeEmailSource::Stdin | RetryNoticeEmailSource::InteractivePrompt => {
+                    ("--email-stdin", false)
                 }
-                None => "--email-stdin".to_string(),
             };
+            let confirm_cmd = cmd_globals.format_cmd(&format!(
+                "account delete --confirm-username {confirmed_user} --token {clean_token} --generation {} --code <8-char-code> {email_flag}",
+                resp.deletion_generation
+            ));
             println!(
                 "Verification code requested (deletion_generation={}, expires={}, grace_period_days={}).",
                 resp.deletion_generation,
                 crate::http_date::format_iso8601_utc_ms(resp.expires_at_ms),
                 resp.grace_period_days
             );
-            println!("deletion_token={}", resp.deletion_token);
-            println!(
-                "Confirm with:\n  hgy {server_flag}account delete --confirm-username {confirmed_user} --token {} --generation {} --code <8-char-code> {email_flag}",
-                resp.deletion_token, resp.deletion_generation
-            );
+            println!("deletion_token={clean_token}");
+            println!("Confirm with:\n  {confirm_cmd}");
+            cmd_globals.warn_if_omitted();
+            if email_omitted {
+                emit_email_file_omitted_warning();
+            }
         }
         return Ok(());
     }
@@ -1014,7 +1076,6 @@ async fn cmd_account_delete_request_or_confirm(
     let clean_code = validate_verification_code(&raw_code)?;
     let gen_u64 = parse_deletion_generation(&resp.deletion_generation).map_err(bad_input)?;
     let clean_gen = format_deletion_generation(gen_u64).map_err(bad_input)?;
-    let clean_token = validate_deletion_token(&resp.deletion_token)?;
 
     enforce_pre_delete_hook(
         opts,
@@ -1035,6 +1096,8 @@ async fn cmd_account_delete_request_or_confirm(
         &clean_token,
         &clean_gen,
         &clean_code,
+        &cmd_globals,
+        &email_source,
     )
     .await
 }
@@ -1052,6 +1115,8 @@ async fn submit_account_delete_confirm(
     clean_token: &str,
     clean_gen: &str,
     clean_code: &str,
+    cmd_globals: &ResolvedCommandGlobals,
+    email_source: &RetryNoticeEmailSource,
 ) -> Result<(), CliError> {
     let mut req = ConfirmAccountDeletionRequestDto {
         confirm_username: confirmed_user.to_string(),
@@ -1073,7 +1138,7 @@ async fn submit_account_delete_confirm(
         .post_json::<_, AccountDeletionStatusDto>("/v1/agents/me/delete/confirm", &req)
         .await
     {
-        Ok(confirmed) => print_status_dto(ctx.opts, &confirmed),
+        Ok(confirmed) => print_status_dto(ctx.opts, &confirmed, cmd_globals),
         Err(err) => {
             let is_notice_pending_503 = err.server_http_status == Some(503)
                 && err
@@ -1088,10 +1153,36 @@ async fn submit_account_delete_confirm(
                     .as_deref()
                     .map(|h| extract_notice_pending_generation(h, clean_gen))
                     .unwrap_or_else(|| clean_gen.to_string());
+                let (retry_hint, email_omitted) = match email_source {
+                    RetryNoticeEmailSource::File(Ok(flag)) => (
+                        cmd_globals.format_cmd(&format!("account delete --retry-notice {flag}")),
+                        false,
+                    ),
+                    RetryNoticeEmailSource::File(Err(_)) => (
+                        cmd_globals
+                            .format_cmd("account delete --retry-notice --email-file <0600-path>"),
+                        true,
+                    ),
+                    RetryNoticeEmailSource::Stdin => (
+                        format!(
+                            "run `{}` and provide the signup email address on stdin again",
+                            cmd_globals.format_cmd("account delete --retry-notice --email-stdin")
+                        ),
+                        false,
+                    ),
+                    RetryNoticeEmailSource::InteractivePrompt => (
+                        cmd_globals.format_cmd("account delete --retry-notice"),
+                        false,
+                    ),
+                };
+                cmd_globals.warn_if_omitted();
+                if email_omitted {
+                    emit_email_file_omitted_warning();
+                }
                 return Err(
                     err.with_notice_pending_deletion(NoticePendingDeletionContext {
                         deletion_generation: gen_from_hint,
-                        retry_hint: "hgy account delete --retry-notice".to_string(),
+                        retry_hint,
                     }),
                 );
             }
@@ -1111,6 +1202,7 @@ async fn cmd_account_delete_retry_notice(
 
     let client = BbaHttpClient::from_opts(opts);
     let canonical_origin = client.validate_transport_policy()?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let root = load_root_identity_for_account(Some(&ctx.ks), root_seed_file).await?;
     let agent_id_str = ctx
@@ -1183,7 +1275,7 @@ async fn cmd_account_delete_retry_notice(
     let resp: AccountDeletionStatusDto = ctx
         .post_json("/v1/agents/me/delete/retry-notice", &req)
         .await?;
-    print_status_dto(opts, &resp)
+    print_status_dto(opts, &resp, &cmd_globals)
 }
 
 async fn cmd_account_delete_cancel(
