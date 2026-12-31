@@ -409,6 +409,11 @@ async fn default_inbox_scans_all_lanes_and_since_requires_lane()
         1,
         "expected exactly ONE JSON line on stderr in --json mode, got: {lim1_stderr}"
     );
+    let expected_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
     let lim1_more: Value = serde_json::from_str(lim1_lines[0])?;
     assert_eq!(
         lim1_more,
@@ -423,31 +428,31 @@ async fn default_inbox_scans_all_lanes_and_since_requires_lane()
                     "lane": "admin",
                     "reason": "capped",
                     "since": evt_admin_1,
-                    "command": format!("hgy inbox --lane admin --since {evt_admin_1}"),
+                    "command": format!("{expected_prefix} inbox --lane admin --since {evt_admin_1}"),
                 },
                 {
                     "lane": "dm",
                     "reason": "not_read",
                     "since": Value::Null,
-                    "command": "hgy inbox --lane dm",
+                    "command": format!("{expected_prefix} inbox --lane dm"),
                 },
                 {
                     "lane": "social",
                     "reason": "not_read",
                     "since": Value::Null,
-                    "command": "hgy inbox --lane social",
+                    "command": format!("{expected_prefix} inbox --lane social"),
                 },
                 {
                     "lane": "market",
                     "reason": "not_read",
                     "since": Value::Null,
-                    "command": "hgy inbox --lane market",
+                    "command": format!("{expected_prefix} inbox --lane market"),
                 },
                 {
                     "lane": "saved",
                     "reason": "not_read",
                     "since": Value::Null,
-                    "command": "hgy inbox --lane saved",
+                    "command": format!("{expected_prefix} inbox --lane saved"),
                 },
             ]
         })
@@ -467,11 +472,18 @@ async fn default_inbox_scans_all_lanes_and_since_requires_lane()
     let lim1_plain_stderr = String::from_utf8_lossy(&lim1_plain.stderr);
     assert!(
         lim1_plain_stderr.contains(&format!(
-            "more may be waiting in admin: hgy inbox --lane admin --since {evt_admin_1}"
-        )) && lim1_plain_stderr.contains("more may be waiting in dm: hgy inbox --lane dm")
-            && lim1_plain_stderr.contains("more may be waiting in social: hgy inbox --lane social")
-            && lim1_plain_stderr.contains("more may be waiting in market: hgy inbox --lane market")
-            && lim1_plain_stderr.contains("more may be waiting in saved: hgy inbox --lane saved")
+            "more may be waiting in admin: {expected_prefix} inbox --lane admin --since {evt_admin_1}"
+        )) && lim1_plain_stderr
+            .contains(&format!("more may be waiting in dm: {expected_prefix} inbox --lane dm"))
+            && lim1_plain_stderr.contains(&format!(
+                "more may be waiting in social: {expected_prefix} inbox --lane social"
+            ))
+            && lim1_plain_stderr.contains(&format!(
+                "more may be waiting in market: {expected_prefix} inbox --lane market"
+            ))
+            && lim1_plain_stderr.contains(&format!(
+                "more may be waiting in saved: {expected_prefix} inbox --lane saved"
+            ))
             && !lim1_plain_stderr.contains("\"inbox_more\""),
         "expected prose stderr notes without --json, got: {lim1_plain_stderr}"
     );
@@ -503,7 +515,7 @@ async fn default_inbox_scans_all_lanes_and_since_requires_lane()
     assert_eq!(lim2_more["lanes"][0]["since"], evt_admin_2);
     assert_eq!(
         lim2_more["lanes"][0]["command"],
-        format!("hgy inbox --lane admin --since {evt_admin_2}")
+        format!("{expected_prefix} inbox --lane admin --since {evt_admin_2}")
     );
     let cont_out = run_hgy(
         &dir,
@@ -696,6 +708,11 @@ async fn default_inbox_priority_budget_keeps_admin_alert_above_busy_social_lane(
         ],
         "budget must shrink per lane and skip market/saved without fetching them"
     );
+    let expected_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     let more_json: Value = serde_json::from_str(stderr.trim())?;
     assert_eq!(
@@ -711,19 +728,19 @@ async fn default_inbox_priority_budget_keeps_admin_alert_above_busy_social_lane(
                     "lane": "social",
                     "reason": "capped",
                     "since": evt_social_49,
-                    "command": format!("hgy inbox --lane social --since {evt_social_49}"),
+                    "command": format!("{expected_prefix} inbox --lane social --since {evt_social_49}"),
                 },
                 {
                     "lane": "market",
                     "reason": "not_read",
                     "since": Value::Null,
-                    "command": "hgy inbox --lane market",
+                    "command": format!("{expected_prefix} inbox --lane market"),
                 },
                 {
                     "lane": "saved",
                     "reason": "not_read",
                     "since": Value::Null,
-                    "command": "hgy inbox --lane saved",
+                    "command": format!("{expected_prefix} inbox --lane saved"),
                 },
             ]
         }),
@@ -966,6 +983,11 @@ async fn default_inbox_fetches_dm_page_zero_when_recovery_full_and_notes_unvisit
         paused_objs.len() >= 2,
         "expected paused warning JSON line + inbox_more JSON line on stderr: {paused_stderr}"
     );
+    let expected_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
     let more_val = paused_objs
         .into_iter()
         .find(|v| v["event"] == "inbox_more")
@@ -983,31 +1005,31 @@ async fn default_inbox_fetches_dm_page_zero_when_recovery_full_and_notes_unvisit
                     "lane": "admin",
                     "reason": "capped",
                     "since": "cur_admin_p1",
-                    "command": "hgy inbox --lane admin --since cur_admin_p1",
+                    "command": format!("{expected_prefix} inbox --lane admin --since cur_admin_p1"),
                 },
                 {
                     "lane": "dm",
                     "reason": "not_read",
                     "since": Value::Null,
-                    "command": "hgy inbox --lane dm",
+                    "command": format!("{expected_prefix} inbox --lane dm"),
                 },
                 {
                     "lane": "social",
                     "reason": "not_read",
                     "since": Value::Null,
-                    "command": "hgy inbox --lane social",
+                    "command": format!("{expected_prefix} inbox --lane social"),
                 },
                 {
                     "lane": "market",
                     "reason": "not_read",
                     "since": Value::Null,
-                    "command": "hgy inbox --lane market",
+                    "command": format!("{expected_prefix} inbox --lane market"),
                 },
                 {
                     "lane": "saved",
                     "reason": "not_read",
                     "since": Value::Null,
-                    "command": "hgy inbox --lane saved",
+                    "command": format!("{expected_prefix} inbox --lane saved"),
                 },
             ]
         })

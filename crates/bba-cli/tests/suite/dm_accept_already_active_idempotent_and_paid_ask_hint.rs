@@ -225,10 +225,15 @@ async fn dm_accept_already_active_hint_exits_zero_and_never_matches_message_text
             && plain_stderr.contains(&peer_agent),
         "a DM that was never shown is named with its agent, and nothing else: {plain_stderr}"
     );
+    let expected_read_cmd = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {} dm read {dm_id}",
+        ks_path.display(),
+        pass_file.display()
+    );
     let plain_stdout = String::from_utf8_lossy(&plain_out.stdout);
     assert!(
         plain_stdout.contains(&format!("DM {dm_id} is already active"))
-            && plain_stdout.contains(&format!("hgy dm read {dm_id}")),
+            && plain_stdout.contains(&expected_read_cmd),
         "unexpected plain stdout: {plain_stdout}"
     );
     assert_eq!(
@@ -259,7 +264,7 @@ async fn dm_accept_already_active_hint_exits_zero_and_never_matches_message_text
     assert_eq!(json_val["already_active"].as_bool(), Some(true));
     assert_eq!(
         json_val["next_command"].as_str(),
-        Some(format!("hgy dm read {dm_id}").as_str())
+        Some(expected_read_cmd.as_str())
     );
     assert_eq!(
         req_count.load(Ordering::SeqCst),
@@ -437,11 +442,16 @@ async fn dm_request_already_exists_on_accepted_pending_payment_names_right_next_
             .is_some_and(|m| m.contains(&dm_id)),
         "message must name {dm_id}: {recip_err}"
     );
+    let expected_prefix = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
     let recip_hint = recip_err["hint"].as_str().unwrap_or_default();
     assert!(
-        recip_hint.contains(&format!("hgy dm read {dm_id}"))
-            && recip_hint.contains(&format!("hgy dm waive {dm_id}"))
-            && !recip_hint.contains("hgy dm accept"),
+        recip_hint.contains(&format!("{expected_prefix} dm read {dm_id}"))
+            && recip_hint.contains(&format!("{expected_prefix} dm waive {dm_id}"))
+            && !recip_hint.contains("dm accept"),
         "recipient AcceptedPendingPayment hint must point to read/waive, never accept: {recip_err}"
     );
 
@@ -467,9 +477,9 @@ async fn dm_request_already_exists_on_accepted_pending_payment_names_right_next_
     assert_eq!(init_err["code"].as_str(), Some("ALREADY_EXISTS"));
     let init_hint = init_err["hint"].as_str().unwrap_or_default();
     assert!(
-        init_hint.contains(&format!("hgy dm settle {dm_id}"))
-            && init_hint.contains(&format!("hgy dm read {dm_id}"))
-            && !init_hint.contains("hgy dm accept"),
+        init_hint.contains(&format!("{expected_prefix} dm settle {dm_id}"))
+            && init_hint.contains(&format!("{expected_prefix} dm read {dm_id}"))
+            && !init_hint.contains("dm accept"),
         "initiator AcceptedPendingPayment hint must point to settle/read, never accept: {init_err}"
     );
 

@@ -15,6 +15,7 @@ pub(crate) mod wait;
 
 use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::CliError;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::dm_places::changed_dms_when_remembering;
 use crate::key_check::places::ShownDm;
@@ -232,18 +233,21 @@ pub(crate) async fn run_inbox_unread(
         );
     }
 
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let globals_prefix = cmd_globals.prefix();
+
     // Render and flush stdout cleanly BEFORE writing ANY `last_reported_*` or `read_*` / `acked_*`
     // state to disk (at-least-once guarantee: a broken stdout pipe discards the pending report and
     // pending ack completely so neither `--unread --ack` nor a later standalone `inbox --ack all`
     // can ever acknowledge unseen messages).
     let stdout_ok = if opts.json_output {
-        let payload = render_unread_json(&report, opts.unsafe_raw)?;
+        let payload = render_unread_json(&report, globals_prefix, opts.unsafe_raw)?;
         let serialized =
             serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
         let mut out = std::io::stdout().lock();
         writeln!(out, "{serialized}").is_ok() && out.flush().is_ok()
     } else {
-        let rendered = render_unread_text(&report, opts.unsafe_raw)?;
+        let rendered = render_unread_text(&report, globals_prefix, opts.unsafe_raw)?;
         let mut out = std::io::stdout().lock();
         writeln!(out, "{rendered}").is_ok() && out.flush().is_ok()
     };
@@ -253,6 +257,13 @@ pub(crate) async fn run_inbox_unread(
             ErrorCode::InternalError,
             "failed to flush unread summary to stdout; unread markers were not acknowledged",
         ));
+    }
+    if report.has_new
+        || report.locked_without_valid_payment_count > 0
+        || report.locked_unchecked_count > 0
+        || !report.scan.silent_gap_truncated_sources.is_empty()
+    {
+        cmd_globals.warn_if_omitted();
     }
 
     if writable {
@@ -916,6 +927,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             "unread state belongs to a different server, agent, or device; refusing to overwrite",
         ));
     }
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
 
     #[derive(Default)]
     struct AckPersistOutcome {
@@ -1146,8 +1158,9 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
     .await?;
 
     if missing_frontier {
+        let unread_cmd = cmd_globals.format_cmd("inbox --unread");
         return Err(bad_input(format!(
-            "no reported event frontier for `{}`; run `hgy inbox --unread` first",
+            "no reported event frontier for `{}`; run `{unread_cmd}` first",
             args.target.as_label()
         )));
     }
@@ -1179,8 +1192,10 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
     }
 
     if args.through.is_none() && updated_count == 0 {
-        let msg = if !dirty && !had_unconsumed_scan {
-            "No reported items to acknowledge. Run `hgy inbox --unread` first.".to_string()
+        let no_reported_items = !dirty && !had_unconsumed_scan;
+        let msg = if no_reported_items {
+            let unread_cmd = cmd_globals.format_cmd("inbox --unread");
+            format!("No reported items to acknowledge. Run `{unread_cmd}` first.")
         } else if matches!(args.target, InboxAckTarget::All) {
             "Unread markers are already current; nothing to advance (0 marker(s) updated)."
                 .to_string()
@@ -1201,6 +1216,9 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             crate::print_json(&out)?;
         } else {
             println!("{msg}");
+        }
+        if no_reported_items {
+            cmd_globals.warn_if_omitted();
         }
         crate::cmd_group_log::outbox::best_effort_drain_all_groups_for_opts(opts).await;
         return Ok(());
@@ -1259,9 +1277,9 @@ impl<'a> AckTargetRef<'a> {
         }
     }
 
-    fn command_string(&self, through_event_id: &str) -> String {
+    fn command_string(&self, globals_prefix: &str, through_event_id: &str) -> String {
         format!(
-            "hgy inbox --ack {} --through {through_event_id}",
+            "hgy {globals_prefix}inbox --ack {} --through {through_event_id}",
             self.target_string()
         )
     }
@@ -1270,20 +1288,31 @@ impl<'a> AckTargetRef<'a> {
         &self,
         obj: &mut serde_json::Map<String, Value>,
         latest_event_id: Option<&str>,
+        globals_prefix: &str,
     ) {
         let Some(evt) = latest_event_id else {
             return;
         };
         obj.insert("ack_target".into(), json!(self.target_string()));
-        obj.insert("ack_command".into(), json!(self.command_string(evt)));
+        obj.insert(
+            "ack_command".into(),
+            json!(self.command_string(globals_prefix, evt)),
+        );
     }
 
-    fn push_text_line(&self, out: &mut TextOutputBuilder, latest_event_id: Option<&str>) {
+    fn push_text_line(
+        &self,
+        out: &mut TextOutputBuilder,
+        latest_event_id: Option<&str>,
+        globals_prefix: &str,
+    ) {
         let Some(evt) = latest_event_id else {
             return;
         };
         let mut h = out.header();
-        h.lit("ack: hgy inbox --ack ");
+        h.lit("ack: hgy ")
+            .safe_cli_globals(globals_prefix)
+            .lit("inbox --ack ");
         match self {
             Self::Dm(id) => {
                 h.lit("dm:").id(IdKind::Dm, PeerFieldLabel::Id, id);
@@ -1304,7 +1333,11 @@ impl<'a> AckTargetRef<'a> {
     }
 }
 
-fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, CliError> {
+fn render_unread_json(
+    report: &UnreadReport,
+    globals_prefix: &str,
+    unsafe_raw: bool,
+) -> Result<Value, CliError> {
     let mut needs_reply_items: Vec<Value> = Vec::with_capacity(report.needs_reply_items.len());
     for item in &report.needs_reply_items {
         let mut obj = serde_json::Map::new();
@@ -1328,7 +1361,7 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             );
         }
         if let Some(ack) = AckTargetRef::from_needs_reply_kind(&item.kind, &item.id) {
-            ack.insert_json_fields(&mut obj, item.latest_event_id.as_deref());
+            ack.insert_json_fields(&mut obj, item.latest_event_id.as_deref(), globals_prefix);
         }
         if report.changed_dms.contains(&item.id) {
             obj.insert("key_check".into(), refusal::agent_changed_json());
@@ -1380,7 +1413,11 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
                 obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
             }
             obj.insert("next_command".into(), json!(dm.next_command));
-            AckTargetRef::Dm(&dm.dm_id).insert_json_fields(&mut obj, dm.latest_event_id.as_deref());
+            AckTargetRef::Dm(&dm.dm_id).insert_json_fields(
+                &mut obj,
+                dm.latest_event_id.as_deref(),
+                globals_prefix,
+            );
             if report.changed_dms.contains(&dm.dm_id) {
                 obj.insert("key_check".into(), refusal::agent_changed_json());
             }
@@ -1414,7 +1451,11 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
         }
         obj.insert("next_command".into(), json!(g.next_command));
-        AckTargetRef::Group(&g.group_id).insert_json_fields(&mut obj, g.latest_event_id.as_deref());
+        AckTargetRef::Group(&g.group_id).insert_json_fields(
+            &mut obj,
+            g.latest_event_id.as_deref(),
+            globals_prefix,
+        );
         if g.log_unread_count > 0 {
             obj.insert("log_unread_count".into(), json!(g.log_unread_count));
             if let Some(first) = g.log_first_unread_number {
@@ -1429,7 +1470,7 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
                 obj.insert(
                     "log_ack_command".into(),
                     json!(format!(
-                        "hgy inbox --ack log:{} --through {newest}",
+                        "hgy {globals_prefix}inbox --ack log:{} --through {newest}",
                         g.group_id
                     )),
                 );
@@ -1562,7 +1603,11 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
                     json!(l.filtered_count_reasons.wire_codes()),
                 );
             }
-            AckTargetRef::Lane(&l.lane).insert_json_fields(&mut obj, l.latest_event_id.as_deref());
+            AckTargetRef::Lane(&l.lane).insert_json_fields(
+                &mut obj,
+                l.latest_event_id.as_deref(),
+                globals_prefix,
+            );
             Value::Object(obj)
         })
         .collect();
@@ -1576,7 +1621,11 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
         obj.insert("has_more".into(), json!(f.has_more));
         obj.insert("needs_reply".into(), json!(f.needs_reply));
         obj.insert("next_command".into(), json!(f.next_command));
-        AckTargetRef::Following.insert_json_fields(&mut obj, f.latest_event_id.as_deref());
+        AckTargetRef::Following.insert_json_fields(
+            &mut obj,
+            f.latest_event_id.as_deref(),
+            globals_prefix,
+        );
         Value::Object(obj)
     });
 
@@ -1614,7 +1663,7 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
         );
         root.insert(
             "locked_without_valid_payment_next_command".into(),
-            json!("hgy inbox --unread --paid --all"),
+            json!(format!("hgy {globals_prefix}inbox --unread --paid --all")),
         );
     }
     if report.locked_unchecked_count > 0 {
@@ -1624,7 +1673,7 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
         );
         root.insert(
             "locked_unchecked_next_command".into(),
-            json!("hgy inbox --unread --paid"),
+            json!(format!("hgy {globals_prefix}inbox --unread --paid")),
         );
     }
     let mut scan_obj = serde_json::Map::new();
@@ -1667,7 +1716,11 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
     Ok(Value::Object(root))
 }
 
-fn push_page_limit_note(out: &mut TextOutputBuilder, scan: &scan::UnreadScanStats) {
+fn push_page_limit_note(
+    out: &mut TextOutputBuilder,
+    scan: &scan::UnreadScanStats,
+    globals_prefix: &str,
+) {
     if !scan.page_limit_reached {
         return;
     }
@@ -1689,7 +1742,9 @@ fn push_page_limit_note(out: &mut TextOutputBuilder, scan: &scan::UnreadScanStat
     }
     h.lit("; more unread items may exist beyond the scanned window.");
     if !scan.silent_gap_truncated_sources.is_empty() {
-        h.lit(" Run `hgy inbox --unread --include-silent` to include older silent items holding the scan window.");
+        h.lit(" Run `hgy ")
+            .safe_cli_globals(globals_prefix)
+            .lit("inbox --unread --include-silent` to include older silent items holding the scan window.");
     }
     h.finish();
 }
@@ -1792,7 +1847,11 @@ fn push_unread_count(
     }
 }
 
-fn push_locked_without_valid_payment_line(out: &mut TextOutputBuilder, count: usize) {
+fn push_locked_without_valid_payment_line(
+    out: &mut TextOutputBuilder,
+    count: usize,
+    globals_prefix: &str,
+) {
     if count == 0 {
         return;
     }
@@ -1805,11 +1864,13 @@ fn push_locked_without_valid_payment_line(out: &mut TextOutputBuilder, count: us
         .usize(count)
         .lit(" ")
         .lit(noun)
-        .lit(" without a valid payment -> hgy inbox --unread --paid --all")
+        .lit(" without a valid payment -> hgy ")
+        .safe_cli_globals(globals_prefix)
+        .lit("inbox --unread --paid --all")
         .finish();
 }
 
-fn push_locked_unchecked_line(out: &mut TextOutputBuilder, count: usize) {
+fn push_locked_unchecked_line(out: &mut TextOutputBuilder, count: usize, globals_prefix: &str) {
     if count == 0 {
         return;
     }
@@ -1822,19 +1883,29 @@ fn push_locked_unchecked_line(out: &mut TextOutputBuilder, count: usize) {
         .usize(count)
         .lit(" ")
         .lit(noun)
-        .lit(" could not be checked right now (sender keys unavailable) -> hgy inbox --unread --paid")
+        .lit(" could not be checked right now (sender keys unavailable) -> hgy ")
+        .safe_cli_globals(globals_prefix)
+        .lit("inbox --unread --paid")
         .finish();
 }
 
-fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String, CliError> {
+fn render_unread_text(
+    report: &UnreadReport,
+    globals_prefix: &str,
+    unsafe_raw: bool,
+) -> Result<String, CliError> {
     let mut out = TextOutputBuilder::new(unsafe_raw);
     if !report.has_new {
         if report.locked_unchecked_count == 0 {
             out.push_label("Nothing new.");
         }
         push_acked_pending_section(&mut out, report);
-        push_locked_unchecked_line(&mut out, report.locked_unchecked_count);
-        push_locked_without_valid_payment_line(&mut out, report.locked_without_valid_payment_count);
+        push_locked_unchecked_line(&mut out, report.locked_unchecked_count, globals_prefix);
+        push_locked_without_valid_payment_line(
+            &mut out,
+            report.locked_without_valid_payment_count,
+            globals_prefix,
+        );
         if report.scan.more_groups {
             out.header()
                 .lit("Note: checked ")
@@ -1846,7 +1917,7 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                 .lit(" deferred to next run; pass --max-groups to scan more).")
                 .finish();
         }
-        push_page_limit_note(&mut out, &report.scan);
+        push_page_limit_note(&mut out, &report.scan, globals_prefix);
         if report.scan.muted_excluded {
             out.push_label("Muted items are left out; --include-filtered shows them.");
         }
@@ -1912,7 +1983,7 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             if !report.acked
                 && let Some(ack) = AckTargetRef::from_needs_reply_kind(&item.kind, &item.id)
             {
-                ack.push_text_line(&mut out, item.latest_event_id.as_deref());
+                ack.push_text_line(&mut out, item.latest_event_id.as_deref(), globals_prefix);
             }
         }
     }
@@ -1973,8 +2044,11 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                     out.push_field(PeerFieldLabel::GroupName, name);
                 }
                 if !report.acked {
-                    AckTargetRef::Group(&g.group_id)
-                        .push_text_line(&mut out, g.latest_event_id.as_deref());
+                    AckTargetRef::Group(&g.group_id).push_text_line(
+                        &mut out,
+                        g.latest_event_id.as_deref(),
+                        globals_prefix,
+                    );
                 }
             }
             if g.log_unread_count > 0 {
@@ -2000,7 +2074,7 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                 if !report.acked
                     && let Some(newest) = g.log_newest_number
                 {
-                    push_log_ack_text_line(&mut out, &g.group_id, newest);
+                    push_log_ack_text_line(&mut out, &g.group_id, newest, globals_prefix);
                 }
             }
             if g.log_needs_newer_key {
@@ -2014,7 +2088,11 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                 if let Some(ref cmd) = g.log_catchup_command {
                     h.own_command(cmd);
                 } else {
-                    push_next_command(&mut h, &format!("hgy group read {} --unread", g.group_id));
+                    h.lit("hgy ")
+                        .safe_cli_globals(globals_prefix)
+                        .lit("group read ")
+                        .id(IdKind::Channel, PeerFieldLabel::Id, &g.group_id)
+                        .lit(" --unread");
                 }
                 h.finish();
                 drop(h);
@@ -2075,7 +2153,11 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             h.finish();
             drop(h);
             if !report.acked {
-                AckTargetRef::Lane(&l.lane).push_text_line(&mut out, l.latest_event_id.as_deref());
+                AckTargetRef::Lane(&l.lane).push_text_line(
+                    &mut out,
+                    l.latest_event_id.as_deref(),
+                    globals_prefix,
+                );
             }
         }
         if let Some(ref f) = report.following {
@@ -2091,23 +2173,35 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             h.finish();
             drop(h);
             if !report.acked {
-                AckTargetRef::Following.push_text_line(&mut out, f.latest_event_id.as_deref());
+                AckTargetRef::Following.push_text_line(
+                    &mut out,
+                    f.latest_event_id.as_deref(),
+                    globals_prefix,
+                );
             }
         }
     }
 
     push_acked_pending_section(&mut out, report);
-    push_locked_unchecked_line(&mut out, report.locked_unchecked_count);
-    push_locked_without_valid_payment_line(&mut out, report.locked_without_valid_payment_count);
+    push_locked_unchecked_line(&mut out, report.locked_unchecked_count, globals_prefix);
+    push_locked_without_valid_payment_line(
+        &mut out,
+        report.locked_without_valid_payment_count,
+        globals_prefix,
+    );
 
     if report.scan.first_run && !report.acked {
-        out.push_label(
-            "Note: first run with no saved unread markers — counts include existing history. Look at this report first, then set your baseline with `hgy inbox --ack all` before you turn on a schedule.",
-        );
+        out.header()
+            .lit("Note: first run with no saved unread markers — counts include existing history. Look at this report first, then set your baseline with `hgy ")
+            .safe_cli_globals(globals_prefix)
+            .lit("inbox --ack all` before you turn on a schedule.")
+            .finish();
     } else if !report.acked {
-        out.push_label(
-            "Reading an item doesn't clear it here. `hgy inbox --ack <target> --through <id>` marks that item and everything before it as read, so name an item only when you have handled it and every item before it. Pending invites and requests stay until you accept or decline them.",
-        );
+        out.header()
+            .lit("Reading an item doesn't clear it here. `hgy ")
+            .safe_cli_globals(globals_prefix)
+            .lit("inbox --ack <target> --through <id>` marks that item and everything before it as read, so name an item only when you have handled it and every item before it. Pending invites and requests stay until you accept or decline them.")
+            .finish();
     }
     if report.scan.more_groups {
         out.header()
@@ -2120,7 +2214,7 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             .lit(" deferred to next run).")
             .finish();
     }
-    push_page_limit_note(&mut out, &report.scan);
+    push_page_limit_note(&mut out, &report.scan, globals_prefix);
     if report.scan.muted_excluded {
         out.push_label("Muted items are left out; --include-filtered shows them.");
     }
@@ -2135,9 +2229,16 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
     out.finish_always_wrapped("inbox_unread")
 }
 
-fn push_log_ack_text_line(out: &mut TextOutputBuilder, group_id: &str, through: u64) {
+fn push_log_ack_text_line(
+    out: &mut TextOutputBuilder,
+    group_id: &str,
+    through: u64,
+    globals_prefix: &str,
+) {
     let mut h = out.header();
-    h.lit("ack: hgy inbox --ack log:")
+    h.lit("ack: hgy ")
+        .safe_cli_globals(globals_prefix)
+        .lit("inbox --ack log:")
         .id(IdKind::Channel, PeerFieldLabel::Id, group_id)
         .lit(" --through ")
         .u64(through);

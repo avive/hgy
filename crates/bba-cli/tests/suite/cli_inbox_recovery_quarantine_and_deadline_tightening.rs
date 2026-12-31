@@ -2509,7 +2509,11 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
     let plain_stdout = String::from_utf8_lossy(&plain_opaque.stdout);
     let plain_stderr = String::from_utf8_lossy(&plain_opaque.stderr);
     assert!(
-        plain_stdout.contains("inspect with `hgy inbox --lane social --json`"),
+        plain_stdout.contains(&format!(
+            "inspect with `hgy --server {base_url} --keystore {} --mls-state {} inbox --lane social --json`",
+            ks_path.display(),
+            mls_path.display()
+        )),
         "plain-text non-MLS opaque summary must prompt --json:\n{plain_stdout}"
     );
     assert!(

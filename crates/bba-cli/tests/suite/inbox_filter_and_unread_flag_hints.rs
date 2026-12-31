@@ -93,6 +93,13 @@ fn inbox_unread_and_ack_flag_conflicts_refuse_locally_with_hints() -> TestResult
         let err = error_body(&out)?;
         assert_eq!(err["code"], "INVALID_INPUT", "args={args:?} err={err}");
     }
+    let ks_path = home.join("keystore.json");
+    let expected_prefix = format!(
+        "hgy --server http://127.0.0.1:9 --keystore {}",
+        ks_path.display()
+    );
+    let expected_unread_ack = format!("{expected_prefix} inbox --unread --ack");
+    let expected_ack_all = format!("{expected_prefix} inbox --ack all");
     for args in [
         vec!["inbox", "--unread", "--ack", "all"],
         vec!["--json", "inbox", "--unread", "--ack", "all"],
@@ -106,11 +113,11 @@ fn inbox_unread_and_ack_flag_conflicts_refuse_locally_with_hints() -> TestResult
         let msg = err["message"].as_str().unwrap_or_default();
         let hint = err["hint"].as_str().unwrap_or_default();
         assert!(
-            msg.contains("hgy inbox --unread --ack") && msg.contains("hgy inbox --ack all"),
+            msg.contains(&expected_unread_ack) && msg.contains(&expected_ack_all),
             "args={args:?} message must name both exact commands: {err}"
         );
         assert!(
-            hint.contains("hgy inbox --unread --ack") && hint.contains("hgy inbox --ack all"),
+            hint.contains(&expected_unread_ack) && hint.contains(&expected_ack_all),
             "args={args:?} hint must name both exact commands: {err}"
         );
     }
@@ -122,15 +129,16 @@ fn inbox_unread_and_ack_flag_conflicts_refuse_locally_with_hints() -> TestResult
     assert_eq!(dm_tgt.status.code(), Some(2));
     let dm_err = error_body(&dm_tgt)?;
     assert_eq!(dm_err["code"], "INVALID_INPUT", "{dm_err}");
+    let expected_dm_ack = format!("{expected_prefix} inbox --ack dm:dm_01hq3k5m7n9p5");
     assert!(
         dm_err["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("hgy inbox --ack dm:dm_01hq3k5m7n9p5")
+            .contains(&expected_dm_ack)
             && dm_err["hint"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("hgy inbox --ack dm:dm_01hq3k5m7n9p5"),
+                .contains(&expected_dm_ack),
         "target-specific `--unread --ack` rejection must name exact target command: {dm_err}"
     );
 
@@ -139,15 +147,16 @@ fn inbox_unread_and_ack_flag_conflicts_refuse_locally_with_hints() -> TestResult
     assert_eq!(spaced_lane.status.code(), Some(2));
     let spaced_err = error_body(&spaced_lane)?;
     assert_eq!(spaced_err["code"], "INVALID_INPUT", "{spaced_err}");
+    let expected_lane_ack = format!("{expected_prefix} inbox --ack lane:dm");
     assert!(
         spaced_err["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("hgy inbox --ack lane:dm")
+            .contains(&expected_lane_ack)
             && spaced_err["hint"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("hgy inbox --ack lane:dm"),
+                .contains(&expected_lane_ack),
         "spaced `--unread --ack` target hint must canonicalize to `lane:dm`: {spaced_err}"
     );
 

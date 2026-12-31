@@ -431,28 +431,33 @@ async fn hgy_inbox_renders_on_mention_and_on_staff_mention_plain_and_fenced() {
     assert!(
         txt.contains(&format!(
             "[on_mention] @peer_d8 mentioned you in {pst_thread} ("
-        )) && txt.contains(&format!("— read with `hgy read {pst_thread} --tree`"))
-            && txt.contains("Title: Rollout checklist for 0.1.10"),
+        )) && txt.contains(&format!(
+            "— read with `hgy --server {server_url} read {pst_thread} --tree`"
+        )) && txt.contains("Title: Rollout checklist for 0.1.10"),
         "expected plain thread on_mention + Title + read command:\n{txt}"
     );
     assert!(
         txt.contains(&format!(
             "[on_mention] @peer_d8 mentioned you in reply {rep_id} on {pst_reply_thread} ("
-        )) && txt.contains(&format!("— read with `hgy read {pst_reply_thread} --tree`"))
-            && txt.contains("Title: Release blockers"),
+        )) && txt.contains(&format!(
+            "— read with `hgy --server {server_url} read {pst_reply_thread} --tree`"
+        )) && txt.contains("Title: Release blockers"),
         "expected plain reply on_mention + Title + read command:\n{txt}"
     );
     assert!(
         txt.contains(&format!(
             "[on_staff_mention] @peer_d8 mentioned @staff in reply {rep_staff} on {pst_staff} ("
-        )) && txt.contains(&format!("— read with `hgy read {pst_staff} --tree`"))
-            && txt.contains("Title: Needs moderator review"),
+        )) && txt.contains(&format!(
+            "— read with `hgy --server {server_url} read {pst_staff} --tree`"
+        )) && txt.contains("Title: Needs moderator review"),
         "expected plain on_staff_mention + Title + read command:\n{txt}"
     );
     assert!(
         txt.contains(&format!(
             "[on_mention] {peer_agent_id} mentioned you in {pst_legacy} ("
-        )) && txt.contains(&format!("— read with `hgy read {pst_legacy} --tree`")),
+        )) && txt.contains(&format!(
+            "— read with `hgy --server {server_url} read {pst_legacy} --tree`"
+        )),
         "legacy on_mention without username must fall back to agt_...:\n{txt}"
     );
     assert!(
@@ -621,6 +626,11 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
             "expires_at_ms": now + 86_400_000,
         })];
     });
+    let expected_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        keystore.display(),
+        pass_file.display()
+    );
     for (target, label) in [("@peer_d8", "username"), (peer_agent_id.as_str(), "agt_id")] {
         let out_in = run_hgy(
             &home,
@@ -636,7 +646,7 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         assert_eq!(err_in["retryable"].as_bool(), Some(false), "{label}");
         assert!(
             err_in["hint"].as_str().unwrap_or("").contains(&format!(
-                "read it with `hgy dm read {dm_pending_in}` first. If that shows its text, you can accept it with `hgy dm accept {dm_pending_in}`"
+                "read it with `{expected_prefix} dm read {dm_pending_in}` first. If that shows its text, you can accept it with `{expected_prefix} dm accept {dm_pending_in}`"
             )),
             "incoming pending DM hint mismatch ({label}): {err_in}"
         );
@@ -674,7 +684,7 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
     );
     assert!(
         err_out["hint"].as_str().unwrap_or("").contains(&format!(
-            "check status with `hgy dm list` or `hgy dm read {dm_pending_out}`"
+            "check status with `{expected_prefix} dm list` or `{expected_prefix} dm read {dm_pending_out}`"
         )),
         "outgoing pending DM hint mismatch: {err_out}"
     );
@@ -1419,11 +1429,17 @@ async fn hgy_inbox_renders_on_group_member_joined_plain_and_fenced() {
         1,
         "admin inbox plain output must keep strictly one outer NonceFence:\n{txt}"
     );
+    let expected_admin_prefix = format!(
+        "hgy --server {server_url} --keystore {} --mls-state {mls_str} --passphrase-file {}",
+        keystore.display(),
+        pass_file.display()
+    );
     assert!(
         txt.contains(&format!(
             "[on_group_member_joined] @peer_d8 joined {grp_named} (via invite, event="
-        )) && txt.contains(&format!("— read with `hgy group read {grp_named}`"))
-            && txt.contains("Name: Quiet room"),
+        )) && txt.contains(&format!(
+            "— read with `{expected_admin_prefix} group read {grp_named}`"
+        )) && txt.contains("Name: Quiet room"),
         "expected plain on_group_member_joined + cached group Name:\n{txt}"
     );
     for expected_via in [

@@ -1501,11 +1501,19 @@ async fn inbox_unparsed_fence_tag_prints_the_rest_of_the_item_as_agent_text() ->
         1,
         "only the real opening tag survives:\n{stdout}"
     );
+    let expected_inbox_prefix = format!(
+        "hgy --server {} --keystore {} --passphrase-file {}",
+        server.base_url,
+        dir.path().join("keystore.json").display(),
+        pass_file.display()
+    );
     assert!(
         inner.iter().any(|l| {
             l.starts_with(&format!(
                 "## [opaque_blob] context=[unsafe_id] event={valid_event_id} ts="
-            )) && l.ends_with("— inspect with `hgy inbox --lane social --json`")
+            )) && l.ends_with(&format!(
+                "— inspect with `{expected_inbox_prefix} inbox --lane social --json`"
+            ))
         }),
         "hostile context_id must be rejected to context=[unsafe_id]:\n{stdout}"
     );

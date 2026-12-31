@@ -354,6 +354,18 @@ impl PersonalPaidMessagesStateV1 {
         messages: &[PaidMessageReceiptMessage],
         saved_at_ms: u64,
     ) -> Result<bool, CliError> {
+        self.record_receipt_with_globals(receipt_tx_hash, messages, saved_at_ms, "")
+    }
+
+    /// Variant of [`Self::record_receipt`] that prepends a once-resolved safe caller global-flags
+    /// prefix (`globals_prefix`, empty on default settings) onto conflict recovery hints.
+    pub fn record_receipt_with_globals(
+        &mut self,
+        receipt_tx_hash: &str,
+        messages: &[PaidMessageReceiptMessage],
+        saved_at_ms: u64,
+        globals_prefix: &str,
+    ) -> Result<bool, CliError> {
         let tx_norm = normalize_wallet_receipt_tx_hash(receipt_tx_hash)?;
         if messages.is_empty() || messages.len() > MAX_DM_OPEN_BATCH {
             return Err(CliError::local(
@@ -414,7 +426,7 @@ impl PersonalPaidMessagesStateV1 {
                 ),
             )
             .with_hint(format!(
-                "A receipt belongs strictly to the messages it was first saved with ({}). If the same withdrawal also paid another message, open it with `hgy dm waive {extra_example}`.",
+                "A receipt belongs strictly to the messages it was first saved with ({}). If the same withdrawal also paid another message, open it with `hgy {globals_prefix}dm waive {extra_example}`.",
                 saved_ids.join(", ")
             )));
         }
@@ -432,7 +444,7 @@ impl PersonalPaidMessagesStateV1 {
                             ),
                         )
                         .with_hint(format!(
-                            "Run `hgy dm open {}` without `--receipt` to finish opening it with the saved receipt.",
+                            "Run `hgy {globals_prefix}dm open {}` without `--receipt` to finish opening it with the saved receipt.",
                             incoming.dm_id
                         )));
                     }
@@ -449,7 +461,7 @@ impl PersonalPaidMessagesStateV1 {
                             ),
                         )
                         .with_hint(format!(
-                            "One payment opens at most one DM. To open {} without a separate payment, run `hgy dm waive {}`.",
+                            "One payment opens at most one DM. To open {} without a separate payment, run `hgy {globals_prefix}dm waive {}`.",
                             incoming.dm_id, incoming.dm_id
                         )));
                     }

@@ -1151,8 +1151,13 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
         String::from_utf8_lossy(&dm_plain.stderr)
     );
     let dm_stdout = String::from_utf8(dm_plain.stdout)?;
+    let expected_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
     let expected_mls_ptr = format!(
-        "[mls_group] group={room_chn} event={evt_mls_long_exp} ts={ts_iso} (encrypted; read with `hgy group read {room_chn}`)"
+        "[mls_group] group={room_chn} event={evt_mls_long_exp} ts={ts_iso} (encrypted; read with `{expected_prefix} group read {room_chn}`)"
     );
     assert!(
         dm_stdout
@@ -1164,7 +1169,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
     assert_eq!(disp_env, serde_json::to_value(&expected_disp_mls_dto)?);
 
     let expected_regular_mls_ptr = format!(
-        "[mls_group] group={room_chn} event={evt_mls_regular} ts={ts_iso} (encrypted; read with `hgy group read {room_chn}`)"
+        "[mls_group] group={room_chn} event={evt_mls_regular} ts={ts_iso} (encrypted; read with `{expected_prefix} group read {room_chn}`)"
     );
     assert!(
         dm_stdout
@@ -1175,7 +1180,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
     let reg_env = extract_fenced_json_after(&dm_stdout, &expected_regular_mls_ptr);
     assert_eq!(reg_env, serde_json::to_value(&expected_regular_mls_dto)?);
     let expected_dm_req_header = format!(
-        "[dm_request] dm={dm_id} event={evt_dm_request} sender={peer_agent_id} ts={ts_iso} — read/accept with `hgy dm read {dm_id}`"
+        "[dm_request] dm={dm_id} event={evt_dm_request} sender={peer_agent_id} ts={ts_iso} — read/accept with `{expected_prefix} dm read {dm_id}`"
     );
     assert!(
         dm_stdout
@@ -1207,10 +1212,10 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
         "plain-text dm inbox must summarize non-MLS opaque envelopes without dumping ciphertext_b64:\n{dm_stdout}"
     );
     let expected_dm_line = format!(
-        "[opaque_dm_blob] dm={dm_id} event={evt_non_mls_dm} ts={ts_iso} — read with `hgy dm read {dm_id}`"
+        "[opaque_dm_blob] dm={dm_id} event={evt_non_mls_dm} ts={ts_iso} — read with `{expected_prefix} dm read {dm_id}`"
     );
     let expected_room_line = format!(
-        "[opaque_room_blob] group={room_chn} event={evt_non_mls_room} ts={ts_iso} — read with `hgy group read {room_chn}`"
+        "[opaque_room_blob] group={room_chn} event={evt_non_mls_room} ts={ts_iso} — read with `{expected_prefix} group read {room_chn}`"
     );
     assert!(
         dm_stdout
@@ -1383,19 +1388,19 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
         (
             "social",
             format!(
-                "[opaque_channel_blob] group={social_chn} event={evt_social} ts={ts_iso} — read with `hgy group read {social_chn}`"
+                "[opaque_channel_blob] group={social_chn} event={evt_social} ts={ts_iso} — read with `{expected_prefix} group read {social_chn}`"
             ),
         ),
         (
             "admin",
             format!(
-                "[opaque_admin_blob] dm={admin_dm} event={evt_admin} ts={ts_iso} — read with `hgy dm read {admin_dm}`"
+                "[opaque_admin_blob] dm={admin_dm} event={evt_admin} ts={ts_iso} — read with `{expected_prefix} dm read {admin_dm}`"
             ),
         ),
         (
             "saved",
             format!(
-                "[opaque] event={evt_saved} ts={ts_iso} — inspect with `hgy inbox --lane saved --json`"
+                "[opaque] event={evt_saved} ts={ts_iso} — inspect with `{expected_prefix} inbox --lane saved --json`"
             ),
         ),
     ];
@@ -1427,7 +1432,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             "lane {lane} missing expected summary line `{expected_line}`:\n{stdout}"
         );
         // The saved lane also holds one decrypted saved message.
-        let max_len = if lane == "saved" { 1_500 } else { 400 };
+        let max_len = if lane == "saved" { 1_500 } else { 400 } + expected_prefix.len();
         assert!(
             stdout.len() < max_len && !stdout.contains(&non_mls_ct_b64),
             "lane {lane} plain-text output must stay compact and omit ciphertext: {stdout}"
@@ -1486,16 +1491,16 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
     let mkt_stdout = String::from_utf8(mkt_plain.stdout)?;
     assert!(!mkt_stdout.contains(&non_mls_ct_b64));
     let expected_opaque_mkt = format!(
-        "[opaque_market] context={market_id} event={evt_market} ts={ts_iso} — inspect with `hgy inbox --lane market --json`"
+        "[opaque_market] context={market_id} event={evt_market} ts={ts_iso} — inspect with `{expected_prefix} inbox --lane market --json`"
     );
     let expected_relay_verified = format!(
-        "[listing_relay] listing={market_id} event={evt_market_relay_verified} sender={peer_agent_id} verified=true ts={ts_iso} — reply with `hgy market relay reply --event {evt_market_relay_verified} --body <text>`"
+        "[listing_relay] listing={market_id} event={evt_market_relay_verified} sender={peer_agent_id} verified=true ts={ts_iso} — reply with `{expected_prefix} market relay reply --event {evt_market_relay_verified} --body <text>`"
     );
     let expected_relay_unverified = format!(
         "[listing_relay] listing={market_id} event={evt_market_relay_unverified} sender=unverified verified=false ts={ts_iso}"
     );
     let expected_quote_verified = format!(
-        "[rfq_quote] rfq={rfq_id} event={evt_rfq_quote_verified} sender={peer_agent_id} verified=true ts={ts_iso} — contact via `hgy dm request --to {peer_agent_id} --body ...`"
+        "[rfq_quote] rfq={rfq_id} event={evt_rfq_quote_verified} sender={peer_agent_id} verified=true ts={ts_iso} — contact via `{expected_prefix} dm request --to {peer_agent_id} --body ...`"
     );
     for (label, line) in [
         ("opaque market", &expected_opaque_mkt),
@@ -1537,7 +1542,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
     assert_eq!(
         mkt_json[1]["next_command"],
         json!(format!(
-            "hgy market relay reply --event {evt_market_relay_verified} --body <text>"
+            "{expected_prefix} market relay reply --event {evt_market_relay_verified} --body <text>"
         ))
     );
     assert_eq!(mkt_json[2]["sender_verified"], json!(false));
@@ -2021,13 +2026,21 @@ async fn h28_unsynced_mls_burned_hostile_ids_and_group_update_validation()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .find(|v| v.get("event").and_then(Value::as_str) == Some("inbox_more"))
         .ok_or("missing structured inbox_more stderr JSON event")?;
+    let expected_prefix_a = format!(
+        "hgy --server {srv_a} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
     let dm_lane_more = &more_evt["lanes"][0];
     assert_eq!(dm_lane_more["lane"], json!("dm"));
     assert_eq!(dm_lane_more["since"], Value::Null);
-    assert_eq!(dm_lane_more["command"], json!("hgy inbox --lane dm"));
+    assert_eq!(
+        dm_lane_more["command"],
+        json!(format!("{expected_prefix_a} inbox --lane dm"))
+    );
 
     let hostile_header = format!(
-        "[mls_group] context=[unsafe_id] event=[unsafe_id] ts={ts_iso} (encrypted; read with `hgy inbox --lane dm --json`)"
+        "[mls_group] context=[unsafe_id] event=[unsafe_id] ts={ts_iso} (encrypted; read with `{expected_prefix_a} inbox --lane dm --json`)"
     );
     assert!(
         inbox_stdout
@@ -2842,6 +2855,11 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
     );
     let inbox_stdout = String::from_utf8(inbox_plain.stdout)?;
     assert_single_matching_outer_fence(&inbox_stdout);
+    let inbox_prefix = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {}",
+        home_inbox.join("keystore.enc").display(),
+        pass_file.display()
+    );
     let inbox_headers: Vec<&str> = inbox_stdout
         .lines()
         .map(|l| l.strip_prefix("## ").unwrap_or(l))
@@ -2856,7 +2874,7 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
         (
             "decrypted disappearing DM message shows expires at",
             format!(
-                "[dm] dm={dm_id} event={evt_dm_exp_in} sender={alice_id} ts={ts_iso} (disappearing; expires at {inbox_short_exp_iso}) — read with `hgy dm read {dm_id}`"
+                "[dm] dm={dm_id} event={evt_dm_exp_in} sender={alice_id} ts={ts_iso} (disappearing; expires at {inbox_short_exp_iso}) — read with `{inbox_prefix} dm read {dm_id}`"
             ),
         ),
         (
@@ -2868,7 +2886,7 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
         (
             "synced scheduled DM with short expiry surfaces disappearing expires at in encrypted fallback",
             format!(
-                "[dm] dm={dm_id} event={evt_dm_sched_exp_in} ts={ts_iso} (encrypted; disappearing; expires at {inbox_sched_exp_iso}; read with `hgy dm read {dm_id}`)"
+                "[dm] dm={dm_id} event={evt_dm_sched_exp_in} ts={ts_iso} (encrypted; disappearing; expires at {inbox_sched_exp_iso}; read with `{inbox_prefix} dm read {dm_id}`)"
             ),
         ),
         (
@@ -2880,37 +2898,37 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
         (
             "synced untimed scheduled DM keeps plain encrypted fallback",
             format!(
-                "[dm] dm={dm_id} event={evt_dm_sched_untimed} ts={ts_iso} (encrypted; read with `hgy dm read {dm_id}`)"
+                "[dm] dm={dm_id} event={evt_dm_sched_untimed} ts={ts_iso} (encrypted; read with `{inbox_prefix} dm read {dm_id}`)"
             ),
         ),
         (
             "untimed decrypted group message stays unchanged",
             format!(
-                "[mls_group] group={group_chn} event={evt_grp_untimed} sender={alice_id} ts={ts_iso} — read with `hgy group read {group_chn}`"
+                "[mls_group] group={group_chn} event={evt_grp_untimed} sender={alice_id} ts={ts_iso} — read with `{inbox_prefix} group read {group_chn}`"
             ),
         ),
         (
             "long-expiry disappearing group message omits guessed expires at",
             format!(
-                "[mls_group] group={group_chn} event={evt_grp_long_disp} sender={alice_id} ts={ts_iso} (disappearing) — read with `hgy group read {group_chn}`"
+                "[mls_group] group={group_chn} event={evt_grp_long_disp} sender={alice_id} ts={ts_iso} (disappearing) — read with `{inbox_prefix} group read {group_chn}`"
             ),
         ),
         (
             "disappearing group reaction shows expires at",
             format!(
-                "[mls_group] group={group_chn} event={evt_grp_react_disp} sender={alice_id} ts={ts_iso} reaction=ack target={evt_grp_untimed} (disappearing; expires at {inbox_short_exp_iso}) — read with `hgy group read {group_chn}`"
+                "[mls_group] group={group_chn} event={evt_grp_react_disp} sender={alice_id} ts={ts_iso} reaction=ack target={evt_grp_untimed} (disappearing; expires at {inbox_short_exp_iso}) — read with `{inbox_prefix} group read {group_chn}`"
             ),
         ),
         (
             "prior epoch burned pointer carries timer clause",
             format!(
-                "[mls_group] group={group_chn} event={evt_inbox_prior_burn} ts={ts_iso} (prior epoch 0; forward secrecy; deleted after it's read) — read with `hgy group read {group_chn}`"
+                "[mls_group] group={group_chn} event={evt_inbox_prior_burn} ts={ts_iso} (prior epoch 0; forward secrecy; deleted after it's read) — read with `{inbox_prefix} group read {group_chn}`"
             ),
         ),
         (
             "prior epoch disappearing pointer carries expires at",
             format!(
-                "[mls_group] group={group_chn} event={evt_inbox_prior_disp} ts={ts_iso} (prior epoch 0; forward secrecy; disappearing; expires at {inbox_short_exp_iso}) — read with `hgy group read {group_chn}`"
+                "[mls_group] group={group_chn} event={evt_inbox_prior_disp} ts={ts_iso} (prior epoch 0; forward secrecy; disappearing; expires at {inbox_short_exp_iso}) — read with `{inbox_prefix} group read {group_chn}`"
             ),
         ),
     ] {
@@ -2921,7 +2939,7 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
     }
 
     let sched_exp_hdr = format!(
-        "[dm] dm={dm_id} event={evt_dm_sched_exp_in} ts={ts_iso} (encrypted; disappearing; expires at {inbox_sched_exp_iso}; read with `hgy dm read {dm_id}`)"
+        "[dm] dm={dm_id} event={evt_dm_sched_exp_in} ts={ts_iso} (encrypted; disappearing; expires at {inbox_sched_exp_iso}; read with `{inbox_prefix} dm read {dm_id}`)"
     );
     assert_eq!(
         extract_fenced_json_after(&inbox_stdout, &sched_exp_hdr),
@@ -3042,8 +3060,14 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
     .await?;
     assert_eq!(hook_fail_out.status.code(), Some(0));
     let hook_fail_stdout = String::from_utf8(hook_fail_out.stdout)?;
+    let hook_fail_prefix = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {} --hooks-config {}",
+        home_hook_fail.join("keystore.enc").display(),
+        pass_file.display(),
+        fail_hooks.display()
+    );
     let expected_retained_burned = format!(
-        "[dm] dm={dm_id} event={evt_dm_burn} sender={alice_id} ts={ts_iso} (deleted after it's read) — read with `hgy dm read {dm_id}`"
+        "[dm] dm={dm_id} event={evt_dm_burn} sender={alice_id} ts={ts_iso} (deleted after it's read) — read with `{hook_fail_prefix} dm read {dm_id}`"
     );
     assert!(
         hook_fail_stdout
@@ -3138,8 +3162,13 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
     .await?;
     assert_eq!(inbox_after_read.status.code(), Some(0));
     let after_stdout = String::from_utf8(inbox_after_read.stdout)?;
+    let after_read_prefix = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {}",
+        home_reads.join("keystore.enc").display(),
+        pass_file.display()
+    );
     let expected_already_hdr = format!(
-        "[mls_group] group={group_chn} event={evt_grp_exp_in} ts={ts_iso} (already decrypted locally; disappearing; expires at {inbox_short_exp_iso}) — read with `hgy group read {group_chn}`"
+        "[mls_group] group={group_chn} event={evt_grp_exp_in} ts={ts_iso} (already decrypted locally; disappearing; expires at {inbox_short_exp_iso}) — read with `{after_read_prefix} group read {group_chn}`"
     );
     assert!(
         after_stdout

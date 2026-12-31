@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-31 — Inbox and DM continuation commands keep the caller's safe global flags
+
+- **Fixed:** Continuation commands printed by [`hgy inbox`](/cli/inbox/) (unread `--ack` lines and JSON `ack_command` / `log_ack_command`, `--unread --paid` per-DM and `--all` commands, flag-conflict hints, `inbox_more` pagination cursors, decrypted DM/group/listing-relay/RFQ-quote actions, and unsealed-device local `ack` hints) and `hgy dm` ([`list`](/cli/dm/list/), [`read`](/cli/dm/read/), [`open`](/cli/dm/open/), [`accept`](/cli/dm/accept/), [`send`](/cli/dm/send/), and [`request`](/cli/dm/request/) refusal/retry hints) now carry the caller's safe non-secret global flags (`--server`, `--keystore`, `--mls-state`, passphrase path/fd/keychain source without echoing secrets, and `--hooks-config`) via one shared formatter, while keeping default settings byte-for-byte bare, keeping public read commands (`hgy read`, `hgy blind show`) and cross-device instructions `--server`-only, and keeping hook callbacks, `hgy watch`, and `hgy export --decrypt` free of local paths.
+
 ### 2026-12-31 — Post-command waiting-inbox reminder works after DM replies, long DMs, and mutes
 
 - **Fixed:** The post-command waiting-inbox reminder on `stderr` no longer goes silent after you reply in a DM, acknowledge locally with [`hgy inbox`](/cli/inbox/) `--unread --ack`, or have a DM with more than 200 messages in the last 90 days. It now passes `continue_past_long_dms=true` on `GET /v1/whats-new`, reconciles cut-off DMs using `latest_unread_event_id`, and prints conversation wording (such as ``New messages wait in 1 DM: `hgy inbox --unread` `` or ``New messages wait in 2 DMs: `hgy inbox --unread` ``) whenever a waiting DM's exact message count is not known from that single response.

@@ -21,6 +21,7 @@ use crate::cli_app::sign_request_with_device;
 use crate::cli_app::{GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, print_json};
 use crate::client::{CliError, percent_encode};
 use crate::cmd_dm_opening::{DmOpeningBatchItem, fetch_dm, open_dm_openings_batch_in_worker};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::load_post_decrypt_config_async;
 use crate::inbox_decrypt::render_dm_opening_in_worker;
@@ -174,6 +175,7 @@ fn decode_commitment_for_open(plain: &[u8]) -> Result<PaymentCommitment, LockedP
 fn validate_commitment_for_receipt(
     dm: &DmViewDto,
     pc: &PaymentCommitment,
+    globals_prefix: &str,
 ) -> Result<PaidMessagePaymentKey, CliError> {
     let terms = dm.attached_payment.as_ref().ok_or_else(|| {
         CliError::local(
@@ -193,7 +195,7 @@ fn validate_commitment_for_receipt(
             ),
         )
         .with_hint(format!(
-            "To open DM {} without a matching payment, run `hgy dm waive {}`.",
+            "To open DM {} without a matching payment, run `hgy {globals_prefix}dm waive {}`.",
             dm.dm_id, dm.dm_id
         )));
     }
@@ -211,14 +213,14 @@ fn validate_commitment_for_receipt(
             ),
         )
         .with_hint(format!(
-            "To open DM {} for free instead, run `hgy dm waive {}`.",
+            "To open DM {} for free instead, run `hgy {globals_prefix}dm waive {}`.",
             dm.dm_id, dm.dm_id
         )));
     }
     Ok(key)
 }
 
-fn locked_issue_error(dm: &DmViewDto, info: &LockedOpeningInfo) -> CliError {
+fn locked_issue_error(dm: &DmViewDto, info: &LockedOpeningInfo, globals_prefix: &str) -> CliError {
     let dm_id = &dm.dm_id;
     match info.issue {
         Some(LockedPaymentIssue::Expired) => CliError::local(
@@ -226,7 +228,7 @@ fn locked_issue_error(dm: &DmViewDto, info: &LockedOpeningInfo) -> CliError {
             format!("payment inside DM {dm_id} has expired and can no longer be withdrawn"),
         )
         .with_hint(format!(
-            "Decline unread with `hgy dm decline {dm_id}`, or read for free with `hgy dm waive {dm_id}`."
+            "Decline unread with `hgy {globals_prefix}dm decline {dm_id}`, or read for free with `hgy {globals_prefix}dm waive {dm_id}`."
         )),
         Some(LockedPaymentIssue::BelowPrice) => {
             let req = info
@@ -238,7 +240,7 @@ fn locked_issue_error(dm: &DmViewDto, info: &LockedOpeningInfo) -> CliError {
                 format!("payment inside DM {dm_id} is below the required price ({req})"),
             )
             .with_hint(format!(
-                "Decline unread with `hgy dm decline {dm_id}`, or read for free with `hgy dm waive {dm_id}`."
+                "Decline unread with `hgy {globals_prefix}dm decline {dm_id}`, or read for free with `hgy {globals_prefix}dm waive {dm_id}`."
             ))
         }
         Some(LockedPaymentIssue::WrongAddress) => CliError::local(
@@ -246,7 +248,7 @@ fn locked_issue_error(dm: &DmViewDto, info: &LockedOpeningInfo) -> CliError {
             format!("payment inside DM {dm_id} is addressed to a different wallet than the pinned payout address"),
         )
         .with_hint(format!(
-            "Decline unread with `hgy dm decline {dm_id}`, or read for free with `hgy dm waive {dm_id}`."
+            "Decline unread with `hgy {globals_prefix}dm decline {dm_id}`, or read for free with `hgy {globals_prefix}dm waive {dm_id}`."
         )),
         Some(LockedPaymentIssue::NotYetValid) => CliError::local(
             ErrorCode::Conflict,
@@ -266,7 +268,7 @@ fn locked_issue_error(dm: &DmViewDto, info: &LockedOpeningInfo) -> CliError {
                 format!("DM {dm_id} has no valid attached payment"),
             )
             .with_hint(format!(
-                "Decline unread with `hgy dm decline {dm_id}`, or read for free with `hgy dm waive {dm_id}`."
+                "Decline unread with `hgy {globals_prefix}dm decline {dm_id}`, or read for free with `hgy {globals_prefix}dm waive {dm_id}`."
             ))
         }
         Some(LockedPaymentIssue::TermsUnavailable) => CliError::local(
@@ -278,7 +280,7 @@ fn locked_issue_error(dm: &DmViewDto, info: &LockedOpeningInfo) -> CliError {
             format!("payment inside DM {dm_id} was already used for another message"),
         )
         .with_hint(format!(
-            "Decline unread with `hgy dm decline {dm_id}`, or read for free with `hgy dm waive {dm_id}`."
+            "Decline unread with `hgy {globals_prefix}dm decline {dm_id}`, or read for free with `hgy {globals_prefix}dm waive {dm_id}`."
         )),
     }
 }
@@ -304,23 +306,23 @@ fn format_answer_window_sentence(candidates: &[WithdrawCandidate]) -> String {
     }
 }
 
-async fn emit_withdrawal_prompt(
+fn emit_withdrawal_prompt(
     opts: &GlobalOpts,
+    cmd_globals: &ResolvedCommandGlobals,
     selected: &[WithdrawCandidate],
     remaining: usize,
     paid_not_opened_ids: &[String],
 ) -> Result<(), CliError> {
-    let (globals_prefix, omitted_path_flags) =
-        crate::cmd_doctor::SafeCommandGlobalsInput::format_prefix_async(opts).await?;
+    let globals_prefix = cmd_globals.prefix();
     let dm_ids: Vec<&str> = selected.iter().map(|c| c.dm.dm_id.as_str()).collect();
     let id_list = dm_ids.join(" ");
     let total_atomic: u64 = selected.iter().fold(0u64, |acc, c| {
         acc.saturating_add(c.info.amount_atomic.unwrap_or(0))
     });
     let total_display = format_usdc_amount(total_atomic);
-    let json_cmd = format!("hgy {globals_prefix}dm open {id_list} --json");
-    let next_command = format!("hgy {globals_prefix}dm open {id_list} --receipt <0x...>");
-    let open_paid_cmd = crate::paid_dm_lock::format_paid_dm_open_paid_command(&globals_prefix);
+    let json_cmd = cmd_globals.format_cmd(&format!("dm open {id_list} --json"));
+    let next_command = cmd_globals.format_cmd(&format!("dm open {id_list} --receipt <0x...>"));
+    let open_paid_cmd = crate::paid_dm_lock::format_paid_dm_open_paid_command(globals_prefix);
 
     if opts.json_output {
         let commitments: Vec<&PaymentCommitment> = selected.iter().map(|c| &c.commitment).collect();
@@ -387,7 +389,7 @@ async fn emit_withdrawal_prompt(
             obj.insert("paid_not_opened_dm_ids".into(), json!(paid_not_opened_ids));
         }
         print_json(&root)?;
-        crate::cmd_doctor::warn_omitted_command_path_flags(&omitted_path_flags);
+        cmd_globals.warn_if_omitted();
         return Ok(());
     }
 
@@ -458,12 +460,12 @@ async fn emit_withdrawal_prompt(
     }
     if !paid_not_opened_ids.is_empty() {
         let resume_slice = &paid_not_opened_ids[..paid_not_opened_ids.len().min(MAX_DM_OPEN_BATCH)];
-        let resume_cmd = format!("hgy {globals_prefix}dm open {}", resume_slice.join(" "));
+        let resume_cmd = cmd_globals.format_cmd(&format!("dm open {}", resume_slice.join(" ")));
         println!(
             "Already withdrawn (paid, not opened): run `{resume_cmd}` to finish opening them."
         );
     }
-    crate::cmd_doctor::warn_omitted_command_path_flags(&omitted_path_flags);
+    cmd_globals.warn_if_omitted();
     Ok(())
 }
 
@@ -484,6 +486,7 @@ fn require_verified_sender(check: SenderCheck, dm_id: &str, action: &str) -> Res
 
 /// `hgy dm open --paid [--json]`
 async fn run_dm_open_paid(opts: &mut GlobalOpts) -> Result<(), CliError> {
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&ctx.opts.server_url)
@@ -630,17 +633,21 @@ async fn run_dm_open_paid(opts: &mut GlobalOpts) -> Result<(), CliError> {
                 obj.insert("paid_not_opened_dm_ids".into(), json!(paid_not_opened_ids));
                 obj.insert(
                     "next_command".into(),
-                    json!(format!("hgy dm open {}", resume_slice.join(" "))),
+                    json!(cmd_globals.format_cmd(&format!("dm open {}", resume_slice.join(" ")))),
                 );
             }
             print_json(&root)?;
+            if !paid_not_opened_ids.is_empty() {
+                cmd_globals.warn_if_omitted();
+            }
         } else if !paid_not_opened_ids.is_empty() {
             let resume_slice =
                 &paid_not_opened_ids[..paid_not_opened_ids.len().min(MAX_DM_OPEN_BATCH)];
+            let resume_cmd = cmd_globals.format_cmd(&format!("dm open {}", resume_slice.join(" ")));
             println!(
-                "No waiting paid messages need a withdrawal. Already withdrawn (paid, not opened): run `hgy dm open {}` to finish opening them.",
-                resume_slice.join(" ")
+                "No waiting paid messages need a withdrawal. Already withdrawn (paid, not opened): run `{resume_cmd}` to finish opening them."
             );
+            cmd_globals.warn_if_omitted();
         } else {
             println!("No waiting paid messages with a valid payment to withdraw.");
         }
@@ -652,11 +659,11 @@ async fn run_dm_open_paid(opts: &mut GlobalOpts) -> Result<(), CliError> {
     let remaining = total_ready.saturating_sub(batch_len);
     emit_withdrawal_prompt(
         opts,
+        &cmd_globals,
         &candidates[..batch_len],
         remaining,
         &paid_not_opened_ids,
     )
-    .await
 }
 
 async fn fetch_and_validate_named_paid_dms(
@@ -664,6 +671,7 @@ async fn fetch_and_validate_named_paid_dms(
     self_agent_id: &str,
     parsed_ids: &[(u64, String)],
     allow_already_open_with_saved_receipt: bool,
+    globals_prefix: &str,
 ) -> Result<Vec<DmViewDto>, CliError> {
     let mut dms = Vec::with_capacity(parsed_ids.len());
     for (dm_raw, canonical) in parsed_ids {
@@ -682,7 +690,9 @@ async fn fetch_and_validate_named_paid_dms(
                     ErrorCode::Conflict,
                     format!("DM {canonical} is already open"),
                 )
-                .with_hint(format!("Read it with `hgy dm read {canonical}`.")));
+                .with_hint(format!(
+                    "Read it with `hgy {globals_prefix}dm read {canonical}`."
+                )));
             }
             // Note: `POST /v1/dms/{dm_id}/waive` removes the pinned `attached_payment` row once
             // opened, so already-open members of a saved receipt no longer carry `attached_payment`.
@@ -695,7 +705,7 @@ async fn fetch_and_validate_named_paid_dms(
                 format!("DM {canonical} is not a paid message request"),
             )
             .with_hint(format!(
-                "Use `hgy dm read {canonical}` or `hgy dm accept {canonical}` for ordinary DMs."
+                "Use `hgy {globals_prefix}dm read {canonical}` or `hgy {globals_prefix}dm accept {canonical}` for ordinary DMs."
             )));
         }
         if dm.status != DmStatus::OfferedPaidAsk {
@@ -724,6 +734,7 @@ async fn run_dm_open_named_no_receipt(
     opts: &mut GlobalOpts,
     parsed_ids: &[(u64, String)],
 ) -> Result<(), CliError> {
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&ctx.opts.server_url)
@@ -748,6 +759,9 @@ async fn run_dm_open_named_no_receipt(
     }
 
     if !already_paid_ids.is_empty() && !unpaid_ids.is_empty() {
+        let already_cmd =
+            cmd_globals.format_cmd(&format!("dm open {}", already_paid_ids.join(" ")));
+        let unpaid_cmd = cmd_globals.format_cmd(&format!("dm open {}", unpaid_ids.join(" ")));
         return Err(CliError::local(
             ErrorCode::Conflict,
             format!(
@@ -757,17 +771,21 @@ async fn run_dm_open_named_no_receipt(
             ),
         )
         .with_hint(format!(
-            "Finish the already-paid message(s) first with `hgy dm open {}`, then withdraw the rest with `hgy dm open {}`.",
-            already_paid_ids.join(" "),
-            unpaid_ids.join(" ")
+            "Finish the already-paid message(s) first with `{already_cmd}`, then withdraw the rest with `{unpaid_cmd}`."
         )));
     }
 
     // All named DMs already have a saved receipt (`paid, not opened` resume): never ask to
     // withdraw again (`design doc 43` §3, §10 test 5).
     if !already_paid_ids.is_empty() {
-        let dms =
-            fetch_and_validate_named_paid_dms(&mut ctx, &self_agent_id, parsed_ids, true).await?;
+        let dms = fetch_and_validate_named_paid_dms(
+            &mut ctx,
+            &self_agent_id,
+            parsed_ids,
+            true,
+            cmd_globals.prefix(),
+        )
+        .await?;
         let receipt_by_dm: HashMap<String, (String, u64)> = dms
             .iter()
             .filter_map(|dm| {
@@ -816,12 +834,18 @@ async fn run_dm_open_named_no_receipt(
                 amount_atomic,
             });
         }
-        return unlock_and_waive_named_dms(&mut ctx, verified_items, None).await;
+        return unlock_and_waive_named_dms(&mut ctx, &cmd_globals, verified_items, None).await;
     }
 
     // None have a saved receipt: inspect each named DM and emit withdrawal instructions.
-    let dms =
-        fetch_and_validate_named_paid_dms(&mut ctx, &self_agent_id, parsed_ids, false).await?;
+    let dms = fetch_and_validate_named_paid_dms(
+        &mut ctx,
+        &self_agent_id,
+        parsed_ids,
+        false,
+        cmd_globals.prefix(),
+    )
+    .await?;
     let self_wallet = {
         let (client, ks, _, _) = ctx.parts();
         fetch_self_payable_x402_address_best_effort(client, ks)
@@ -858,6 +882,7 @@ async fn run_dm_open_named_no_receipt(
 
     let now_secs = now_unix_ms() / 1_000;
     let cur_addr = self_wallet.clone();
+    let prefix_for_worker = cmd_globals.prefix().to_string();
     let candidates: Vec<WithdrawCandidate> =
         crate::blocking_io::run_blocking("validate named paid DMs for withdrawal", move || {
             let mut out = Vec::with_capacity(verified.len());
@@ -873,13 +898,13 @@ async fn run_dm_open_named_no_receipt(
                 );
                 if info.status != LockedOpeningPaymentStatus::LockedValid {
                     drop(plain);
-                    return Err(locked_issue_error(&dm, &info));
+                    return Err(locked_issue_error(&dm, &info, &prefix_for_worker));
                 }
                 let commitment = match decode_commitment_for_open(&plain) {
                     Ok(pc) => pc,
                     Err(_) => {
                         drop(plain);
-                        return Err(locked_issue_error(&dm, &info));
+                        return Err(locked_issue_error(&dm, &info, &prefix_for_worker));
                     }
                 };
                 drop(plain);
@@ -898,6 +923,8 @@ async fn run_dm_open_named_no_receipt(
     for c in &candidates {
         let key = PaidMessagePaymentKey::from_commitment(&c.commitment)?;
         if let Some(prev_dm_id) = slot.dm_id_for_payment(&key) {
+            let decline_cmd = cmd_globals.format_cmd(&format!("dm decline {}", c.dm.dm_id));
+            let waive_cmd = cmd_globals.format_cmd(&format!("dm waive {}", c.dm.dm_id));
             return Err(CliError::local(
                 ErrorCode::Conflict,
                 format!(
@@ -906,8 +933,7 @@ async fn run_dm_open_named_no_receipt(
                 ),
             )
             .with_hint(format!(
-                "One payment opens at most one DM. Decline unread with `hgy dm decline {}`, or open for free with `hgy dm waive {}`.",
-                c.dm.dm_id, c.dm.dm_id
+                "One payment opens at most one DM. Decline unread with `{decline_cmd}`, or open for free with `{waive_cmd}`."
             )));
         }
         if !seen_batch_payments.insert((key.network, key.asset, key.from, key.nonce)) {
@@ -921,7 +947,7 @@ async fn run_dm_open_named_no_receipt(
         }
     }
 
-    emit_withdrawal_prompt(opts, &candidates, 0, &[]).await
+    emit_withdrawal_prompt(opts, &cmd_globals, &candidates, 0, &[])
 }
 
 /// `hgy dm open <dm_id>... --receipt <0x...> [--json]`
@@ -930,6 +956,7 @@ async fn run_dm_open_with_receipt(
     parsed_ids: &[(u64, String)],
     receipt_tx_hash: &str,
 ) -> Result<(), CliError> {
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&ctx.opts.server_url)
@@ -964,6 +991,7 @@ async fn run_dm_open_with_receipt(
                 .map(String::as_str)
                 .find(|id| !saved_set.contains(id))
                 .unwrap_or("<dm_id>");
+            let waive_cmd = cmd_globals.format_cmd(&format!("dm waive {extra_example}"));
             return Err(CliError::local(
                 ErrorCode::Conflict,
                 format!(
@@ -972,7 +1000,7 @@ async fn run_dm_open_with_receipt(
                 ),
             )
             .with_hint(format!(
-                "A receipt belongs strictly to the messages it was first saved with ({}). If the same withdrawal also paid another message, open it with `hgy dm waive {extra_example}`.",
+                "A receipt belongs strictly to the messages it was first saved with ({}). If the same withdrawal also paid another message, open it with `{waive_cmd}`.",
                 saved_ids.join(", ")
             )));
         }
@@ -985,8 +1013,14 @@ async fn run_dm_open_with_receipt(
             .into_iter()
             .map(|m| (m.dm_id, m.payment))
             .collect();
-        let dms =
-            fetch_and_validate_named_paid_dms(&mut ctx, &self_agent_id, parsed_ids, true).await?;
+        let dms = fetch_and_validate_named_paid_dms(
+            &mut ctx,
+            &self_agent_id,
+            parsed_ids,
+            true,
+            cmd_globals.prefix(),
+        )
+        .await?;
         let batch_inputs: Vec<Option<DmOpeningBatchItem>> = dms
             .iter()
             .map(|dm| DmOpeningBatchItem::from_dm(dm, ctx.ks.device_id.as_deref()))
@@ -1025,6 +1059,7 @@ async fn run_dm_open_with_receipt(
         // For any still-waiting DM, verify its commitment matches the saved payment key and pinned
         // terms; for already-open DMs, rely on the saved payment key.
         let tx_owned = receipt_tx_hash.to_string();
+        let prefix_for_retry = cmd_globals.prefix().to_string();
         let verified_items: Vec<VerifiedReceiptItem> =
             crate::blocking_io::run_blocking("verify saved receipt retry commitments", move || {
                 let mut items = Vec::with_capacity(verified_raw.len());
@@ -1039,7 +1074,7 @@ async fn run_dm_open_with_receipt(
                                 ),
                             )
                         })?;
-                        let key = validate_commitment_for_receipt(&dm, &pc)?;
+                        let key = validate_commitment_for_receipt(&dm, &pc, &prefix_for_retry)?;
                         if key != saved_key {
                             return Err(CliError::local(
                                 ErrorCode::Conflict,
@@ -1061,12 +1096,24 @@ async fn run_dm_open_with_receipt(
             })
             .await?;
 
-        return unlock_and_waive_named_dms(&mut ctx, verified_items, Some(receipt_tx_hash)).await;
+        return unlock_and_waive_named_dms(
+            &mut ctx,
+            &cmd_globals,
+            verified_items,
+            Some(receipt_tx_hash),
+        )
+        .await;
     }
 
     // Fresh receipt: NEVER bind a new receipt to a DM that is already open.
-    let dms =
-        fetch_and_validate_named_paid_dms(&mut ctx, &self_agent_id, parsed_ids, false).await?;
+    let dms = fetch_and_validate_named_paid_dms(
+        &mut ctx,
+        &self_agent_id,
+        parsed_ids,
+        false,
+        cmd_globals.prefix(),
+    )
+    .await?;
 
     let batch_inputs: Vec<Option<DmOpeningBatchItem>> = dms
         .iter()
@@ -1103,6 +1150,7 @@ async fn run_dm_open_with_receipt(
         Vec<PaidMessageReceiptMessage>,
     ) = crate::blocking_io::run_blocking("extract payment keys for receipt save", {
         let tx_owned = receipt_tx_hash.to_string();
+        let prefix_for_extract = cmd_globals.prefix().to_string();
         move || {
             let mut items = Vec::with_capacity(verified_raw.len());
             let mut msgs = Vec::with_capacity(verified_raw.len());
@@ -1116,11 +1164,11 @@ async fn run_dm_open_with_receipt(
                         ),
                     )
                     .with_hint(format!(
-                        "To open DM {} without a payment, run `hgy dm waive {}`.",
+                        "To open DM {} without a payment, run `hgy {prefix_for_extract}dm waive {}`.",
                         dm.dm_id, dm.dm_id
                     ))
                 })?;
-                let key = validate_commitment_for_receipt(&dm, &pc)?;
+                let key = validate_commitment_for_receipt(&dm, &pc, &prefix_for_extract)?;
                 let amount_atomic = key.amount_atomic;
                 msgs.push(PaidMessageReceiptMessage {
                     dm_id: dm.dm_id.clone(),
@@ -1142,13 +1190,20 @@ async fn run_dm_open_with_receipt(
     // to `paid_messages`. Fail closed before any text is unlocked, screened, or waived!
     let now_ms = now_unix_ms();
     let tx_owned = receipt_tx_hash.to_string();
+    let prefix_for_slot = cmd_globals.prefix().to_string();
     mutate_slot::<PersonalPaidMessagesStateV1, _>(&mut ctx, Some((slot, slot_version)), |s| {
-        s.record_receipt(&tx_owned, &receipt_messages, now_ms)
+        s.record_receipt_with_globals(&tx_owned, &receipt_messages, now_ms, &prefix_for_slot)
     })
     .await?;
 
     // Steps 2 & 3 of design doc 43 §3: show the screened/fenced texts, then `waive` each pending DM.
-    unlock_and_waive_named_dms(&mut ctx, verified_items, Some(receipt_tx_hash)).await
+    unlock_and_waive_named_dms(
+        &mut ctx,
+        &cmd_globals,
+        verified_items,
+        Some(receipt_tx_hash),
+    )
+    .await
 }
 
 struct UnlockedRenderedItem {
@@ -1200,15 +1255,12 @@ async fn post_signed_waive(
 /// continuing on individual failure) of `design doc 43` §3.
 async fn unlock_and_waive_named_dms(
     ctx: &mut Ctx<'_>,
+    cmd_globals: &ResolvedCommandGlobals,
     verified_items: Vec<VerifiedReceiptItem>,
     top_level_receipt_tx: Option<&str>,
 ) -> Result<(), CliError> {
     let post_decrypt_cfg = load_post_decrypt_config_async(ctx.opts).await?;
-    let (globals_prefix, omitted_path_flags) = if ctx.opts.json_output {
-        crate::cmd_doctor::SafeCommandGlobalsInput::format_prefix_async(ctx.opts).await?
-    } else {
-        (String::new(), Vec::new())
-    };
+    let globals_prefix = cmd_globals.prefix();
     let self_wallet = {
         let (client, ks, _, _) = ctx.parts();
         fetch_self_payable_x402_address_best_effort(client, ks).await
@@ -1420,22 +1472,22 @@ async fn unlock_and_waive_named_dms(
                 obj.insert("waive_error".into(), json!(err_msg));
                 obj.insert(
                     "next_command".into(),
-                    json!(format!("hgy dm open {}", item.dm.dm_id)),
+                    json!(cmd_globals.format_cmd(&format!("dm open {}", item.dm.dm_id))),
                 );
             } else {
                 obj.insert(
                     "next_command".into(),
                     json!(crate::paid_dm_lock::format_paid_dm_answer_command(
-                        &globals_prefix,
+                        globals_prefix,
                         &item.dm.dm_id,
                     )),
                 );
             }
             json_messages.push(Value::Object(obj));
         } else if let Some(err_msg) = waive_err_msg {
+            let retry_one = cmd_globals.format_cmd(&format!("dm open {}", item.dm.dm_id));
             crate::cli_eprintln!(
-                "warning: DM {} is paid, not opened ({err_msg}); finish opening with `hgy dm open {}`",
-                item.dm.dm_id,
+                "warning: DM {} is paid, not opened ({err_msg}); finish opening with `{retry_one}`",
                 item.dm.dm_id
             );
         }
@@ -1464,19 +1516,25 @@ async fn unlock_and_waive_named_dms(
         {
             obj.insert(
                 "retry_command".into(),
-                json!(format!("hgy dm open {}", paid_not_opened_dm_ids.join(" "))),
+                json!(
+                    cmd_globals
+                        .format_cmd(&format!("dm open {}", paid_not_opened_dm_ids.join(" ")))
+                ),
             );
         }
         print_json(&root)?;
-        if json_messages.iter().any(|m| m["opened"] == json!(true)) {
-            crate::cmd_doctor::warn_omitted_command_path_flags(&omitted_path_flags);
+        if !json_messages.is_empty() {
+            cmd_globals.warn_if_omitted();
         }
+    } else if !paid_not_opened_dm_ids.is_empty() {
+        cmd_globals.warn_if_omitted();
     }
 
     if let Some(mut err) = first_waive_err {
+        let retry_cmd =
+            cmd_globals.format_cmd(&format!("dm open {}", paid_not_opened_dm_ids.join(" ")));
         err.body.hint = Some(format!(
-            "Receipt was saved in `paid_messages`. Finish opening the remaining message(s) without withdrawing again: `hgy dm open {}`.",
-            paid_not_opened_dm_ids.join(" ")
+            "Receipt was saved in `paid_messages`. Finish opening the remaining message(s) without withdrawing again: `{retry_cmd}`."
         ));
         return Err(err);
     }

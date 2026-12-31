@@ -323,10 +323,16 @@ async fn cli_bounty_delivery_markers_and_watch_dlq_replay() -> Result<(), Box<dy
         .lines()
         .find(|l| l.contains(&evt_delivery))
         .expect("delivery inbox header");
+    let expected_relay_cmd = format!(
+        "hgy --server {} --keystore {} --passphrase-file {} market relay reply --event {evt_delivery}",
+        server.url,
+        seller.keystore_path.display(),
+        seller.pass_file.display()
+    );
     assert!(
         in_del_line.starts_with(&format!(
             "## [bounty_delivery] listing={listing_id} bounty={bounty_id} event={evt_delivery}"
-        )) && in_del_line.contains(&format!("hgy market relay reply --event {evt_delivery}")),
+        )) && in_del_line.contains(&expected_relay_cmd),
         "expected [bounty_delivery] header with listing, bounty, and reply hint, got: {in_del_line}"
     );
     let in_ord_line = inbox_txt

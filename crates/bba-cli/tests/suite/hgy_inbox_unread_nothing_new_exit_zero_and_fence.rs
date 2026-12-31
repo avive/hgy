@@ -146,11 +146,16 @@ async fn inbox_unread_nothing_new_exits_zero_fenced_and_help_lists_flags() -> Te
     assert!(ack_repeat_json.status.success());
     let v_ack_repeat: Value = serde_json::from_slice(&ack_repeat_json.stdout)?;
     assert_eq!(v_ack_repeat["markers_updated"], 0, "{v_ack_repeat}");
+    let expected_unread_cmd = format!(
+        "Run `hgy --server {url} --keystore {} --passphrase-file {} inbox --unread` first",
+        ks_path.display(),
+        pass_path.display()
+    );
     assert!(
         v_ack_repeat["message"]
             .as_str()
-            .is_some_and(|m| m.contains("Run `hgy inbox --unread` first")),
-        "repeat --ack all without a new scan must prompt --unread first: {v_ack_repeat}"
+            .is_some_and(|m| m.contains(&expected_unread_cmd)),
+        "repeat --ack all without a new scan must prompt qualified --unread first: {v_ack_repeat}"
     );
 
     let rescan_empty = run_hgy(
@@ -224,9 +229,13 @@ async fn inbox_unread_nothing_new_exits_zero_fenced_and_help_lists_flags() -> Te
     .await?;
     assert_eq!(bad_ack.status.code(), Some(2));
     let bad_ack_err = String::from_utf8_lossy(&bad_ack.stderr);
+    let expected_ack_all = format!(
+        "hgy --server {url} --keystore {} --passphrase-file {} inbox --ack all",
+        ks_path.display(),
+        pass_path.display()
+    );
     assert!(
-        bad_ack_err.contains("hgy inbox --ack all")
-            && !bad_ack_err.contains("--ack <all|following"),
+        bad_ack_err.contains(&expected_ack_all) && !bad_ack_err.contains("--ack <all|following"),
         "expected separated --ack all / --through hint: {bad_ack_err}"
     );
 
@@ -314,10 +323,15 @@ async fn first_run_baseline_notice_shown_only_on_first_unacked_nonempty_run() ->
     )
     .await?;
     assert!(run1.status.success());
+    let expected_prefix = format!(
+        "hgy --server {url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_path.display()
+    );
     let txt1 = String::from_utf8_lossy(&run1.stdout);
     assert!(
         txt1.contains("Note: first run with no saved unread markers")
-            && txt1.contains("`hgy inbox --ack all`")
+            && txt1.contains(&format!("`{expected_prefix} inbox --ack all`"))
             && !txt1.contains("--unread --ack"),
         "expected first-run baseline Note naming --ack all without --unread --ack on run 1:\n{txt1}"
     );
@@ -340,8 +354,9 @@ async fn first_run_baseline_notice_shown_only_on_first_unacked_nonempty_run() ->
         "must not repeat first-run Note on run 2:\n{txt2}"
     );
     assert!(
-        txt2.contains("`hgy inbox --ack <target> --through <id>`")
-            && txt2.contains("that item and everything before it")
+        txt2.contains(&format!(
+            "`{expected_prefix} inbox --ack <target> --through <id>`"
+        )) && txt2.contains("that item and everything before it")
             && !txt2.contains("--ack all")
             && !txt2.contains("--unread --ack"),
         "later-run footer must name inclusive per-ID --through ack and omit --ack all / --unread --ack:\n{txt2}"

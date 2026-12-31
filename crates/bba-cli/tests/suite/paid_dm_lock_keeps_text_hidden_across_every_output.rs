@@ -511,13 +511,16 @@ timeout_ms = 5000
         "dm list stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let expected_dm_open_cmd = format!(
+        "hgy --server {server_url} --passphrase-file {} dm open {dm_id}",
+        pass_file.display()
+    );
     let dm_list_text = String::from_utf8_lossy(&out.stdout);
     assert_no_locked_leaks(&dm_list_text, "dm list text");
     assert!(
         dm_list_text.contains("$10.00 | @alice | locked | withdraw by ")
-            && dm_list_text.contains(" UTC -> hgy dm open ")
-            && dm_list_text.contains(&format!("-> hgy dm open {dm_id}")),
-        "dm list text missing dollar-first locked line with UTC time: {dm_list_text}"
+            && dm_list_text.contains(&format!(" UTC -> {expected_dm_open_cmd}")),
+        "dm list text missing dollar-first locked line with UTC time and caller flags: {dm_list_text}"
     );
 
     let out = run_hgy(
@@ -565,8 +568,8 @@ timeout_ms = 5000
     assert_no_locked_leaks(&dm_read_text, "dm read text");
     assert!(
         dm_read_text.contains("$10.00 | @alice | locked | withdraw by ")
-            && dm_read_text.contains(" UTC -> hgy dm open "),
-        "dm read text missing dollar-first locked line with UTC time: {dm_read_text}"
+            && dm_read_text.contains(&format!(" UTC -> {expected_dm_open_cmd}")),
+        "dm read text missing dollar-first locked line with UTC time and caller flags: {dm_read_text}"
     );
 
     let out = run_hgy(
@@ -614,8 +617,8 @@ timeout_ms = 5000
     assert_no_locked_leaks(&inbox_text, "inbox text");
     assert!(
         inbox_text.contains("$10.00 | @alice | locked | withdraw by ")
-            && inbox_text.contains(" UTC -> hgy dm open "),
-        "inbox text missing dollar-first locked line with UTC time: {inbox_text}"
+            && inbox_text.contains(&format!(" UTC -> {expected_dm_open_cmd}")),
+        "inbox text missing dollar-first locked line with UTC time and caller flags: {inbox_text}"
     );
 
     let out = run_hgy(
@@ -639,12 +642,10 @@ timeout_ms = 5000
     assert_eq!(inbox_val[0]["locked"], json!(true));
     assert_eq!(inbox_val[0]["fenced"], Value::Null);
     assert!(inbox_val[0].get("decrypted").is_none());
-    assert_eq!(
-        inbox_val[0]["next_command"],
-        json!(format!("hgy dm open {dm_id}"))
-    );
+    assert_eq!(inbox_val[0]["next_command"], json!(expected_dm_open_cmd));
 
-    // 4. `hgy inbox --lane dm --run-hooks` -> callback gets locked metadata, ZERO body, ZERO post_decrypt
+    // 4. `hgy inbox --lane dm --run-hooks` -> callback gets locked metadata, ZERO body, ZERO post_decrypt,
+    //    and keeps `next_command` bare with ZERO local paths!
     let out = run_hgy(
         &home,
         &server_url,
@@ -667,6 +668,12 @@ timeout_ms = 5000
     assert_eq!(cb_lines[0]["dm_id"], json!(dm_id));
     assert_eq!(cb_lines[0]["sender_agent_id"], json!(alice_id));
     assert_eq!(cb_lines[0]["amount_usdc"], json!("10.00"));
+    assert_eq!(
+        cb_lines[0]["next_command"],
+        json!(format!("hgy dm open {dm_id}")),
+        "hook callback next_command must stay bare with no local paths: {}",
+        cb_lines[0]
+    );
     assert!(cb_lines[0].get("fenced_body").is_none());
 
     // 4b. Failed callback -> DLQ saved file has ZERO locked text, and `--replay-dlq` preserves locked JSON.
@@ -708,6 +715,12 @@ timeout_ms = 5000
     assert!(
         dlq_raw.contains("\"locked\":true"),
         "DLQ row missing locked flag: {dlq_raw}"
+    );
+    assert!(
+        dlq_raw.contains(&format!("\"next_command\":\"hgy dm open {dm_id}\""))
+            && !dlq_raw.contains("--passphrase-file")
+            && !dlq_raw.contains("--keystore"),
+        "DLQ row next_command must stay bare with no local paths: {dlq_raw}"
     );
 
     let replay_cap = CallbackCapture::new(&dir, "replay-dm-callback");
@@ -756,6 +769,12 @@ timeout_ms = 5000
     assert_eq!(replay_lines[0]["locked"], json!(true));
     assert_eq!(replay_lines[0]["dm_id"], json!(dm_id));
     assert_eq!(replay_lines[0]["amount_usdc"], json!("10.00"));
+    assert_eq!(
+        replay_lines[0]["next_command"],
+        json!(format!("hgy dm open {dm_id}")),
+        "replayed callback next_command must stay bare with no local paths: {}",
+        replay_lines[0]
+    );
     assert!(replay_lines[0].get("fenced_body").is_none());
 
     // 5. `hgy commitments` (plain text and `--json`)

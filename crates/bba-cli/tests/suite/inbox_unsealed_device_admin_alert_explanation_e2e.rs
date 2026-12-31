@@ -601,11 +601,22 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
         !txt_str.contains("OpenError") && !txt_str.contains("--ack"),
         "newer device admin inbox must not show raw OpenError or ack instructions:\n{txt_str}"
     );
+    let expected_other_dev_admin = format!("hgy --server {server_url} inbox --lane admin");
+    let expected_other_dev_market = format!("hgy --server {server_url} inbox --lane market");
+    let expected_dev2_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        ks2_path.display(),
+        pass_file.display()
+    );
     let expected_body_1 = format!(
-        "[decryption failed: sealed only to {dev1_id}, usually because it was sent before this device was added. To read it, run `hgy inbox --lane admin` on one of those devices.]"
+        "[decryption failed: sealed only to {dev1_id}, usually because it was sent before this device was added. To read it, run `{expected_other_dev_admin}` on one of those devices.]"
     );
     let expected_body_2 = format!(
-        "[decryption failed: sealed only to {dev1_id}, {dev3_id}, usually because it was sent before this device was added. To read it, run `hgy inbox --lane admin` on one of those devices.]"
+        "[decryption failed: sealed only to {dev1_id}, {dev3_id}, usually because it was sent before this device was added. To read it, run `{expected_other_dev_admin}` on one of those devices.]"
+    );
+    assert!(
+        !expected_body_1.contains("--keystore") && !expected_body_1.contains("--passphrase-file"),
+        "other-device instruction must never include local paths"
     );
     assert!(
         txt_str.contains(&expected_body_1) && txt_str.contains(&expected_body_2),
@@ -648,7 +659,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
     assert_eq!(
         r1_hint,
         format!(
-            "Read it on {dev1_id} with `hgy inbox --lane admin`. To mark the admin lane as read here up to this item, run `hgy inbox --unread`, then `hgy inbox --ack lane:admin --through {evt_admin_dev1}`."
+            "Read it on {dev1_id} with `{expected_other_dev_admin}`. To mark the admin lane as read here up to this item, run `{expected_dev2_prefix} inbox --unread`, then `{expected_dev2_prefix} inbox --ack lane:admin --through {evt_admin_dev1}`."
         )
     );
     let r1_fenced = r1["fenced"].as_str().expect("r1 fenced");
@@ -667,7 +678,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
     assert_eq!(
         r2_hint,
         format!(
-            "Read it on {dev1_id} or {dev3_id} with `hgy inbox --lane admin`. To mark the admin lane as read here up to this item, run `hgy inbox --unread`, then `hgy inbox --ack lane:admin --through {evt_admin_two}`."
+            "Read it on {dev1_id} or {dev3_id} with `{expected_other_dev_admin}`. To mark the admin lane as read here up to this item, run `{expected_dev2_prefix} inbox --unread`, then `{expected_dev2_prefix} inbox --ack lane:admin --through {evt_admin_two}`."
         )
     );
     assert!(r2_fenced.contains(&expected_body_2));
@@ -723,7 +734,17 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
         exported_lines[0]["decryption_error"],
         "not_sealed_to_this_device"
     );
-    assert_eq!(exported_lines[0]["hint"], r1_hint);
+    // Exports must stay portable with zero local paths or server flags in hint text.
+    assert_eq!(
+        exported_lines[0]["hint"],
+        format!(
+            "Read it on {dev1_id} with `hgy inbox --lane admin`. To mark the admin lane as read here up to this item, run `hgy inbox --unread`, then `hgy inbox --ack lane:admin --through {evt_admin_dev1}`."
+        )
+    );
+    assert!(
+        !exported_inbox.contains("--keystore") && !exported_inbox.contains("--passphrase-file"),
+        "export must never leak local paths: {exported_inbox}"
+    );
     assert!(!exported_inbox.contains("OpenError"));
 
     // 5. Market-lane unsealed alert still passes even when local keyword mute matches `"encrypted"`
@@ -735,7 +756,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
         !mkt_txt.contains("OpenError")
             && !mkt_txt.contains("--ack")
             && mkt_txt.contains(&format!(
-                "[decryption failed: sealed only to {dev1_id}, usually because it was sent before this device was added. To read it, run `hgy inbox --lane market` on one of those devices.]"
+                "[decryption failed: sealed only to {dev1_id}, usually because it was sent before this device was added. To read it, run `{expected_other_dev_market}` on one of those devices.]"
             )),
         "market alert must pass keyword mute and explain lane:market:\n{mkt_txt}"
     );
@@ -773,7 +794,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
     assert_eq!(
         many_hint,
         format!(
-            "Read it on {dev1_id}, {dev3_id}, or {dev4_id} (+1 more) with `hgy inbox --lane admin`. To mark the admin lane as read here up to this item, run `hgy inbox --unread --include-silent`, then `hgy inbox --ack lane:admin --through {evt_admin_many_silent}`."
+            "Read it on {dev1_id}, {dev3_id}, or {dev4_id} (+1 more) with `{expected_other_dev_admin}`. To mark the admin lane as read here up to this item, run `{expected_dev2_prefix} inbox --unread --include-silent`, then `{expected_dev2_prefix} inbox --ack lane:admin --through {evt_admin_many_silent}`."
         )
     );
     assert!(!many_hint.contains("injection") && !many_hint.contains(&dev5_id));
@@ -783,7 +804,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
     let bad_evt_hint = many_rows[1]["hint"].as_str().expect("bad evt hint");
     assert_eq!(
         bad_evt_hint,
-        format!("Read it on {dev1_id} with `hgy inbox --lane admin`.")
+        format!("Read it on {dev1_id} with `{expected_other_dev_admin}`.")
     );
     assert!(!bad_evt_hint.contains("--ack") && !bad_evt_hint.contains("--unread"));
 

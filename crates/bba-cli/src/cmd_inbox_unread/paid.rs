@@ -5,7 +5,7 @@
 //! `extra_fields`, or EIP-3009 signatures.
 
 use crate::client::{CliError, percent_encode};
-use crate::cmd_doctor::{SafeCommandGlobalsInput, warn_omitted_command_path_flags};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_inbox_unread::scan::fetch_all_dms;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
@@ -14,8 +14,8 @@ use crate::paid_dm_lock::{
     LockedOpeningInfo, LockedOpeningPaymentStatus, LockedPaymentIssue,
     format_paid_dm_answer_command, format_paid_dm_open_paid_command,
     inspect_locked_dm_openings_batch, is_dm_request_locked_for_receiver, load_paid_messages_slot,
-    locked_opening_to_json_fields, push_locked_opening_text, push_paid_dm_answer_command,
-    push_paid_dm_open_paid_command,
+    locked_opening_to_json_fields_with_globals, push_locked_opening_text,
+    push_paid_dm_answer_command, push_paid_dm_open_paid_command,
 };
 use crate::paid_dm_receipts::{WithdrawablePaidCandidate, select_withdrawable_paid_candidates};
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
@@ -230,17 +230,17 @@ fn render_paid_text(
     let mut out = TextOutputBuilder::new(unsafe_raw);
 
     for info in &report.paid_not_opened {
-        push_locked_opening_text(&mut out, info, usernames);
+        push_locked_opening_text(&mut out, info, usernames, globals_prefix);
     }
     for info in &report.to_withdraw {
-        push_locked_opening_text(&mut out, info, usernames);
+        push_locked_opening_text(&mut out, info, usernames, globals_prefix);
     }
     for item in &report.to_answer {
         push_to_answer_text_line(&mut out, item, usernames, globals_prefix);
     }
     if report.include_all {
         for info in &report.without_valid_payment {
-            push_locked_opening_text(&mut out, info, usernames);
+            push_locked_opening_text(&mut out, info, usernames, globals_prefix);
         }
     }
 
@@ -300,7 +300,9 @@ fn render_paid_text(
             .usize(n)
             .lit(" ")
             .lit(noun)
-            .lit(" without a valid payment -> hgy inbox --unread --paid --all")
+            .lit(" without a valid payment -> hgy ")
+            .safe_cli_globals(globals_prefix)
+            .lit("inbox --unread --paid --all")
             .finish();
     }
     if report.dm_inventory_truncated {
@@ -313,6 +315,7 @@ fn render_paid_text(
 fn locked_item_to_json(
     info: &LockedOpeningInfo,
     usernames: &HashMap<String, String>,
+    globals_prefix: &str,
     unsafe_raw: bool,
 ) -> Result<Value, CliError> {
     let mut obj = Map::new();
@@ -328,7 +331,7 @@ fn locked_item_to_json(
         )?;
         obj.insert("sender_username".into(), json!(rendered));
     }
-    locked_opening_to_json_fields(info, &mut obj);
+    locked_opening_to_json_fields_with_globals(info, &mut obj, globals_prefix);
     Ok(Value::Object(obj))
 }
 
@@ -388,12 +391,12 @@ fn render_paid_json(
     let paid_not_opened: Vec<Value> = report
         .paid_not_opened
         .iter()
-        .map(|info| locked_item_to_json(info, usernames, unsafe_raw))
+        .map(|info| locked_item_to_json(info, usernames, globals_prefix, unsafe_raw))
         .collect::<Result<_, _>>()?;
     let to_withdraw: Vec<Value> = report
         .to_withdraw
         .iter()
-        .map(|info| locked_item_to_json(info, usernames, unsafe_raw))
+        .map(|info| locked_item_to_json(info, usernames, globals_prefix, unsafe_raw))
         .collect::<Result<_, _>>()?;
     let to_answer: Vec<Value> = report
         .to_answer
@@ -436,7 +439,7 @@ fn render_paid_json(
         let invalid: Vec<Value> = report
             .without_valid_payment
             .iter()
-            .map(|info| locked_item_to_json(info, usernames, unsafe_raw))
+            .map(|info| locked_item_to_json(info, usernames, globals_prefix, unsafe_raw))
             .collect::<Result<_, _>>()?;
         root.insert("without_valid_payment".into(), Value::Array(invalid));
     }
@@ -543,12 +546,12 @@ pub(crate) async fn run_inbox_unread_paid(
         }
     }
 
-    let (globals_prefix, omitted_path_flags) =
-        SafeCommandGlobalsInput::format_prefix_async(opts).await?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let globals_prefix = cmd_globals.prefix();
 
     for dm in &all_dms {
         if let Some(item) =
-            build_to_answer_item(dm, &self_agent_id, &paid_dm_amounts, &globals_prefix)
+            build_to_answer_item(dm, &self_agent_id, &paid_dm_amounts, globals_prefix)
         {
             report.to_answer.push(item);
         }
@@ -611,20 +614,24 @@ pub(crate) async fn run_inbox_unread_paid(
     };
 
     if opts.json_output {
-        let payload = render_paid_json(&report, &usernames, &globals_prefix, opts.unsafe_raw)?;
+        let payload = render_paid_json(&report, &usernames, globals_prefix, opts.unsafe_raw)?;
         let serialized =
             serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{serialized}");
         let _ = out.flush();
     } else {
-        let rendered = render_paid_text(&report, &usernames, &globals_prefix, opts.unsafe_raw)?;
+        let rendered = render_paid_text(&report, &usernames, globals_prefix, opts.unsafe_raw)?;
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{rendered}");
         let _ = out.flush();
     }
-    if !report.to_answer.is_empty() || !report.to_withdraw.is_empty() {
-        warn_omitted_command_path_flags(&omitted_path_flags);
+    if !report.to_answer.is_empty()
+        || !report.to_withdraw.is_empty()
+        || !report.paid_not_opened.is_empty()
+        || (!report.include_all && !report.without_valid_payment.is_empty() && !opts.json_output)
+    {
+        cmd_globals.warn_if_omitted();
     }
 
     Ok(())

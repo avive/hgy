@@ -1571,15 +1571,22 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
     );
     let quotes_s = String::from_utf8_lossy(&quotes_inbox.stdout);
     assert_single_outer_fence(&quotes_s, "market quotes inbox");
+    let expected_prefix = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
     assert!(
         quotes_s.contains(&format!("sender=@tomg ({buyer_id})"))
-            && quotes_s.contains("contact via `hgy dm request --to @tomg --body ...`"),
+            && quotes_s.contains(&format!(
+                "contact via `{expected_prefix} dm request --to @tomg --body ...`"
+            )),
         "verified rfq_quote with username must use @username in DM command:\n{quotes_s}"
     );
     assert!(
         quotes_s.contains(&format!("sender={nameless_id}"))
             && quotes_s.contains(&format!(
-                "contact via `hgy dm request --to {nameless_id} --body ...`"
+                "contact via `{expected_prefix} dm request --to {nameless_id} --body ...`"
             )),
         "verified rfq_quote without username must fall back to agt_ ID:\n{quotes_s}"
     );

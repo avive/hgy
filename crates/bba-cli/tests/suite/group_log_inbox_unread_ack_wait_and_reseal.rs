@@ -180,6 +180,11 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
         String::from_utf8_lossy(&text_out.stderr)
     );
     let text = String::from_utf8_lossy(&text_out.stdout);
+    let expected_prefix = format!(
+        "hgy --server {url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_path.display()
+    );
     assert!(
         text.contains(&format!(
             "group {grp_1} | log: 2 new -> hgy group log {grp_1} --last 3 --through 4"
@@ -187,7 +192,9 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
         "missing grp_1 log summary in text:\n{text}"
     );
     assert!(
-        text.contains(&format!("ack: hgy inbox --ack log:{grp_1} --through 4")),
+        text.contains(&format!(
+            "ack: {expected_prefix} inbox --ack log:{grp_1} --through 4"
+        )),
         "missing grp_1 log ack command in text:\n{text}"
     );
     assert!(
@@ -196,7 +203,9 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
             && text.contains(&format!(
                 "group {grp_2} | log: 2 new -> hgy group log {grp_2} --last 2 --through 11"
             ))
-            && text.contains(&format!("ack: hgy inbox --ack log:{grp_2} --through 11")),
+            && text.contains(&format!(
+                "ack: {expected_prefix} inbox --ack log:{grp_2} --through 11"
+            )),
         "grp_2 should appear in Needs you for mention and Other updates for log:\n{text}"
     );
 
@@ -237,7 +246,7 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
     assert_eq!(g1["log_ack_target"], format!("log:{grp_1}"), "{g1}");
     assert_eq!(
         g1["log_ack_command"],
-        format!("hgy inbox --ack log:{grp_1} --through 4"),
+        format!("{expected_prefix} inbox --ack log:{grp_1} --through 4"),
         "{g1}"
     );
     assert!(g1.get("ack_target").is_none(), "{g1}");
@@ -775,9 +784,14 @@ async fn group_log_inbox_unread_skips_unreadable_older_epoch_counts_local_cache_
         format!("hgy group log {grp_id} --last 1 --through 1"),
         "--last/--through must pin strictly to resurfaced #1: {gr}"
     );
+    let expected_prefix2 = format!(
+        "hgy --server {url2} --keystore {} --passphrase-file {}",
+        ks2_path.display(),
+        pass2_path.display()
+    );
     assert_eq!(
         gr["log_ack_command"],
-        format!("hgy inbox --ack log:{grp_id} --through 1"),
+        format!("{expected_prefix2} inbox --ack log:{grp_id} --through 1"),
         "{gr}"
     );
 

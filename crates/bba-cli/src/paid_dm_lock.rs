@@ -618,11 +618,24 @@ pub fn format_utc_day_month_time(unix_ms: u64) -> String {
 /// `inbox`, and `inbox --unread --paid`).
 ///
 /// Validates `dm_id`, `sender_agent_id`, and optional `sender_username` before formatting so
-/// hostile peer strings can never enter unframed CLI output.
+/// hostile peer strings can never enter unframed CLI output. Emits bare `hgy dm open <dm_id>`
+/// with no local paths; local terminal output should call
+/// [`format_locked_opening_text_line_with_globals`].
 #[must_use]
 pub fn format_locked_opening_text_line(
     info: &LockedOpeningInfo,
     sender_username: Option<&str>,
+) -> String {
+    format_locked_opening_text_line_with_globals(info, sender_username, "")
+}
+
+/// Variant of [`format_locked_opening_text_line`] that prepends a once-resolved safe caller
+/// global-flags prefix (`globals_prefix`, empty on default settings) for local CLI output.
+#[must_use]
+pub fn format_locked_opening_text_line_with_globals(
+    info: &LockedOpeningInfo,
+    sender_username: Option<&str>,
+    globals_prefix: &str,
 ) -> String {
     let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &info.dm_id);
     let sender = match sender_username
@@ -648,7 +661,7 @@ pub fn format_locked_opening_text_line(
     match info.status {
         LockedOpeningPaymentStatus::PaidNotOpened => {
             let lead = amount.unwrap_or_else(|| "$0.00".to_string());
-            format!("{lead} | {sender} | paid, not opened -> hgy dm open {dm_id}")
+            format!("{lead} | {sender} | paid, not opened -> hgy {globals_prefix}dm open {dm_id}")
         }
         LockedOpeningPaymentStatus::LockedValid => {
             let lead = amount.unwrap_or_else(|| "$0.00".to_string());
@@ -656,7 +669,9 @@ pub fn format_locked_opening_text_line(
                 .valid_before_ms
                 .map(|ms| format!(" | withdraw by {}", format_utc_day_month_time(ms)))
                 .unwrap_or_default();
-            format!("{lead} | {sender} | locked{by}{old_addr_suffix} -> hgy dm open {dm_id}")
+            format!(
+                "{lead} | {sender} | locked{by}{old_addr_suffix} -> hgy {globals_prefix}dm open {dm_id}"
+            )
         }
         LockedOpeningPaymentStatus::ExpiredUnpaid => {
             let lead = amount.unwrap_or_else(|| "$0.00".to_string());
@@ -710,6 +725,7 @@ pub(crate) fn push_locked_opening_text(
     out: &mut TextOutputBuilder,
     info: &LockedOpeningInfo,
     usernames: &HashMap<String, String>,
+    globals_prefix: &str,
 ) {
     let mut h = out.header();
     let has_lead_amount = if let Some(atomic) = info.amount_atomic {
@@ -736,11 +752,10 @@ pub(crate) fn push_locked_opening_text(
     }
     match info.status {
         LockedOpeningPaymentStatus::PaidNotOpened => {
-            h.lit(" | paid, not opened -> hgy dm open ").id(
-                IdKind::Dm,
-                PeerFieldLabel::DmId,
-                &info.dm_id,
-            );
+            h.lit(" | paid, not opened -> hgy ")
+                .safe_cli_globals(globals_prefix)
+                .lit("dm open ")
+                .id(IdKind::Dm, PeerFieldLabel::DmId, &info.dm_id);
         }
         LockedOpeningPaymentStatus::LockedValid => {
             h.lit(" | locked");
@@ -753,7 +768,9 @@ pub(crate) fn push_locked_opening_text(
                     .ident(PeerFieldLabel::Recipient, addr)
                     .lit(")");
             }
-            h.lit(" -> hgy dm open ")
+            h.lit(" -> hgy ")
+                .safe_cli_globals(globals_prefix)
+                .lit("dm open ")
                 .id(IdKind::Dm, PeerFieldLabel::DmId, &info.dm_id);
         }
         LockedOpeningPaymentStatus::ExpiredUnpaid => {
@@ -842,6 +859,7 @@ pub(crate) fn push_locked_opening_json_text(
     out: &mut TextOutputBuilder,
     opening: &Value,
     usernames: &HashMap<String, String>,
+    globals_prefix: &str,
 ) {
     let dm_id = opening["dm_id"].as_str().unwrap_or_default();
     let has_safe_dm_id = crate::text_fence::is_safe_typed_id(IdKind::Dm, dm_id);
@@ -876,7 +894,9 @@ pub(crate) fn push_locked_opening_json_text(
     }
     match opening["payment_status"].as_str() {
         Some("paid_not_opened") => {
-            h.lit(" | paid, not opened -> hgy dm open ");
+            h.lit(" | paid, not opened -> hgy ")
+                .safe_cli_globals(globals_prefix)
+                .lit("dm open ");
             if has_safe_dm_id {
                 h.id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
             }
@@ -892,7 +912,9 @@ pub(crate) fn push_locked_opening_json_text(
                     .ident(PeerFieldLabel::Recipient, addr)
                     .lit(")");
             }
-            h.lit(" -> hgy dm open ");
+            h.lit(" -> hgy ")
+                .safe_cli_globals(globals_prefix)
+                .lit("dm open ");
             if has_safe_dm_id {
                 h.id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
             }
@@ -921,11 +943,25 @@ pub(crate) fn push_locked_opening_json_text(
     h.finish();
 }
 
-/// Insert consistent, secret-free locked metadata into a JSON object (`dm list --json`,
-/// `dm read --json`, `inbox --json`, `watch` callbacks, and `export --decrypt`).
+/// Insert consistent, secret-free locked metadata into a JSON object (`watch` callbacks,
+/// dead-letter rows, and `export --decrypt`). Keeps `next_command` bare with zero local file
+/// paths so hook callbacks, DLQ records, and exports never leak local paths. Local CLI output
+/// (`dm list --json`, `dm read --json`, `inbox --json`, `inbox --unread --paid --json`) calls
+/// [`locked_opening_to_json_fields_with_globals`].
 ///
 /// Explicitly omits body text, `extra_fields`, and any EIP-3009 signature.
 pub fn locked_opening_to_json_fields(info: &LockedOpeningInfo, obj: &mut Map<String, Value>) {
+    locked_opening_to_json_fields_with_globals(info, obj, "");
+}
+
+/// Variant of [`locked_opening_to_json_fields`] that prepends a once-resolved safe caller
+/// global-flags prefix (`globals_prefix`, empty on default settings) onto `next_command` for
+/// local CLI JSON output only.
+pub fn locked_opening_to_json_fields_with_globals(
+    info: &LockedOpeningInfo,
+    obj: &mut Map<String, Value>,
+    globals_prefix: &str,
+) {
     obj.insert("locked".into(), Value::Bool(true));
     obj.insert(
         "payment_status".into(),
@@ -974,7 +1010,7 @@ pub fn locked_opening_to_json_fields(info: &LockedOpeningInfo, obj: &mut Map<Str
     {
         obj.insert(
             "next_command".into(),
-            Value::String(format!("hgy dm open {}", info.dm_id)),
+            Value::String(format!("hgy {globals_prefix}dm open {}", info.dm_id)),
         );
     }
     for forbidden in [

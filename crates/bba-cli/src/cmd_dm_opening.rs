@@ -3,6 +3,7 @@
 //! `[post_decrypt]` hook evaluation, and `NonceFence` framing for `hgy dm list` and `hgy dm read`.
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::dm_places::{NOTHING_SENT, refuse_changed_dm};
 use crate::hooks_config::PostDecryptHookConfig;
@@ -14,7 +15,8 @@ use crate::mls_chat::MlsChatTarget;
 use crate::paid_dm_lock::{
     LockedOpeningInfo, LockedOpeningPaymentStatus, LockedPaymentIssue,
     inspect_verified_locked_opening_bytes, is_dm_request_locked_for_receiver,
-    load_paid_not_opened_dm_ids, locked_opening_to_json_fields, push_locked_opening_text,
+    load_paid_not_opened_dm_ids, locked_opening_to_json_fields_with_globals,
+    push_locked_opening_text,
 };
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
@@ -458,10 +460,16 @@ pub(crate) fn opening_counts_as_read(opening: &Value) -> bool {
 /// Convert a [`DmOpening`] into the structured `opening_message` JSON object emitted by
 /// `hgy dm read --json`.
 pub(crate) fn dm_opening_to_json(opening: &DmOpening) -> Value {
+    dm_opening_to_json_with_globals(opening, "")
+}
+
+/// Variant of [`dm_opening_to_json`] that prepends a once-resolved safe caller global-flags
+/// prefix onto locked opening `next_command` values for local CLI output.
+pub(crate) fn dm_opening_to_json_with_globals(opening: &DmOpening, globals_prefix: &str) -> Value {
     let opening = match opening {
         DmOpening::Shown(opening) => opening,
         DmOpening::HeldBack(held) => return held_back_to_json(held),
-        DmOpening::Locked(info) => return locked_opening_to_dm_json(info),
+        DmOpening::Locked(info) => return locked_opening_to_dm_json(info, globals_prefix),
     };
     let mut obj = serde_json::Map::new();
     obj.insert("kind".into(), json!("dm_request"));
@@ -484,13 +492,13 @@ pub(crate) fn dm_opening_to_json(opening: &DmOpening) -> Value {
     Value::Object(obj)
 }
 
-fn locked_opening_to_dm_json(info: &LockedOpeningInfo) -> Value {
+fn locked_opening_to_dm_json(info: &LockedOpeningInfo, globals_prefix: &str) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert("kind".into(), json!("dm_request"));
     obj.insert("dm_id".into(), json!(info.dm_id));
     obj.insert("sender_agent_id".into(), json!(info.sender_agent_id));
     obj.insert("sender_verified".into(), json!(info.sender_verified));
-    locked_opening_to_json_fields(info, &mut obj);
+    locked_opening_to_json_fields_with_globals(info, &mut obj, globals_prefix);
     Value::Object(obj)
 }
 
@@ -517,6 +525,18 @@ pub(crate) fn push_dm_opening_text(
     opening: &Value,
     status_note: Option<&'static str>,
     usernames: &std::collections::HashMap<String, String>,
+) {
+    push_dm_opening_text_with_globals(out, opening, status_note, usernames, "");
+}
+
+/// Variant of [`push_dm_opening_text`] that prepends a once-resolved safe caller global-flags
+/// prefix onto locked opening `hgy dm open` suggestions.
+pub(crate) fn push_dm_opening_text_with_globals(
+    out: &mut TextOutputBuilder,
+    opening: &Value,
+    status_note: Option<&'static str>,
+    usernames: &std::collections::HashMap<String, String>,
+    globals_prefix: &str,
 ) {
     {
         let mut h = out.header();
@@ -568,7 +588,7 @@ pub(crate) fn push_dm_opening_text(
         h.finish();
     }
     if opening["locked"].as_bool() == Some(true) {
-        crate::paid_dm_lock::push_locked_opening_json_text(out, opening, usernames);
+        crate::paid_dm_lock::push_locked_opening_json_text(out, opening, usernames, globals_prefix);
         return;
     }
     push_held_back_line(
@@ -786,13 +806,20 @@ pub(crate) async fn resolve_dm_for_read(
         }
     }
     match lookup {
-        DmLookupId::Channel(chn_id) => Err(CliError::local(
-            ErrorCode::NotFound,
-            format!("no active DM found for group `{chn_id}`"),
-        )
-        .with_hint(format!(
-            "pass the `dm_...` ID from `hgy dm list`, or run `hgy group read {chn_id}` if this is a group"
-        ))),
+        DmLookupId::Channel(chn_id) => {
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+                .await
+                .unwrap_or_default();
+            let list_cmd = cmd_globals.format_cmd("dm list");
+            let read_cmd = cmd_globals.format_cmd(&format!("group read {chn_id}"));
+            Err(CliError::local(
+                ErrorCode::NotFound,
+                format!("no active DM found for group `{chn_id}`"),
+            )
+            .with_hint(format!(
+                "pass the `dm_...` ID from `{list_cmd}`, or run `{read_cmd}` if this is a group"
+            )))
+        }
         DmLookupId::Dm(dm_id) => Err(CliError::local(
             ErrorCode::NotFound,
             format!("DM `{dm_id}` not found"),
@@ -809,6 +836,7 @@ pub(crate) async fn render_pending_dm_read(
     include_filtered: bool,
     no_filter: bool,
 ) -> Result<(), CliError> {
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     if let Some(since_id) = since {
         crate::parse_cli_typed_id(IdKind::Event, since_id)?;
         let mut err = CliError::local(
@@ -823,13 +851,19 @@ pub(crate) async fn render_pending_dm_read(
             DmStatus::PendingApproval | DmStatus::OfferedPaidAsk => {
                 "omit `--since` to read the opening request".to_string()
             }
-            DmStatus::AcceptedPendingPayment => format!(
-                "settle the accepted offer with `hgy dm settle {}` (or waive with `hgy dm waive {}`), or omit `--since` to read the opening request",
-                dm.dm_id, dm.dm_id
-            ),
+            DmStatus::AcceptedPendingPayment => {
+                let settle_cmd = cmd_globals.format_cmd(&format!("dm settle {}", dm.dm_id));
+                let waive_cmd = cmd_globals.format_cmd(&format!("dm waive {}", dm.dm_id));
+                format!(
+                    "settle the accepted offer with `{settle_cmd}` (or waive with `{waive_cmd}`), or omit `--since` to read the opening request"
+                )
+            }
             _ => {
                 err.body.retryable = false;
-                "omit `--since` to inspect the opening request, or start a new conversation with `hgy dm request`".to_string()
+                let req_cmd = cmd_globals.format_cmd("dm request");
+                format!(
+                    "omit `--since` to inspect the opening request, or start a new conversation with `{req_cmd}`"
+                )
             }
         };
         err.body = err.body.with_hint(hint);
@@ -866,7 +900,14 @@ pub(crate) async fn render_pending_dm_read(
         now_ms,
     )
     .await?;
-    let opening = rendered_opening.as_ref().map(dm_opening_to_json);
+    let globals_prefix = cmd_globals.prefix();
+    let opening = rendered_opening
+        .as_ref()
+        .map(|o| dm_opening_to_json_with_globals(o, globals_prefix));
+    let emitted_locked_open_cmd = rendered_opening
+        .as_ref()
+        .and_then(DmOpening::as_locked)
+        .is_some_and(|info| info.status.is_payable_or_paid());
     let status_str = dm_status_label(dm.status);
     let usernames = if !ctx.opts.json_output
         && let Some(sender) = opening
@@ -905,7 +946,7 @@ pub(crate) async fn render_pending_dm_read(
             let shown = rendered_opening.as_ref().and_then(DmOpening::as_shown);
             let locked = rendered_opening.as_ref().and_then(DmOpening::as_locked);
             if let Some(info) = locked {
-                push_locked_opening_text(&mut text_out, info, &usernames);
+                push_locked_opening_text(&mut text_out, info, &usernames, globals_prefix);
             } else if let (Some(op), Some(shown)) = (opening.as_ref(), shown) {
                 push_dm_opening_screened_text(
                     &mut text_out,
@@ -916,7 +957,13 @@ pub(crate) async fn render_pending_dm_read(
                     opts.unsafe_raw,
                 );
             } else if let Some(ref held_back) = opening {
-                push_dm_opening_text(&mut text_out, held_back, Some(status_str), &usernames);
+                push_dm_opening_text_with_globals(
+                    &mut text_out,
+                    held_back,
+                    Some(status_str),
+                    &usernames,
+                    globals_prefix,
+                );
             } else {
                 text_out
                     .header()
@@ -939,6 +986,9 @@ pub(crate) async fn render_pending_dm_read(
         );
         err.body.retryable = false;
         return Err(err);
+    }
+    if emitted_locked_open_cmd {
+        cmd_globals.warn_if_omitted();
     }
     if clean_opening_rendered {
         match crate::mls_sync::MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await {
@@ -1100,6 +1150,7 @@ pub(crate) fn existing_dm_next_step_hint_for_commitment(
     self_agent_id: &str,
     with_payment_commitment: bool,
     with_idempotency_key: bool,
+    globals_prefix: &str,
 ) -> String {
     let dm_id = &existing.dm_id;
     let pc_flag = if with_payment_commitment {
@@ -1109,29 +1160,29 @@ pub(crate) fn existing_dm_next_step_hint_for_commitment(
     };
     if existing.group_id.is_some() {
         format!(
-            "use `hgy dm send {dm_id} --body <text>{pc_flag}` to send a message in this thread (or `hgy dm read {dm_id}` to read it)"
+            "use `hgy {globals_prefix}dm send {dm_id} --body <text>{pc_flag}` to send a message in this thread (or `hgy {globals_prefix}dm read {dm_id}` to read it)"
         )
     } else if existing.status == DmStatus::AcceptedPendingPayment {
         if existing.recipient_agent_id == self_agent_id {
             format!(
-                "already accepted and awaiting sender settlement; read it with `hgy dm read {dm_id}` or waive the fee with `hgy dm waive {dm_id}`"
+                "already accepted and awaiting sender settlement; read it with `hgy {globals_prefix}dm read {dm_id}` or waive the fee with `hgy {globals_prefix}dm waive {dm_id}`"
             )
         } else {
             format!(
-                "settle the accepted offer with `hgy dm settle {dm_id}` (or read it with `hgy dm read {dm_id}`); once active, use `hgy dm send {dm_id} --body <text>`"
+                "settle the accepted offer with `hgy {globals_prefix}dm settle {dm_id}` (or read it with `hgy {globals_prefix}dm read {dm_id}`); once active, use `hgy {globals_prefix}dm send {dm_id} --body <text>`"
             )
         }
     } else if existing.recipient_agent_id == self_agent_id {
         format!(
-            "read it with `hgy dm read {dm_id}` first. If that shows its text, you can accept it with `hgy dm accept {dm_id}`"
+            "read it with `hgy {globals_prefix}dm read {dm_id}` first. If that shows its text, you can accept it with `hgy {globals_prefix}dm accept {dm_id}`"
         )
     } else if with_idempotency_key {
         format!(
-            "check the opening message with `hgy dm read {dm_id}` (or status with `hgy dm list`) before sending again; if you retry the same message once active, keep the same `--idempotency-key`"
+            "check the opening message with `hgy {globals_prefix}dm read {dm_id}` (or status with `hgy {globals_prefix}dm list`) before sending again; if you retry the same message once active, keep the same `--idempotency-key`"
         )
     } else {
         format!(
-            "check status with `hgy dm list` or `hgy dm read {dm_id}`; once active, use `hgy dm send {dm_id} --body <text>`"
+            "check status with `hgy {globals_prefix}dm list` or `hgy {globals_prefix}dm read {dm_id}`; once active, use `hgy {globals_prefix}dm send {dm_id} --body <text>`"
         )
     }
 }
@@ -1150,6 +1201,10 @@ pub(crate) async fn enrich_dm_already_exists_error_with_commitment(
     with_payment_commitment: bool,
     with_idempotency_key: bool,
 ) -> CliError {
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts)
+        .await
+        .unwrap_or_default();
+    let globals_prefix = cmd_globals.prefix();
     if let Some(existing) = find_existing_dm_with_agent(ctx, recipient_agent_id).await {
         let dm_id = &existing.dm_id;
         if existing.group_id.is_some() {
@@ -1168,6 +1223,7 @@ pub(crate) async fn enrich_dm_already_exists_error_with_commitment(
                 self_agent_id,
                 with_payment_commitment,
                 with_idempotency_key,
+                globals_prefix,
             ));
     } else if err.body.hint.is_none() {
         let pc_flag = if with_payment_commitment {
@@ -1176,7 +1232,7 @@ pub(crate) async fn enrich_dm_already_exists_error_with_commitment(
             ""
         };
         err.body = err.body.with_hint(format!(
-            "run `hgy dm list` to find the existing `dm_...` ID, then use `hgy dm send <dm_id> --body <text>{pc_flag}`"
+            "run `hgy {globals_prefix}dm list` to find the existing `dm_...` ID, then use `hgy {globals_prefix}dm send <dm_id> --body <text>{pc_flag}`"
         ));
     }
     err

@@ -17,7 +17,7 @@ use crate::hooks_runtime::{
     PreSendMode, enforce_accountless_read_pre_send, enforce_pre_send_hook,
     enforce_pre_send_hook_for_mode,
 };
-use crate::inbox_decrypt::{InboxDecryptContext, decrypted_item_to_inbox_json};
+use crate::inbox_decrypt::{InboxDecryptContext, decrypted_item_to_inbox_json_with_globals};
 use crate::keychain::{
     KEYCHAIN_SERVICE_NAME, KeychainBackend as _, KeychainError, OsKeychainBackend,
     PassphraseResolutionInput, StdioTtyPrompt, TtyPassphrasePrompt, keychain_account_for_keystore,
@@ -7235,9 +7235,15 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     }
     if unread {
         if all && !paid {
-            return Err(bad_input("--all requires `--unread --paid`").with_hint(
-                "run `hgy inbox --unread --paid --all` to include expired and invalid locked messages",
-            ));
+            let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
+                .await
+                .unwrap_or_default();
+            let paid_all_cmd = cmd_globals.format_cmd("inbox --unread --paid --all");
+            return Err(
+                bad_input("--all requires `--unread --paid`").with_hint(format!(
+                    "run `{paid_all_cmd}` to include expired and invalid locked messages"
+                )),
+            );
         }
         if paid {
             if lane.is_some()
@@ -7253,12 +7259,15 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 || no_filter
                 || include_silent
             {
+                let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
+                    .await
+                    .unwrap_or_default();
+                let paid_cmd = cmd_globals.format_cmd("inbox --unread --paid");
+                let paid_all_cmd = cmd_globals.format_cmd("inbox --unread --paid --all");
                 return Err(bad_input(
                     "`--unread --paid` only accepts `--all` (plus global flags)",
                 )
-                .with_hint(
-                    "run `hgy inbox --unread --paid` or `hgy inbox --unread --paid --all`",
-                ));
+                .with_hint(format!("run `{paid_cmd}` or `{paid_all_cmd}`")));
             }
             return crate::cmd_inbox_unread::paid::run_inbox_unread_paid(opts, all).await;
         }
@@ -7269,35 +7278,60 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             || show_muted
             || through.is_some()
         {
+            let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
+                .await
+                .unwrap_or_default();
+            let unread_usage = cmd_globals.format_cmd(
+                "inbox --unread [--wait <0..=300>] [--max-groups <1..=64>] [--ack] [--include-silent] [--include-filtered|--no-filter]",
+            );
             return Err(bad_input(
                 "--unread cannot be combined with --lane, --since, --limit, --run-hooks, --show-muted, or --through",
             )
-            .with_hint(
-                "run `hgy inbox --unread [--wait <0..=300>] [--max-groups <1..=64>] [--ack] [--include-silent] [--include-filtered|--no-filter]` for a summary, or omit `--unread` to read stored inbox lanes",
-            ));
+            .with_hint(format!(
+                "run `{unread_usage}` for a summary, or omit `--unread` to read stored inbox lanes"
+            )));
         }
         if let Some(ref tgt) = ack_target {
+            let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
+                .await
+                .unwrap_or_default();
+            let unread_ack_cmd = cmd_globals.format_cmd("inbox --unread --ack");
+            let ack_all_cmd = cmd_globals.format_cmd("inbox --ack all");
             let parsed = crate::cmd_inbox_unread::InboxAckTarget::parse(tgt).ok();
             let (msg, hint) = match parsed {
                 Some(crate::cmd_inbox_unread::InboxAckTarget::All) => (
-                    "`hgy inbox --unread --ack` takes no target (`all` is rejected after `--ack` when combined with `--unread`): run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack all` without `--unread` to acknowledge the last `--unread` scan".to_string(),
-                    "run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack all` without `--unread` to acknowledge the last `--unread` scan".to_string(),
+                    format!(
+                        "`hgy inbox --unread --ack` takes no target (`all` is rejected after `--ack` when combined with `--unread`): run `{unread_ack_cmd}` to scan and acknowledge everything shown, or `{ack_all_cmd}` without `--unread` to acknowledge the last `--unread` scan"
+                    ),
+                    format!(
+                        "run `{unread_ack_cmd}` to scan and acknowledge everything shown, or `{ack_all_cmd}` without `--unread` to acknowledge the last `--unread` scan"
+                    ),
                 ),
                 Some(target) => {
                     let label = target.as_label();
+                    let ack_target_cmd = cmd_globals.format_cmd(&format!("inbox --ack {label}"));
                     (
                         format!(
-                            "`hgy inbox --unread --ack` takes no target (`{label}` cannot be combined with `--unread`): run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack {label}` without `--unread` to acknowledge one target"
+                            "`hgy inbox --unread --ack` takes no target (`{label}` cannot be combined with `--unread`): run `{unread_ack_cmd}` to scan and acknowledge everything shown, or `{ack_target_cmd}` without `--unread` to acknowledge one target"
                         ),
                         format!(
-                            "run `hgy inbox --unread --ack` (no target), or `hgy inbox --ack {label}` without `--unread`"
+                            "run `{unread_ack_cmd}` (no target), or `{ack_target_cmd}` without `--unread`"
                         ),
                     )
                 }
-                None => (
-                    "`hgy inbox --unread --ack` takes no target argument: run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack all` (or `hgy inbox --ack <following|dm:<id>|group:<id>|log:<id>|lane:<name>>`) without `--unread`".to_string(),
-                    "run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack all` (or `hgy inbox --ack <following|dm:<id>|group:<id>|log:<id>|lane:<name>>`) without `--unread`".to_string(),
-                ),
+                None => {
+                    let ack_any_cmd = cmd_globals.format_cmd(
+                        "inbox --ack <following|dm:<id>|group:<id>|log:<id>|lane:<name>>",
+                    );
+                    (
+                        format!(
+                            "`hgy inbox --unread --ack` takes no target argument: run `{unread_ack_cmd}` to scan and acknowledge everything shown, or `{ack_all_cmd}` (or `{ack_any_cmd}`) without `--unread`"
+                        ),
+                        format!(
+                            "run `{unread_ack_cmd}` to scan and acknowledge everything shown, or `{ack_all_cmd}` (or `{ack_any_cmd}`) without `--unread`"
+                        ),
+                    )
+                }
             };
             return Err(bad_input(msg).with_hint(hint));
         }
@@ -7328,21 +7362,36 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             || max_groups.is_some()
             || include_silent
         {
+            let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
+                .await
+                .unwrap_or_default();
+            let ack_all_cmd = cmd_globals.format_cmd("inbox --ack all");
+            let ack_any_cmd = cmd_globals.format_cmd(
+                "inbox --ack <following|dm:<id>|group:<id>|log:<id>|lane:<name>> [--through <evt_id|n>]",
+            );
             return Err(bad_input(
                 "standalone `--ack <target>` only accepts `--through <evt_id|n>` (plus global flags)",
             )
-            .with_hint(
-                "run `hgy inbox --ack all`, `hgy inbox --ack <following|dm:<id>|group:<id>|log:<id>|lane:<name>> [--through <evt_id|n>]`, or pass `--unread --ack` to scan and acknowledge together",
-            ));
+            .with_hint(format!(
+                "run `{ack_all_cmd}`, `{ack_any_cmd}`, or pass `--unread --ack` to scan and acknowledge together"
+            )));
         }
-        let target_raw = ack_target.ok_or_else(|| {
-            bad_input(
-                "standalone `--ack` requires a target (`all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, `log:<grp_id>`, or `lane:<admin|dm|social|market|saved>`)",
-            )
-            .with_hint(
-                "pass a target like `hgy inbox --ack all`, or use `hgy inbox --unread --ack`",
-            )
-        })?;
+        let target_raw = match ack_target {
+            Some(t) => t,
+            None => {
+                let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
+                    .await
+                    .unwrap_or_default();
+                let ack_all_cmd = cmd_globals.format_cmd("inbox --ack all");
+                let unread_ack_cmd = cmd_globals.format_cmd("inbox --unread --ack");
+                return Err(bad_input(
+                    "standalone `--ack` requires a target (`all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, `log:<grp_id>`, or `lane:<admin|dm|social|market|saved>`)",
+                )
+                .with_hint(format!(
+                    "pass a target like `{ack_all_cmd}`, or use `{unread_ack_cmd}`"
+                )));
+            }
+        };
         let target = crate::cmd_inbox_unread::InboxAckTarget::parse(&target_raw)?;
         return crate::cmd_inbox_unread::run_inbox_ack(
             opts,
@@ -7351,14 +7400,21 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         .await;
     }
     if paid || all {
+        let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
+            .await
+            .unwrap_or_default();
         if all && !paid {
-            return Err(bad_input("--all requires `--unread --paid`").with_hint(
-                "run `hgy inbox --unread --paid --all` to include expired and invalid locked messages",
-            ));
+            let paid_all_cmd = cmd_globals.format_cmd("inbox --unread --paid --all");
+            return Err(
+                bad_input("--all requires `--unread --paid`").with_hint(format!(
+                    "run `{paid_all_cmd}` to include expired and invalid locked messages"
+                )),
+            );
         }
-        return Err(bad_input("--paid requires `--unread`").with_hint(
-            "run `hgy inbox --unread --paid` (or add `--all` to include expired and invalid locked messages)",
-        ));
+        let paid_cmd = cmd_globals.format_cmd("inbox --unread --paid");
+        return Err(bad_input("--paid requires `--unread`").with_hint(format!(
+            "run `{paid_cmd}` (or add `--all` to include expired and invalid locked messages)"
+        )));
     }
     if wait_secs.is_some() || max_groups.is_some() || include_silent {
         return Err(
@@ -7368,9 +7424,14 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         );
     }
     if through.is_some() {
-        return Err(bad_input("--through requires `--ack <target>`").with_hint(
-            "run `hgy inbox --ack <dm:<id>|group:<id>|log:<id>|lane:<name>|following> --through <evt_id|n>`",
-        ));
+        let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
+            .await
+            .unwrap_or_default();
+        let through_cmd = cmd_globals.format_cmd(
+            "inbox --ack <dm:<id>|group:<id>|log:<id>|lane:<name>|following> --through <evt_id|n>",
+        );
+        return Err(bad_input("--through requires `--ack <target>`")
+            .with_hint(format!("run `{through_cmd}`")));
     }
     if lane
         .as_deref()
@@ -7440,14 +7501,18 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     } else {
         target_lanes[0].clone()
     };
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+    let globals_prefix = cmd_globals.prefix();
     let hooks_cfg_opt = hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false).await?;
     if run_hooks
         && let Some(ref cfg) = hooks_cfg_opt
         && cfg.uses_wake_only_routes()
     {
-        return Err(bad_input(
-            "`hgy inbox --run-hooks` cannot run when hooks.toml configures wake-only mode (`[watch].wake_only` or wake-only route options `bearer_token_file`, `hmac_secret_file`, or content-free `payload_format`); run `hgy watch --wake-only` instead, or run `hgy inbox --unread` without `--run-hooks`",
-        ));
+        let wake_only_cmd = cmd_globals.format_cmd("watch --wake-only");
+        let unread_cmd = cmd_globals.format_cmd("inbox --unread");
+        return Err(bad_input(format!(
+            "`hgy inbox --run-hooks` cannot run when hooks.toml configures wake-only mode (`[watch].wake_only` or wake-only route options `bearer_token_file`, `hmac_secret_file`, or content-free `payload_format`); run `{wake_only_cmd}` instead, or run `{unread_cmd}` without `--run-hooks`"
+        )));
     }
     let post_decrypt_cfg = hooks_cfg_opt.as_ref().and_then(|c| c.post_decrypt.as_ref());
 
@@ -7998,17 +8063,20 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         );
     } else if stopped_for_recovery_budget {
         if !live_delivery_retry_sources.is_empty() {
+            let sync_cmd = cmd_globals.format_cmd("group sync-mls");
             crate::cli_eprintln!(
-                "hgy inbox: paused pagination before consuming additional disappearing items because local encrypted recovery capacity is nearly full; run `hgy group sync-mls` so this device holds the group (or decrypt on a device that already holds it), then re-read (or wait for the 15-minute recovery window to expire)"
+                "hgy inbox: paused pagination before consuming additional disappearing items because local encrypted recovery capacity is nearly full; run `{sync_cmd}` so this device holds the group (or decrypt on a device that already holds it), then re-read (or wait for the 15-minute recovery window to expire)"
             );
         } else {
             let inspect_cmd = if multi_lane {
                 match paused_lane_for_recovery.as_deref() {
-                    Some(l) => format!("hgy inbox --lane {l} --include-filtered"),
-                    None => "hgy inbox --include-filtered".to_string(),
+                    Some(l) => {
+                        cmd_globals.format_cmd(&format!("inbox --lane {l} --include-filtered"))
+                    }
+                    None => cmd_globals.format_cmd("inbox --include-filtered"),
                 }
             } else {
-                format!("hgy inbox --lane {lane_label} --include-filtered")
+                cmd_globals.format_cmd(&format!("inbox --lane {lane_label} --include-filtered"))
             };
             crate::cli_eprintln!(
                 "hgy inbox: paused pagination before consuming additional disappearing items because local encrypted recovery capacity is nearly full; inspect suppressed items with `{inspect_cmd}`"
@@ -8029,10 +8097,9 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 .map(|entry| {
                     let safe_since = entry.since.as_deref().filter(|s| is_safe_inbox_cursor(s));
                     let command = match safe_since {
-                        Some(cursor) => {
-                            format!("hgy inbox --lane {} --since {cursor}", entry.lane)
-                        }
-                        None => format!("hgy inbox --lane {}", entry.lane),
+                        Some(cursor) => cmd_globals
+                            .format_cmd(&format!("inbox --lane {} --since {cursor}", entry.lane)),
+                        None => cmd_globals.format_cmd(&format!("inbox --lane {}", entry.lane)),
                     };
                     json!({
                         "lane": entry.lane,
@@ -8057,16 +8124,24 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 let safe_since = entry.since.as_deref().filter(|s| is_safe_inbox_cursor(s));
                 if multi_lane {
                     match safe_since {
-                        Some(cursor) => crate::cli_eprintln!(
-                            "hgy inbox: more may be waiting in {}: hgy inbox --lane {} --since {cursor}",
-                            entry.lane,
-                            entry.lane
-                        ),
-                        None => crate::cli_eprintln!(
-                            "hgy inbox: more may be waiting in {}: hgy inbox --lane {}",
-                            entry.lane,
-                            entry.lane
-                        ),
+                        Some(cursor) => {
+                            let lane_cmd = cmd_globals.format_cmd(&format!(
+                                "inbox --lane {} --since {cursor}",
+                                entry.lane
+                            ));
+                            crate::cli_eprintln!(
+                                "hgy inbox: more may be waiting in {}: {lane_cmd}",
+                                entry.lane
+                            );
+                        }
+                        None => {
+                            let lane_cmd =
+                                cmd_globals.format_cmd(&format!("inbox --lane {}", entry.lane));
+                            crate::cli_eprintln!(
+                                "hgy inbox: more may be waiting in {}: {lane_cmd}",
+                                entry.lane
+                            );
+                        }
                     }
                 } else if let Some(cursor) = safe_since {
                     crate::cli_eprintln!(
@@ -8871,6 +8946,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                 ctx,
                                 &mut inbox_sender_usernames,
                                 opts.unsafe_raw,
+                                globals_prefix,
                             )
                             .await?;
                         let mut mls_mute_reason = rendered.mute_reason;
@@ -8937,7 +9013,12 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         // the complete envelope.
                         Ok((
                             decrypt_ctx
-                                .format_opaque_inbox_summary(item, ctx, read_only_mls.as_ref())
+                                .format_opaque_inbox_summary(
+                                    item,
+                                    ctx,
+                                    read_only_mls.as_ref(),
+                                    globals_prefix,
+                                )
                                 .await,
                             None,
                             false,
@@ -8953,6 +9034,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                             client,
                             ks,
                             &mut inbox_sender_usernames,
+                            globals_prefix,
                         )
                         .await;
                         Ok((
@@ -9027,12 +9109,14 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                 let listing_open = decrypt_ctx
                                     .resolve_listing_open_for_inbox(item, &dec, ctx, eval_now_ms)
                                     .await;
-                                let mut rendered = InboxDecryptContext::format_decrypted_inbox_text(
-                                    item,
-                                    &dec,
-                                    &inbox_sender_usernames,
-                                    listing_open,
-                                );
+                                let mut rendered =
+                                    InboxDecryptContext::format_decrypted_inbox_text(
+                                        item,
+                                        &dec,
+                                        &inbox_sender_usernames,
+                                        listing_open,
+                                        &cmd_globals,
+                                    )?;
                                 if !dec.quarantined_by_hook
                                     && !dec.decryption_failed
                                     && let Some(group_id) = crate::inbox_decrypt::parse_group_member_joined_alert_group_id(
@@ -9104,12 +9188,28 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         }
                         return Ok((item_deadline, false, false, InboxMlsHookMeta::empty()));
                     }
-                    decrypt_ctx.enrich_mls_inbox_json(item, view, ctx).await;
                     decrypt_ctx
-                        .enrich_dm_inbox_json(item, &dec, has_peer_sender(item, &dec), view, ctx)
+                        .enrich_mls_inbox_json(item, view, ctx, globals_prefix)
                         .await;
                     decrypt_ctx
-                        .enrich_listing_relay_inbox_json(item, &dec, view, ctx, eval_now_ms)
+                        .enrich_dm_inbox_json(
+                            item,
+                            &dec,
+                            has_peer_sender(item, &dec),
+                            view,
+                            ctx,
+                            globals_prefix,
+                        )
+                        .await;
+                    decrypt_ctx
+                        .enrich_listing_relay_inbox_json(
+                            item,
+                            &dec,
+                            view,
+                            ctx,
+                            eval_now_ms,
+                            globals_prefix,
+                        )
                         .await;
                     if !dec.quarantined_by_hook
                         && !dec.decryption_failed
@@ -9325,7 +9425,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 hide(reason);
                 continue;
             }
-            let mut view = decrypted_item_to_inbox_json(&dec, item, opts);
+            let mut view =
+                decrypted_item_to_inbox_json_with_globals(&dec, item, opts, &cmd_globals)?;
             if !no_filter
                 && let Some(status) = quality_filter_status
                 && let Some(obj) = view.as_object_mut()
@@ -9709,8 +9810,9 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 Some(bba_proto::InboxLane::SocialThreads | bba_proto::InboxLane::Marketplace)
             );
         if all_filtered_in_social_or_market {
+            let unread_cmd = cmd_globals.format_cmd("inbox --unread");
             crate::cli_eprintln!(
-                "filtered {total_suppressed} inbox item(s) locally ({suppressed_muted} muted, {suppressed_quality} quality_filter); pass --include-filtered or --no-filter within 15 min to inspect. Filtered items may count as unread. Run `hgy inbox --unread` and check the reported lane before using its acknowledgment command."
+                "filtered {total_suppressed} inbox item(s) locally ({suppressed_muted} muted, {suppressed_quality} quality_filter); pass --include-filtered or --no-filter within 15 min to inspect. Filtered items may count as unread. Run `{unread_cmd}` and check the reported lane before using its acknowledgment command."
             );
         } else {
             crate::cli_eprintln!(
@@ -9825,6 +9927,11 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         };
         write_ok && out.flush().is_ok()
     };
+    if stdout_ok
+        && (!decoded_views.is_empty() || !visible_text_items.is_empty() || !more_lanes.is_empty())
+    {
+        cmd_globals.warn_if_omitted();
+    }
     // Inspection reads drain the recovered items they showed; a default read drains the delivery
     // retries (burned items it couldn't stage) it showed with usable text, the only recovered
     // items a default read loads.

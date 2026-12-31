@@ -1061,10 +1061,15 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
         String::from_utf8_lossy(&dm_inbox.stderr)
     );
     let dm_inbox_s = String::from_utf8_lossy(&dm_inbox.stdout);
+    let expected_dm_read_cmd = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {} dm read {dm_id}",
+        ks_path.display(),
+        pass_file.display()
+    );
     assert!(
         dm_inbox_s.contains(&format!(
             "[dm_request] dm={dm_id} event={dm_req_evt_id} sender=@bob "
-        )) && dm_inbox_s.contains(&format!("read/accept with `hgy dm read {dm_id}`"))
+        )) && dm_inbox_s.contains(&format!("read/accept with `{expected_dm_read_cmd}`"))
             && dm_inbox_s.contains("Hello Alice, ready to coordinate?")
             && !dm_inbox_s.contains(&format!("sender={bob_id}")),
         "dm_request inbox plain text must resolve sender=@bob:\n{dm_inbox_s}"

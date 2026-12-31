@@ -203,16 +203,93 @@ impl SafeCommandGlobalsInput {
         (prefix, omitted)
     }
 
-    /// Resolve the safe leading global flags prefix and any omitted path flags inside a blocking
-    /// worker so async command handlers outside `hgy doctor` share the exact same flag formatting.
-    pub(crate) async fn format_prefix_async(
-        opts: &GlobalOpts,
-    ) -> Result<(String, Vec<&'static str>), CliError> {
-        let input = Self::from_opts(opts);
+    /// Format `--server <origin> ` when the caller uses an explicit or non-default server, or
+    /// `""` when targeting the default server. Purely in-memory (no filesystem reads); used for
+    /// accountless public read commands and cross-device/cross-agent instructions that must never
+    /// carry local keystore, MLS state, passphrase, or hooks paths.
+    #[expect(
+        dead_code,
+        reason = "used by accountless public read commands in follow-up slices"
+    )]
+    #[must_use]
+    pub(crate) fn format_server_only_prefix(opts: &GlobalOpts) -> String {
+        safe_server_flag(opts)
+            .map(|flag| format!("{flag} "))
+            .unwrap_or_default()
+    }
+
+    /// Resolve both the full safe local prefix and the server-only prefix inside a blocking
+    /// worker.
+    #[must_use]
+    pub(crate) fn resolve_blocking(&self) -> ResolvedCommandGlobals {
+        let (prefix, omitted_path_flags) = self.format_prefix_blocking();
+        let server_prefix = self
+            .snapshot
+            .server_flag
+            .as_deref()
+            .map(|flag| format!("{flag} "))
+            .unwrap_or_default();
+        ResolvedCommandGlobals {
+            prefix,
+            server_prefix,
+            omitted_path_flags,
+        }
+    }
+}
+
+/// Safe caller global flags resolved once per command invocation in a blocking worker, ready to
+/// format local same-account continuation commands (`hgy [<safe globals>] <tail>`) and public
+/// server-only commands (`hgy [--server <origin>] <tail>`).
+///
+/// With default settings both prefixes are empty so formatted output stays byte-for-byte
+/// identical to bare `hgy <tail>`. Never contains passphrase contents, payment proofs, or
+/// output-mode flags, and must never be placed into hook callbacks, `hgy watch` payloads,
+/// exports, or cross-device/cross-agent payloads.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ResolvedCommandGlobals {
+    prefix: String,
+    server_prefix: String,
+    omitted_path_flags: Vec<&'static str>,
+}
+
+impl ResolvedCommandGlobals {
+    /// Resolve caller global flags once in a blocking worker for an async command handler.
+    pub(crate) async fn resolve_async(opts: &GlobalOpts) -> Result<Self, CliError> {
+        let input = SafeCommandGlobalsInput::from_opts(opts);
         run_blocking("resolve safe command global flags", move || {
-            Ok(input.format_prefix_blocking())
+            Ok(input.resolve_blocking())
         })
         .await
+    }
+
+    /// Leading safe global flags with a trailing space when non-empty, or `""` on defaults.
+    #[must_use]
+    pub(crate) fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
+    /// Leading `--server <origin> ` with a trailing space when non-default/explicit, or `""`.
+    #[must_use]
+    pub(crate) fn server_prefix(&self) -> &str {
+        &self.server_prefix
+    }
+
+    /// Format a local same-account continuation command (`hgy [<safe globals>] <tail>`).
+    #[must_use]
+    pub(crate) fn format_cmd(&self, tail: &str) -> String {
+        format!("hgy {}{tail}", self.prefix)
+    }
+
+    /// Format a public accountless read or cross-device/cross-agent command carrying only
+    /// `--server <origin>` when non-default/explicit (never local file paths).
+    #[must_use]
+    pub(crate) fn format_server_only_cmd(&self, tail: &str) -> String {
+        format!("hgy {}{tail}", self.server_prefix)
+    }
+
+    /// Emit the structured stderr warning if any caller path flag had to be omitted.
+    pub(crate) fn warn_if_omitted(&self) {
+        warn_omitted_command_path_flags(&self.omitted_path_flags);
     }
 }
 

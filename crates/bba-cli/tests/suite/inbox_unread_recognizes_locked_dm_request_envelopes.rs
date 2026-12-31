@@ -155,9 +155,15 @@ async fn inbox_unread_recognizes_locked_dm_request_envelopes() -> TestResult {
         report["locked_without_valid_payment_count"], 1,
         "expected 1 non-silent locked DM without a valid payment: {report}"
     );
+    let expected_paid_all = format!(
+        "hgy --server {} --keystore {} --passphrase-file {} inbox --unread --paid --all",
+        srv.http_url(),
+        ks_path.display(),
+        pass_file.display()
+    );
     assert_eq!(
         report["locked_without_valid_payment_next_command"],
-        "hgy inbox --unread --paid --all"
+        expected_paid_all
     );
 
     let txt_out = run_hgy(
@@ -172,7 +178,9 @@ async fn inbox_unread_recognizes_locked_dm_request_envelopes() -> TestResult {
     assert_eq!(txt_out.status.code(), Some(0));
     let txt = String::from_utf8_lossy(&txt_out.stdout);
     assert!(
-        txt.contains("1 locked message without a valid payment -> hgy inbox --unread --paid --all"),
+        txt.contains(&format!(
+            "1 locked message without a valid payment -> {expected_paid_all}"
+        )),
         "plain text unread report must count invalid locked message in one line: {txt}"
     );
 
@@ -436,11 +444,16 @@ async fn inbox_unread_wait_preserves_locked_invalid_and_unchecked_counts() -> Te
         let txt = String::from_utf8_lossy(&txt_out.stdout);
         assert!(!txt.contains("LOCKED_WAIT_SECRET_BODY_55901"));
 
+        let expected_prefix = format!(
+            "hgy --server {base_url} --keystore {} --passphrase-file {}",
+            ks_path.display(),
+            pass_file.display()
+        );
         if keys_503 {
             assert_eq!(j["locked_unchecked_count"], 1, "{j}");
             assert_eq!(
                 j["locked_unchecked_next_command"],
-                "hgy inbox --unread --paid"
+                format!("{expected_prefix} inbox --unread --paid")
             );
             assert!(j.get("locked_without_valid_payment_count").is_none(), "{j}");
             assert!(
@@ -448,21 +461,21 @@ async fn inbox_unread_wait_preserves_locked_invalid_and_unchecked_counts() -> Te
                 "wait output with unchecked locked DM must not say Nothing new.:\n{txt}"
             );
             assert!(
-                txt.contains(
-                    "1 locked message could not be checked right now (sender keys unavailable) -> hgy inbox --unread --paid"
-                ),
+                txt.contains(&format!(
+                    "1 locked message could not be checked right now (sender keys unavailable) -> {expected_prefix} inbox --unread --paid"
+                )),
                 "wait plain output missing unchecked line:\n{txt}"
             );
         } else {
             assert_eq!(j["locked_without_valid_payment_count"], 1, "{j}");
             assert_eq!(
                 j["locked_without_valid_payment_next_command"],
-                "hgy inbox --unread --paid --all"
+                format!("{expected_prefix} inbox --unread --paid --all")
             );
             assert!(
-                txt.contains(
-                    "1 locked message without a valid payment -> hgy inbox --unread --paid --all"
-                ),
+                txt.contains(&format!(
+                    "1 locked message without a valid payment -> {expected_prefix} inbox --unread --paid --all"
+                )),
                 "wait plain output missing invalid locked count:\n{txt}"
             );
         }

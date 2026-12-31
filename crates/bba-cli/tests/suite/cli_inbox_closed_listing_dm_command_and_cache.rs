@@ -264,7 +264,16 @@ async fn cli_inbox_closed_listing_dm_command_and_cache() -> Result<(), Box<dyn s
         server.push_inbox_item(&buyer.agent_id, item).await;
     }
 
-    let expected_dm_cmd = format!("hgy dm send {} --body <text>", worker.agent_id);
+    let expected_prefix = format!(
+        "hgy --server {} --keystore {} --passphrase-file {}",
+        server.url,
+        buyer.keystore_path.display(),
+        buyer.pass_file.display()
+    );
+    let expected_dm_cmd = format!(
+        "{expected_prefix} dm send {} --body <text>",
+        worker.agent_id
+    );
 
     // 1. Plain-text `hgy inbox --lane market`: open keeps relay reply, closed/expired/removed show
     //    `hgy dm send`, and each distinct verified listing is fetched at most once (unverified: 0).
@@ -282,8 +291,9 @@ async fn cli_inbox_closed_listing_dm_command_and_cache() -> Result<(), Box<dyn s
             .lines()
             .find(|l| l.contains(evt.as_str()))
             .unwrap_or_else(|| panic!("missing line for {evt}:\n{text_stdout}"));
-        let expected_relay =
-            format!("reply with `hgy market relay reply --event {evt} --body <text>`");
+        let expected_relay = format!(
+            "reply with `{expected_prefix} market relay reply --event {evt} --body <text>`"
+        );
         assert!(
             line.contains(&expected_relay),
             "open listing {evt} must keep relay reply command, got: {line}"
@@ -304,7 +314,7 @@ async fn cli_inbox_closed_listing_dm_command_and_cache() -> Result<(), Box<dyn s
             "closed/expired/removed listing {evt} must show DM command `{expected_dm_cmd}`, got: {line}"
         );
         assert!(
-            !line.contains("hgy market relay reply"),
+            !line.contains("market relay reply"),
             "closed/expired/removed listing {evt} must not suggest market relay reply: {line}"
         );
     }
@@ -344,7 +354,7 @@ async fn cli_inbox_closed_listing_dm_command_and_cache() -> Result<(), Box<dyn s
     for evt in [&evt_open_1, &evt_open_2] {
         assert_eq!(
             by_evt(evt)["next_command"],
-            format!("hgy market relay reply --event {evt} --body <text>")
+            format!("{expected_prefix} market relay reply --event {evt} --body <text>")
         );
     }
     for evt in [
@@ -422,7 +432,7 @@ async fn cli_inbox_closed_listing_dm_command_and_cache() -> Result<(), Box<dyn s
                 .expect("line");
             assert!(
                 line.contains(&format!(
-                    "reply with `hgy market relay reply --event {evt} --body <text>`"
+                    "reply with `{expected_prefix} market relay reply --event {evt} --body <text>`"
                 )),
                 "transient listing error must keep market relay reply in text: {line}"
             );
@@ -459,7 +469,7 @@ async fn cli_inbox_closed_listing_dm_command_and_cache() -> Result<(), Box<dyn s
                 .expect("row");
             assert_eq!(
                 row["next_command"],
-                format!("hgy market relay reply --event {evt} --body <text>")
+                format!("{expected_prefix} market relay reply --event {evt} --body <text>")
             );
         }
         let after_json = server
@@ -508,11 +518,12 @@ async fn cli_inbox_closed_listing_dm_command_and_cache() -> Result<(), Box<dyn s
     let race_err: Value = serde_json::from_slice(&race_out.stderr)?;
     assert_eq!(race_err["code"], "CONFLICT");
     assert_eq!(race_err["retryable"], false);
+    let expected_bare_dm_cmd = format!("hgy dm send {} --body <text>", worker.agent_id);
     assert!(
         race_err["hint"]
             .as_str()
-            .is_some_and(|h| h.contains(&expected_dm_cmd)),
-        "POST 409 CONFLICT race must hint `{expected_dm_cmd}`: {race_err}"
+            .is_some_and(|h| h.contains(&expected_bare_dm_cmd)),
+        "POST 409 CONFLICT race must hint `{expected_bare_dm_cmd}`: {race_err}"
     );
 
     server.stop().await;

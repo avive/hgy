@@ -1970,6 +1970,7 @@ fn generate_test_ca_and_leaf() -> TestResult<(String, String, String)> {
 
     let mut leaf_params = CertificateParams::new(vec![
         "hg.test".to_string(),
+        "hyperground.net".to_string(),
         "localhost".to_string(),
         "127.0.0.1".to_string(),
         "::1".to_string(),

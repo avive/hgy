@@ -1139,8 +1139,13 @@ async fn silent_item_does_not_pin_default_scan_and_emits_truncation_hint() -> Te
     .await?;
     assert!(r_txt.status.success());
     let txt = String::from_utf8_lossy(&r_txt.stdout);
+    let expected_silent_cmd = format!(
+        "Run `hgy --server {url} --keystore {} --passphrase-file {} inbox --unread --include-silent`",
+        ks_path.display(),
+        pass_path.display()
+    );
     assert!(
-        txt.contains("Run `hgy inbox --unread --include-silent`"),
+        txt.contains(&expected_silent_cmd),
         "expected --include-silent truncation hint in plain text:\n{txt}"
     );
 

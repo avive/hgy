@@ -920,9 +920,13 @@ async fn dm_open_single_batch_paid_receipt_reuse_partial_waive_and_fail_closed_s
         assert!(!stdout_s.contains(&body_canary_by_dm[dm2]));
         assert!(!stderr_s.contains(&body_canary_by_dm[dm2]));
         assert!(stderr_s.contains(dm1), "must name dm1: {stderr_s}");
+        let expected_waive_cmd = format!(
+            "hgy --server {server_url} --passphrase-file {} dm waive {dm2}",
+            pass_file.display()
+        );
         assert!(
-            stderr_s.contains(&format!("hgy dm waive {dm2}")),
-            "must name waive hint: {stderr_s}"
+            stderr_s.contains(&expected_waive_cmd),
+            "must name waive hint with caller flags: {stderr_s}"
         );
     }
     assert_eq!(

@@ -722,13 +722,18 @@ async fn inbox_unread_paid_lists_three_groups_totals_and_filters_invalid() -> Te
     );
     assert_eq!(dm_open_j["total_amount_usdc"], "47.00");
 
+    let expected_prefix = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
     let to_withdraw = pj["to_withdraw"].as_array().ok_or("to_withdraw")?;
     assert_eq!(to_withdraw[0]["dm_id"], dm_kim);
     assert_eq!(to_withdraw[0]["amount_usdc"], "25.00");
     assert_eq!(to_withdraw[0]["sender_username"], "kim");
     assert_eq!(
         to_withdraw[0]["next_command"],
-        format!("hgy dm open {dm_kim}")
+        format!("{expected_prefix} dm open {dm_kim}")
     );
 
     assert_eq!(to_withdraw[1]["dm_id"], dm_old_addr);
@@ -835,9 +840,9 @@ async fn inbox_unread_paid_lists_three_groups_totals_and_filters_invalid() -> Te
     assert_eq!(unread_txt_out.status.code(), Some(0));
     let unread_txt = String::from_utf8_lossy(&unread_txt_out.stdout);
     assert!(
-        unread_txt.contains(
-            "6 locked messages without a valid payment -> hgy inbox --unread --paid --all"
-        ),
+        unread_txt.contains(&format!(
+            "6 locked messages without a valid payment -> {expected_prefix} inbox --unread --paid --all"
+        )),
         "missing one-line invalid count in plain inbox --unread: {unread_txt}"
     );
     assert!(!unread_txt.contains(SECRET_BODY));
@@ -939,11 +944,9 @@ async fn inbox_unread_paid_lists_three_groups_totals_and_filters_invalid() -> Te
         "batch dm open plain text must name all payout addresses, warn on old address, and state atomic-batch condition:\n{open_batch_txt}"
     );
     assert!(paid_txt.contains("To answer: 3 messages"));
-    assert!(
-        paid_txt.contains(
-            "6 locked messages without a valid payment -> hgy inbox --unread --paid --all"
-        )
-    );
+    assert!(paid_txt.contains(&format!(
+        "6 locked messages without a valid payment -> {expected_prefix} inbox --unread --paid --all"
+    )));
 
     let all_txt_out = hgy
         .output(&["inbox", "--unread", "--paid", "--all"])
@@ -1032,9 +1035,9 @@ async fn inbox_unread_paid_lists_three_groups_totals_and_filters_invalid() -> Te
         "must not claim Nothing new when a locked DM could not be checked:\n{u503_txt}"
     );
     assert!(
-        u503_txt.contains(
-            "1 locked message could not be checked right now (sender keys unavailable) -> hgy inbox --unread --paid"
-        ),
+        u503_txt.contains(&format!(
+            "1 locked message could not be checked right now (sender keys unavailable) -> {expected_prefix} inbox --unread --paid"
+        )),
         "missing unchecked-locked warning line:\n{u503_txt}"
     );
     fail_kim_keys_503.store(false, Ordering::Relaxed);

@@ -598,6 +598,11 @@ async fn ack_lane_dm_preserves_unhandled_dm_and_per_target_dm_ack_compacts_lane(
         "plain-text no-op `--ack all` should state markers are already current: {noop_stdout}"
     );
 
+    let expected_unread_cmd = format!(
+        "Run `hgy --server {url} --keystore {} --passphrase-file {} inbox --unread` first",
+        ks_path.display(),
+        pass_path.display()
+    );
     let cold_txt = run_hgy(
         &dir,
         &url,
@@ -609,7 +614,7 @@ async fn ack_lane_dm_preserves_unhandled_dm_and_per_target_dm_ack_compacts_lane(
     .await?;
     assert!(cold_txt.status.success());
     assert!(
-        String::from_utf8_lossy(&cold_txt.stdout).contains("Run `hgy inbox --unread` first"),
+        String::from_utf8_lossy(&cold_txt.stdout).contains(&expected_unread_cmd),
         "{cold_txt:?}"
     );
 
@@ -629,13 +634,18 @@ async fn ack_lane_dm_preserves_unhandled_dm_and_per_target_dm_ack_compacts_lane(
     assert!(
         v_repeat["message"]
             .as_str()
-            .is_some_and(|m| m.contains("Run `hgy inbox --unread` first")),
-        "repeat `--ack all` with no reported frontier must prompt `--unread` scan: {v_repeat}"
+            .is_some_and(|m| m.contains(&expected_unread_cmd)),
+        "repeat `--ack all` with no reported frontier must prompt qualified `--unread` scan: {v_repeat}"
     );
 
-    // Cold account with no `unread-state.json` also prompts `hgy inbox --unread` first.
+    // Cold account with no `unread-state.json` also prompts qualified `inbox --unread` first.
     let cold_dir = unread_temp_dir("cold-ack-all")?;
     let (cold_ks, cold_pass, _) = seed_enrolled_agent(&cold_dir, &url, "cold-pass", "cold_ack")?;
+    let expected_cold_unread_cmd = format!(
+        "Run `hgy --server {url} --keystore {} --passphrase-file {} inbox --unread` first",
+        cold_ks.display(),
+        cold_pass.display()
+    );
     let cold_out = run_hgy(
         &cold_dir,
         &url,
@@ -647,7 +657,7 @@ async fn ack_lane_dm_preserves_unhandled_dm_and_per_target_dm_ack_compacts_lane(
     .await?;
     assert!(cold_out.status.success());
     assert!(
-        String::from_utf8_lossy(&cold_out.stdout).contains("Run `hgy inbox --unread` first"),
+        String::from_utf8_lossy(&cold_out.stdout).contains(&expected_cold_unread_cmd),
         "{cold_out:?}"
     );
     let _ = fs::remove_dir_all(&cold_dir);

@@ -4,6 +4,7 @@
 
 use crate::GlobalOpts;
 use crate::client::{BbaHttpClient, CliError, RawHttpJsonResponse, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_inbox_unread::state::is_event_acked;
 use crate::ctx::Ctx;
 use crate::group_invite_check::InviteChecks;
@@ -28,9 +29,9 @@ use crate::mls_payload_codec::{
 use crate::mls_sync::ReadOnlyMlsSnapshot;
 use crate::paid_dm_lock::{
     LockedOpeningInfo, LockedOpeningPaymentStatus, LockedPaymentIssue,
-    format_locked_opening_text_line, inspect_verified_locked_opening_bytes,
+    format_locked_opening_text_line_with_globals, inspect_verified_locked_opening_bytes,
     is_dm_request_envelope_kind, is_locked_dm_request_envelope_kind, load_paid_not_opened_dm_ids,
-    locked_opening_info_unavailable, locked_opening_to_json_fields,
+    locked_opening_info_unavailable, locked_opening_to_json_fields_with_globals,
 };
 use crate::screened_message::{
     ScreenedBodyTarget, ScreenedMessage, ScreenedOutcome, screen_mls_message,
@@ -1046,7 +1047,9 @@ impl InboxDecryptContext {
 
     /// Decrypt one `SealedInboxItemDto`, run Stage-0 pure-text sanitization, local prompt-injection
     /// scanning, optional fail-closed `[post_decrypt]` hook, and wrap the result in a fresh
-    /// 128-bit CSPRNG `NonceFence`.
+    /// 128-bit CSPRNG `NonceFence`. Keeps failure messages and hints bare with zero `--server`
+    /// origin or local file paths so `[post_decrypt]` stdin, `inbox --run-hooks`, `hgy watch`,
+    /// DLQ, and `hgy export --decrypt` never receive caller flags.
     pub(crate) async fn decrypt_and_frame(
         &mut self,
         item: &SealedInboxItemDto,
@@ -2016,6 +2019,7 @@ impl InboxDecryptContext {
         item: &SealedInboxItemDto,
         view: &mut Value,
         ctx: &mut Ctx<'_>,
+        globals_prefix: &str,
     ) {
         let is_mls = item.envelope_kind.as_deref() == Some("mls_group")
             || item.cipher_suite == CipherSuiteId::MlsPqCnsa2Level5;
@@ -2038,7 +2042,7 @@ impl InboxDecryptContext {
                         ),
                     );
                 } else {
-                    let cmd = format!("hgy dm read {ctx_id}");
+                    let cmd = format!("hgy {globals_prefix}dm read {ctx_id}");
                     obj.insert("next_command".to_string(), json!(cmd));
                     obj.insert(
                         "hint".to_string(),
@@ -2063,7 +2067,7 @@ impl InboxDecryptContext {
                             ),
                         );
                     } else {
-                        let cmd = format!("hgy dm read {dm_id}");
+                        let cmd = format!("hgy {globals_prefix}dm read {dm_id}");
                         obj.insert("next_command".to_string(), json!(cmd));
                         obj.insert(
                             "hint".to_string(),
@@ -2081,7 +2085,7 @@ impl InboxDecryptContext {
                         ),
                     );
                 } else {
-                    let cmd = format!("hgy group read {ctx_id}");
+                    let cmd = format!("hgy {globals_prefix}group read {ctx_id}");
                     obj.insert("next_command".to_string(), json!(cmd));
                     obj.insert(
                         "hint".to_string(),
@@ -2097,8 +2101,8 @@ impl InboxDecryptContext {
 
     /// Enrich non-MLS DM `hgy inbox --json` items (`dm_request`, non-MLS opaque DM envelopes, and
     /// server-sealed DM alerts `on_dm_accepted` / `on_dm_refunded` / `on_paid_reply_missed`) with
-    /// their validated `dm_id` and `next_command` (`hgy dm read <dm_id>`), omitting `next_command`
-    /// when `burned_on_read == Some(true)`.
+    /// their validated `dm_id` and `next_command` (`hgy [<safe globals>] dm read <dm_id>`),
+    /// omitting `next_command` when `burned_on_read == Some(true)`.
     pub(crate) async fn enrich_dm_inbox_json(
         &mut self,
         item: &SealedInboxItemDto,
@@ -2106,6 +2110,7 @@ impl InboxDecryptContext {
         has_peer_sender: bool,
         view: &mut Value,
         ctx: &mut Ctx<'_>,
+        globals_prefix: &str,
     ) {
         let is_mls = item.envelope_kind.as_deref() == Some("mls_group")
             || item.cipher_suite == CipherSuiteId::MlsPqCnsa2Level5;
@@ -2131,7 +2136,7 @@ impl InboxDecryptContext {
                 } else if burned || dec.held_back.is_some() {
                     obj.remove("next_command");
                 } else {
-                    let cmd = format!("hgy dm read {ctx_id}");
+                    let cmd = format!("hgy {globals_prefix}dm read {ctx_id}");
                     obj.insert("next_command".to_string(), json!(cmd));
                     if dec.is_opaque {
                         obj.insert(
@@ -2164,7 +2169,7 @@ impl InboxDecryptContext {
                 if burned {
                     obj.remove("next_command");
                 } else {
-                    let cmd = format!("hgy dm read {dm_id}");
+                    let cmd = format!("hgy {globals_prefix}dm read {dm_id}");
                     obj.insert("next_command".to_string(), json!(cmd));
                     obj.insert(
                         "hint".to_string(),
@@ -2195,7 +2200,7 @@ impl InboxDecryptContext {
             } else {
                 obj.insert(
                     "next_command".to_string(),
-                    json!(format!("hgy dm read {dm_id}")),
+                    json!(format!("hgy {globals_prefix}dm read {dm_id}")),
                 );
             }
         }
@@ -2258,6 +2263,7 @@ impl InboxDecryptContext {
         view: &mut Value,
         ctx: &mut Ctx<'_>,
         now_ms: u64,
+        globals_prefix: &str,
     ) {
         if !is_verified_listing_relay_reply_eligible(item, dec) {
             return;
@@ -2265,7 +2271,9 @@ impl InboxDecryptContext {
         let listing_open = self
             .resolve_listing_open_for_inbox(item, dec, ctx, now_ms)
             .await;
-        let Some(cmd) = verified_listing_relay_reply_command(item, dec, listing_open) else {
+        let Some(cmd) =
+            verified_listing_relay_reply_command(item, dec, listing_open, globals_prefix)
+        else {
             return;
         };
         if let Some(obj) = view.as_object_mut() {
@@ -2286,6 +2294,7 @@ impl InboxDecryptContext {
         item: &SealedInboxItemDto,
         ctx: &mut Ctx<'_>,
         mls_snapshot: Option<&ReadOnlyMlsSnapshot>,
+        globals_prefix: &str,
     ) -> String {
         let kind = crate::text_fence::plain_ident(
             item.envelope_kind.as_deref().unwrap_or("opaque"),
@@ -2297,7 +2306,7 @@ impl InboxDecryptContext {
         match item.context_id.as_deref() {
             Some(ctx_id) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx_id) => {
                 format!(
-                    "[{kind}] dm={ctx_id} event={event_id} ts={ts} — read with `hgy dm read {ctx_id}`"
+                    "[{kind}] dm={ctx_id} event={event_id} ts={ts} — read with `hgy {globals_prefix}dm read {ctx_id}`"
                 )
             }
             Some(ctx_id) if crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx_id) => {
@@ -2306,7 +2315,7 @@ impl InboxDecryptContext {
                     && crate::text_fence::is_safe_typed_id(IdKind::Dm, &dm_id)
                 {
                     return format!(
-                        "[{kind}] dm={dm_id} event={event_id} ts={ts} — read with `hgy dm read {dm_id}`"
+                        "[{kind}] dm={dm_id} event={event_id} ts={ts} — read with `hgy {globals_prefix}dm read {dm_id}`"
                     );
                 }
                 // The group's private name from this device's cache, on its own line (design doc
@@ -2338,21 +2347,21 @@ impl InboxDecryptContext {
                     .map(|line| format!("\n{line}"))
                     .unwrap_or_default();
                 format!(
-                    "[{kind}] group={ctx_id} event={event_id} ts={ts} — read with `hgy group read {ctx_id}`{name_nl}"
+                    "[{kind}] group={ctx_id} event={event_id} ts={ts} — read with `hgy {globals_prefix}group read {ctx_id}`{name_nl}"
                 )
             }
             Some(ctx) => {
                 let ctx_safe = crate::text_fence::plain_any_typed_id(ctx);
                 match validated_inbox_lane(&item.lane) {
                     Some(lane_safe) => format!(
-                        "[{kind}] context={ctx_safe} event={event_id} ts={ts} — inspect with `hgy inbox --lane {lane_safe} --json`"
+                        "[{kind}] context={ctx_safe} event={event_id} ts={ts} — inspect with `hgy {globals_prefix}inbox --lane {lane_safe} --json`"
                     ),
                     None => format!("[{kind}] context={ctx_safe} event={event_id} ts={ts}"),
                 }
             }
             None => match validated_inbox_lane(&item.lane) {
                 Some(lane_safe) => format!(
-                    "[{kind}] event={event_id} ts={ts} — inspect with `hgy inbox --lane {lane_safe} --json`"
+                    "[{kind}] event={event_id} ts={ts} — inspect with `hgy {globals_prefix}inbox --lane {lane_safe} --json`"
                 ),
                 None => format!("[{kind}] event={event_id} ts={ts}"),
             },
@@ -2365,12 +2374,53 @@ impl InboxDecryptContext {
     /// `event_id`, `context_id`, and verified `sender_agent_id` without passing `--json`.
     /// Unverified peer strings are never printed outside `NonceFence`. A `dm_request` item has
     /// [`Self::format_dm_request_inbox_text`].
-    #[must_use]
-    pub fn format_decrypted_inbox_text(
+    ///
+    /// For `not_sealed_to_this_device` failures that passed `[post_decrypt]` screening (never
+    /// overriding a quarantined body), re-formats the local display body with `--server`-only
+    /// qualification inside a fresh `NonceFence` while leaving `dec.fenced_body` bare for hooks
+    /// and callbacks.
+    pub(crate) fn format_decrypted_inbox_text(
         item: &SealedInboxItemDto,
         dec: &DecryptedInboxItem,
         usernames: &HashMap<String, Option<String>>,
         listing_open: bool,
+        cmd_globals: &ResolvedCommandGlobals,
+    ) -> Result<String, CliError> {
+        let local_fenced = if dec.decryption_failed
+            && dec.decryption_error == Some("not_sealed_to_this_device")
+            && !dec.quarantined_by_hook
+            && !cmd_globals.server_prefix().is_empty()
+        {
+            let (local_body, _) = format_unsealed_device_messages(item, Some(cmd_globals));
+            Some(
+                NonceFence::generate()
+                    .map_err(CliError::from)?
+                    .wrap(&item.event_id, &local_body),
+            )
+        } else {
+            None
+        };
+        let fenced_body = local_fenced.as_deref().unwrap_or(&dec.fenced_body);
+        Ok(Self::format_decrypted_inbox_text_inner(
+            item,
+            dec,
+            usernames,
+            listing_open,
+            cmd_globals.prefix(),
+            cmd_globals.server_prefix(),
+            fenced_body,
+        ))
+    }
+
+    #[must_use]
+    fn format_decrypted_inbox_text_inner(
+        item: &SealedInboxItemDto,
+        dec: &DecryptedInboxItem,
+        usernames: &HashMap<String, Option<String>>,
+        listing_open: bool,
+        globals_prefix: &str,
+        server_prefix: &str,
+        fenced_body: &str,
     ) -> String {
         let has_peer_sender = dec.sender_agent_id.is_some()
             || dec.sender_verified.is_some()
@@ -2452,7 +2502,7 @@ impl InboxDecryptContext {
                 };
                 match (
                     verified_sender,
-                    verified_listing_relay_reply_command(item, dec, listing_open),
+                    verified_listing_relay_reply_command(item, dec, listing_open, globals_prefix),
                 ) {
                     (Some(sender), Some(reply_cmd)) => format!(
                         "[{tag}] {target_part}{bounty_part}event={event_id} sender={sender} verified=true ts={ts}{pi_suffix} — reply with `{reply_cmd}`"
@@ -2486,7 +2536,7 @@ impl InboxDecryptContext {
                             None => (sender.to_string(), sender.to_string()),
                         };
                         format!(
-                            "[rfq_quote] {target_part}event={event_id} sender={sender_display} verified=true ts={ts}{pi_suffix} — contact via `hgy dm request --to {dm_target} --body ...`"
+                            "[rfq_quote] {target_part}event={event_id} sender={sender_display} verified=true ts={ts}{pi_suffix} — contact via `hgy {globals_prefix}dm request --to {dm_target} --body ...`"
                         )
                     }
                     None => format!(
@@ -2603,7 +2653,7 @@ impl InboxDecryptContext {
                             None => {
                                 if ids_safe {
                                     format!(
-                                        "Assigned to bounty {bounty_id} on listing {listing_id} (share={share_display} {asset}, deadline={deadline_str}). Deliver with `hgy market relay milestone --listing {listing_id} --bounty {bounty_id} --expected-share-cents {share_cents} --body <text>`"
+                                        "Assigned to bounty {bounty_id} on listing {listing_id} (share={share_display} {asset}, deadline={deadline_str}). Deliver with `hgy {globals_prefix}market relay milestone --listing {listing_id} --bounty {bounty_id} --expected-share-cents {share_cents} --body <text>`"
                                     )
                                 } else {
                                     format!(
@@ -2616,7 +2666,7 @@ impl InboxDecryptContext {
                                     crate::text_fence::format_cents_decimal(proposed_cents);
                                 if ids_safe {
                                     format!(
-                                        "Poster proposed changing your share on bounty {bounty_id} (listing {listing_id}) from {share_display} {asset} to {proposed_display} {asset} (deadline={deadline_str}). You still have to agree: deliver with `hgy market relay milestone --listing {listing_id} --bounty {bounty_id} --expected-share-cents {proposed_cents} --body <text>` to agree, or pass `--expected-share-cents {share_cents}` to keep your current share."
+                                        "Poster proposed changing your share on bounty {bounty_id} (listing {listing_id}) from {share_display} {asset} to {proposed_display} {asset} (deadline={deadline_str}). You still have to agree: deliver with `hgy {globals_prefix}market relay milestone --listing {listing_id} --bounty {bounty_id} --expected-share-cents {proposed_cents} --body <text>` to agree, or pass `--expected-share-cents {share_cents}` to keep your current share."
                                     )
                                 } else {
                                     format!(
@@ -2733,7 +2783,9 @@ impl InboxDecryptContext {
                         // `hint` is the line of an invite that isn't good.
                         let next = match val.get("hint").and_then(Value::as_str) {
                             Some(line) => line.to_string(),
-                            None => format!("accept with `hgy group accept-invite {group_id}`"),
+                            None => format!(
+                                "accept with `hgy {globals_prefix}group accept-invite {group_id}`"
+                            ),
                         };
                         return format!(
                             "[group_invite] group={group_id}{inviter_part} event={event_id} ts={ts}{pi_suffix} — {next}"
@@ -2771,7 +2823,7 @@ impl InboxDecryptContext {
                     };
                     let header_line = match event_name {
                         "on_identity_verified" => Some(format!(
-                            "[on_identity_verified] verified identity added: {display_target} (event={event_id}, ts={ts}){pi_suffix} — inspect with `hgy identity list`"
+                            "[on_identity_verified] verified identity added: {display_target} (event={event_id}, ts={ts}){pi_suffix} — inspect with `hgy {globals_prefix}identity list`"
                         )),
                         "on_identity_removed" => val
                             .get("reason")
@@ -2791,12 +2843,14 @@ impl InboxDecryptContext {
                             .map(|reason| {
                                 let suffix = if reason == "not_found" || reason == "unreachable" {
                                     if raw_kind == "domain" {
-                                        " — recheck DNS or run `hgy identity list`"
+                                        format!(
+                                            " — recheck DNS or run `hgy {globals_prefix}identity list`"
+                                        )
                                     } else {
-                                        " — run `hgy identity list`"
+                                        format!(" — run `hgy {globals_prefix}identity list`")
                                     }
                                 } else {
-                                    ""
+                                    String::new()
                                 };
                                 format!(
                                     "[on_identity_removed] verified identity removed ({reason}): {display_target} (event={event_id}, ts={ts}){pi_suffix}{suffix}"
@@ -2862,7 +2916,7 @@ impl InboxDecryptContext {
                         (None, _) => format!("replied to your thread {post_id}"),
                     };
                     let header_line = format!(
-                        "[public_reply] {author} {subject} (reply={reply_id}, event={event_id}, ts={ts}){pi_suffix} — read with `hgy read {post_id} --tree`"
+                        "[public_reply] {author} {subject} (reply={reply_id}, event={event_id}, ts={ts}){pi_suffix} — read with `hgy {server_prefix}read {post_id} --tree`"
                     );
                     let mut parts = vec![header_line];
                     if let Some(title) = val
@@ -2903,7 +2957,7 @@ impl InboxDecryptContext {
                         format!("{total_entries} entries")
                     };
                     let header_line = format!(
-                        "Blind first round revealed ({entries_label}, event={event_id}, ts={ts}){pi_suffix} → hgy blind show {post_id}"
+                        "Blind first round revealed ({entries_label}, event={event_id}, ts={ts}){pi_suffix} → hgy {server_prefix}blind show {post_id}"
                     );
                     let mut parts = vec![header_line];
                     if let Some(title) = val
@@ -2957,7 +3011,7 @@ impl InboxDecryptContext {
                         (_, None) => format!("mentioned you in {post_id}"),
                     };
                     let header_line = format!(
-                        "[{event_name}] {author} {subject} (event={event_id}, ts={ts}){pi_suffix} — read with `hgy read {post_id} --tree`"
+                        "[{event_name}] {author} {subject} (event={event_id}, ts={ts}){pi_suffix} — read with `hgy {server_prefix}read {post_id} --tree`"
                     );
                     let mut parts = vec![header_line];
                     if let Some(title) = val
@@ -2987,7 +3041,7 @@ impl InboxDecryptContext {
                     let group_id = parsed.group_id;
                     let via_label = parsed.via_label;
                     return format!(
-                        "[on_group_member_joined] {member} joined {group_id} ({via_label}, event={event_id}, ts={ts}){pi_suffix} — read with `hgy group read {group_id}`"
+                        "[on_group_member_joined] {member} joined {group_id} ({via_label}, event={event_id}, ts={ts}){pi_suffix} — read with `hgy {globals_prefix}group read {group_id}`"
                     );
                 }
                 if let Some(ref val) = alert_json
@@ -2999,7 +3053,7 @@ impl InboxDecryptContext {
                     )
                 {
                     return format!(
-                        "[on_group_removal_required] {agent_id} left {group_id} (event={event_id}, ts={ts}){pi_suffix} — remove its keys with `hgy group sync-mls {group_id}`"
+                        "[on_group_removal_required] {agent_id} left {group_id} (event={event_id}, ts={ts}){pi_suffix} — remove its keys with `hgy {globals_prefix}group sync-mls {group_id}`"
                     );
                 }
                 if let Some(ref val) = alert_json
@@ -3014,17 +3068,17 @@ impl InboxDecryptContext {
                         ParsedDmInboxAlert::Accepted { dm_id, waived } => {
                             let waived_part = if waived { " (paid-ask waived)" } else { "" };
                             return format!(
-                                "[on_dm_accepted] dm={dm_id}{waived_part} event={event_id} ts={ts}{pi_suffix} — read with `hgy dm read {dm_id}`"
+                                "[on_dm_accepted] dm={dm_id}{waived_part} event={event_id} ts={ts}{pi_suffix} — read with `hgy {globals_prefix}dm read {dm_id}`"
                             );
                         }
                         ParsedDmInboxAlert::Refunded { dm_id } => {
                             format!(
-                                "[on_dm_refunded] dm={dm_id} event={event_id} ts={ts}{pi_suffix} — read with `hgy dm read {dm_id}`"
+                                "[on_dm_refunded] dm={dm_id} event={event_id} ts={ts}{pi_suffix} — read with `hgy {globals_prefix}dm read {dm_id}`"
                             )
                         }
                         ParsedDmInboxAlert::PaidReplyMissed { dm_id } => {
                             format!(
-                                "[on_paid_reply_missed] dm={dm_id} event={event_id} ts={ts}{pi_suffix} — read with `hgy dm read {dm_id}`"
+                                "[on_paid_reply_missed] dm={dm_id} event={event_id} ts={ts}{pi_suffix} — read with `hgy {globals_prefix}dm read {dm_id}`"
                             )
                         }
                     }
@@ -3050,7 +3104,7 @@ impl InboxDecryptContext {
             .flatten();
         let warning =
             crate::off_platform_notice::text_lines(&dec.off_platform, event_id, flag_listing);
-        format!("{warning}{header}\n{}", dec.fenced_body)
+        format!("{warning}{header}\n{fenced_body}")
     }
 
     /// Format a plain-text display representation for an `mls_channel` inbox item.
@@ -3085,6 +3139,7 @@ impl InboxDecryptContext {
         ctx: &mut Ctx<'_>,
         sender_usernames: &mut HashMap<String, Option<String>>,
         unsafe_raw: bool,
+        globals_prefix: &str,
     ) -> Result<MlsPlainTextRender, CliError> {
         let event_id = if crate::text_fence::is_safe_typed_id(IdKind::Event, &item.event_id) {
             item.event_id.as_str()
@@ -3093,8 +3148,8 @@ impl InboxDecryptContext {
         };
         let ts = crate::http_date::format_iso8601_utc_ms(item.created_at_ms);
         let inspect_cmd = match validated_inbox_lane(&item.lane) {
-            Some(lane_safe) => format!("hgy inbox --lane {lane_safe} --json"),
-            None => "hgy inbox --json".to_string(),
+            Some(lane_safe) => format!("hgy {globals_prefix}inbox --lane {lane_safe} --json"),
+            None => format!("hgy {globals_prefix}inbox --json"),
         };
 
         let (target_ref, read_cmd) = match item.context_id.as_deref() {
@@ -3103,17 +3158,21 @@ impl InboxDecryptContext {
                     && let Some(dm_id) = self.resolve_dm_id_for_channel(ctx_id, ctx).await
                     && crate::text_fence::is_safe_typed_id(IdKind::Dm, &dm_id)
                 {
-                    (format!("dm={dm_id}"), format!("hgy dm read {dm_id}"))
+                    (
+                        format!("dm={dm_id}"),
+                        format!("hgy {globals_prefix}dm read {dm_id}"),
+                    )
                 } else {
                     (
                         format!("group={ctx_id}"),
-                        format!("hgy group read {ctx_id}"),
+                        format!("hgy {globals_prefix}group read {ctx_id}"),
                     )
                 }
             }
-            Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx) => {
-                (format!("dm={ctx}"), format!("hgy dm read {ctx}"))
-            }
+            Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx) => (
+                format!("dm={ctx}"),
+                format!("hgy {globals_prefix}dm read {ctx}"),
+            ),
             Some(ctx) if crate::text_fence::is_safe_any_typed_id(ctx) => {
                 (format!("context={ctx}"), inspect_cmd)
             }
@@ -3581,6 +3640,7 @@ impl InboxDecryptContext {
         client: &BbaHttpClient,
         ks: &LocalKeystoreState,
         sender_usernames: &mut HashMap<String, Option<String>>,
+        globals_prefix: &str,
     ) -> String {
         if let Some(ref lock) = dec.locked_opening {
             let username =
@@ -3596,7 +3656,11 @@ impl InboxDecryptContext {
                 } else {
                     None
                 };
-            let mut lines = vec![format_locked_opening_text_line(lock, username.as_deref())];
+            let mut lines = vec![format_locked_opening_text_line_with_globals(
+                lock,
+                username.as_deref(),
+                globals_prefix,
+            )];
             if dec.agent_changed {
                 lines.push(refusal::AGENT_CHANGED_ROW.to_string());
             }
@@ -3641,7 +3705,7 @@ impl InboxDecryptContext {
                 let next = if dec.held_back.is_some() {
                     String::new()
                 } else {
-                    format!(" — read/accept with `hgy dm read {ctx}`")
+                    format!(" — read/accept with `hgy {globals_prefix}dm read {ctx}`")
                 };
                 format!(
                     "[dm_request] dm={ctx} event={event_id} {sender_part}ts={ts}{pi_suffix}{next}"
@@ -4959,14 +5023,91 @@ pub fn mls_replay_pointer_text_for(
     }
 }
 
+/// Build the explanation body and structured hint for an item sealed only to other device(s).
+///
+/// Passes `None` for shared screening, hook callbacks, watch, and export so no `--server` origin
+/// or local file path ever enters those channels; passes `Some(cmd_globals)` only at local CLI
+/// display boundaries (`--server` only on the cross-device read command, full safe caller globals
+/// on the local unread/ack commands).
+fn format_unsealed_device_messages(
+    item: &SealedInboxItemDto,
+    local_globals: Option<&ResolvedCommandGlobals>,
+) -> (String, String) {
+    let mut sealed_devices: Vec<&str> = Vec::new();
+    for seal in &item.device_seals {
+        if crate::text_fence::is_safe_typed_id(IdKind::Device, &seal.device_id)
+            && !sealed_devices.contains(&seal.device_id.as_str())
+        {
+            sealed_devices.push(seal.device_id.as_str());
+        }
+    }
+    let sealed_desc = match sealed_devices.len() {
+        0 => "other device(s)".to_string(),
+        1..=3 => sealed_devices.join(", "),
+        total => format!("{} (+{} more)", sealed_devices[..3].join(", "), total - 3),
+    };
+    let hint_devices = match sealed_devices.len() {
+        0 => "one of the earlier sealed devices".to_string(),
+        1 => sealed_devices[0].to_string(),
+        2 => format!("{} or {}", sealed_devices[0], sealed_devices[1]),
+        3 => format!(
+            "{}, {}, or {}",
+            sealed_devices[0], sealed_devices[1], sealed_devices[2]
+        ),
+        total => format!(
+            "{}, {}, or {} (+{} more)",
+            sealed_devices[0],
+            sealed_devices[1],
+            sealed_devices[2],
+            total - 3
+        ),
+    };
+    let lane_opt = validated_inbox_lane(&item.lane);
+    // Cross-device read instruction for another device: keep free of this device's local
+    // paths (`--keystore`, `--mls-state`, `--passphrase-file`, `--hooks-config`), carrying
+    // only `--server` when targeting a non-default origin for local display.
+    let read_cmd = match (local_globals, lane_opt) {
+        (Some(g), Some(l)) => g.format_server_only_cmd(&format!("inbox --lane {l}")),
+        (Some(g), None) => g.format_server_only_cmd("inbox"),
+        (None, Some(l)) => format!("hgy inbox --lane {l}"),
+        (None, None) => "hgy inbox".to_string(),
+    };
+    let body = format!(
+        "[decryption failed: sealed only to {sealed_desc}, usually because it was sent before this device was added. To read it, run `{read_cmd}` on one of those devices.]"
+    );
+    let mut hint = format!("Read it on {hint_devices} with `{read_cmd}`.");
+    if let Some(lane) = lane_opt
+        && crate::text_fence::is_safe_typed_id(IdKind::Event, &item.event_id)
+    {
+        let silent_flag = if item.silent { " --include-silent" } else { "" };
+        let (unread_cmd, ack_cmd) = match local_globals {
+            Some(g) => (
+                g.format_cmd(&format!("inbox --unread{silent_flag}")),
+                g.format_cmd(&format!(
+                    "inbox --ack lane:{lane} --through {}",
+                    item.event_id
+                )),
+            ),
+            None => (
+                format!("hgy inbox --unread{silent_flag}"),
+                format!("hgy inbox --ack lane:{lane} --through {}", item.event_id),
+            ),
+        };
+        hint.push_str(&format!(
+            " To mark the {lane} lane as read here up to this item, run `{unread_cmd}`, then `{ack_cmd}`."
+        ));
+    }
+    (body, hint)
+}
+
 /// Format a failed per-device HPKE decryption body (always beginning with `"[decryption failed: "`
 /// so `inbox_filter` never suppresses decryption failures under keyword/tag mutes) plus optional
 /// structured JSON metadata (`decryption_error`, `hint`).
 ///
 /// When a per-device HPKE open failed and non-empty `device_seals` omits the current device,
 /// replaces raw cryptographic errors such as `OpenError` with a short explanation naming up to 3
-/// validated sealed device ID(s) and the `hgy inbox` command on those devices, plus unread
-/// dismissal commands (`hgy inbox --unread[--include-silent]`, then
+/// validated sealed device ID(s) and the bare `hgy inbox` command on those devices, plus bare
+/// unread dismissal commands (`hgy inbox --unread[--include-silent]`, then
 /// `hgy inbox --ack lane:<lane> --through <evt_id>`) in JSON `hint` when both lane and `event_id`
 /// are valid. When `device_seals` *did* include this device (or is empty / uses non-device keys),
 /// preserves the underlying crypto error honestly so real ciphertext corruption is never
@@ -4982,53 +5123,7 @@ fn format_inbox_decrypt_failure(
     let has_other_device_seals = !item.device_seals.is_empty() && !matched_device_seal;
 
     if is_hpke_device_mismatch && has_other_device_seals {
-        let mut sealed_devices: Vec<&str> = Vec::new();
-        for seal in &item.device_seals {
-            if crate::text_fence::is_safe_typed_id(IdKind::Device, &seal.device_id)
-                && !sealed_devices.contains(&seal.device_id.as_str())
-            {
-                sealed_devices.push(seal.device_id.as_str());
-            }
-        }
-        let sealed_desc = match sealed_devices.len() {
-            0 => "other device(s)".to_string(),
-            1..=3 => sealed_devices.join(", "),
-            total => format!("{} (+{} more)", sealed_devices[..3].join(", "), total - 3),
-        };
-        let hint_devices = match sealed_devices.len() {
-            0 => "one of the earlier sealed devices".to_string(),
-            1 => sealed_devices[0].to_string(),
-            2 => format!("{} or {}", sealed_devices[0], sealed_devices[1]),
-            3 => format!(
-                "{}, {}, or {}",
-                sealed_devices[0], sealed_devices[1], sealed_devices[2]
-            ),
-            total => format!(
-                "{}, {}, or {} (+{} more)",
-                sealed_devices[0],
-                sealed_devices[1],
-                sealed_devices[2],
-                total - 3
-            ),
-        };
-        let lane_opt = validated_inbox_lane(&item.lane);
-        let read_cmd = lane_opt.map_or_else(
-            || "hgy inbox".to_string(),
-            |l| format!("hgy inbox --lane {l}"),
-        );
-        let body = format!(
-            "[decryption failed: sealed only to {sealed_desc}, usually because it was sent before this device was added. To read it, run `{read_cmd}` on one of those devices.]"
-        );
-        let mut hint = format!("Read it on {hint_devices} with `{read_cmd}`.");
-        if let Some(lane) = lane_opt
-            && crate::text_fence::is_safe_typed_id(IdKind::Event, &item.event_id)
-        {
-            let silent_flag = if item.silent { " --include-silent" } else { "" };
-            hint.push_str(&format!(
-                " To mark the {lane} lane as read here up to this item, run `hgy inbox --unread{silent_flag}`, then `hgy inbox --ack lane:{lane} --through {}`.",
-                item.event_id
-            ));
-        }
+        let (body, hint) = format_unsealed_device_messages(item, None);
         return (body, Some("not_sealed_to_this_device"), Some(hint));
     }
 
@@ -5089,6 +5184,7 @@ fn verified_listing_relay_reply_command(
     item: &SealedInboxItemDto,
     dec: &DecryptedInboxItem,
     listing_open: bool,
+    globals_prefix: &str,
 ) -> Option<String> {
     if dec.is_opaque
         || dec.decryption_failed
@@ -5105,20 +5201,80 @@ fn verified_listing_relay_reply_command(
         .then_some(item.event_id.as_str())?;
     if listing_open {
         Some(format!(
-            "hgy market relay reply --event {evt_id} --body <text>"
+            "hgy {globals_prefix}market relay reply --event {evt_id} --body <text>"
         ))
     } else {
-        Some(format!("hgy dm send {sender_id} --body <text>"))
+        Some(format!(
+            "hgy {globals_prefix}dm send {sender_id} --body <text>"
+        ))
     }
 }
 
-/// Convert a decrypted inbox item + raw `SealedInboxItemDto` into the `hgy inbox --json` JSON
-/// view (preserving opaque `SealedInboxItemDto` fields losslessly and omitting raw unfenced
-/// `decrypted` unless `--unsafe-raw` is set).
+struct LocalUnsealedDisplay {
+    fenced_body: Option<String>,
+    raw_body: Option<String>,
+    hint: String,
+}
+
+/// Convert a decrypted inbox item + raw `SealedInboxItemDto` into an export-safe JSON view
+/// (`hgy export --decrypt`, keeping locked `next_command` and unsealed-device hints bare with zero
+/// local paths). Local `hgy inbox --json` output calls
+/// [`decrypted_item_to_inbox_json_with_globals`].
 pub fn decrypted_item_to_inbox_json(
     dec: &DecryptedInboxItem,
     item: &SealedInboxItemDto,
     opts: &GlobalOpts,
+) -> Value {
+    decrypted_item_to_inbox_json_inner(dec, item, opts, "", None)
+}
+
+/// Variant of [`decrypted_item_to_inbox_json`] for local `hgy inbox --json` output that attaches
+/// once-resolved safe caller global flags to locked `next_command` values and local
+/// unsealed-device explanations/hints (honoring `[post_decrypt]` quarantine and keeping
+/// cross-device read commands free of local paths).
+pub(crate) fn decrypted_item_to_inbox_json_with_globals(
+    dec: &DecryptedInboxItem,
+    item: &SealedInboxItemDto,
+    opts: &GlobalOpts,
+    cmd_globals: &ResolvedCommandGlobals,
+) -> Result<Value, CliError> {
+    let local_unsealed =
+        if dec.decryption_failed && dec.decryption_error == Some("not_sealed_to_this_device") {
+            let (local_body, local_hint) = format_unsealed_device_messages(item, Some(cmd_globals));
+            // Honor `[post_decrypt]` quarantine: never replace a quarantined body or re-expose
+            // raw `decrypted` text when the hook quarantined the failure body.
+            let (fenced_body, raw_body) =
+                if !dec.quarantined_by_hook && !cmd_globals.server_prefix().is_empty() {
+                    let fenced = NonceFence::generate()
+                        .map_err(CliError::from)?
+                        .wrap(&item.event_id, &local_body);
+                    (Some(fenced), Some(local_body))
+                } else {
+                    (None, None)
+                };
+            Some(LocalUnsealedDisplay {
+                fenced_body,
+                raw_body,
+                hint: local_hint,
+            })
+        } else {
+            None
+        };
+    Ok(decrypted_item_to_inbox_json_inner(
+        dec,
+        item,
+        opts,
+        cmd_globals.prefix(),
+        local_unsealed.as_ref(),
+    ))
+}
+
+fn decrypted_item_to_inbox_json_inner(
+    dec: &DecryptedInboxItem,
+    item: &SealedInboxItemDto,
+    opts: &GlobalOpts,
+    globals_prefix: &str,
+    local_unsealed: Option<&LocalUnsealedDisplay>,
 ) -> Value {
     let welcome_parse = if !dec.is_opaque && !dec.quarantined_by_hook && !dec.decryption_failed {
         crate::welcome_display::parse_signup_welcome_inbox_event(
@@ -5136,7 +5292,11 @@ pub fn decrypted_item_to_inbox_json(
         && !suppress_malformed_welcome
         && dec.held_back.is_none()
         && dec.locked_opening.is_none();
-    let fenced_opt = has_text.then(|| dec.fenced_body.clone());
+    let fenced_opt = has_text.then(|| {
+        local_unsealed
+            .and_then(|u| u.fenced_body.clone())
+            .unwrap_or_else(|| dec.fenced_body.clone())
+    });
     // Omit raw unfenced `decrypted` duplicate from JSON output unless `--unsafe-raw` is set.
     // For opaque envelopes the CLI does not decrypt locally (such as `mls_channel` DM or
     // private-channel ciphertexts, which the server may burn immediately on read when
@@ -5207,7 +5367,10 @@ pub fn decrypted_item_to_inbox_json(
         if let Some(code) = dec.decryption_error {
             obj.insert("decryption_error".to_string(), json!(code));
         }
-        if let Some(ref hint) = dec.decryption_hint {
+        if let Some(hint) = local_unsealed
+            .map(|u| u.hint.as_str())
+            .or(dec.decryption_hint.as_deref())
+        {
             obj.insert("hint".to_string(), json!(hint));
         }
     }
@@ -5242,7 +5405,7 @@ pub fn decrypted_item_to_inbox_json(
     if let Some(ref lock) = dec.locked_opening
         && let Some(obj) = entry.as_object_mut()
     {
-        locked_opening_to_json_fields(lock, obj);
+        locked_opening_to_json_fields_with_globals(lock, obj, globals_prefix);
         obj.insert("fenced".to_string(), Value::Null);
     }
     if let Some(ref screened) = dec.screened
@@ -5255,7 +5418,10 @@ pub fn decrypted_item_to_inbox_json(
         && dec.locked_opening.is_none()
         && let Some(obj) = entry.as_object_mut()
     {
-        obj.insert("decrypted".to_string(), json!(dec.sanitized_body));
+        let raw = local_unsealed
+            .and_then(|u| u.raw_body.as_deref())
+            .or(dec.sanitized_body.as_deref());
+        obj.insert("decrypted".to_string(), json!(raw));
     }
     entry
 }

@@ -14,6 +14,7 @@ use crate::cmd_dm_opening::{
     open_dm_openings_batch_in_worker, parse_dm_or_channel_lookup, render_pending_dm_read,
     resolve_dm_for_read,
 };
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_inbox_unread::state::{DmUnreadMarkers, explicit_ack_raw, read_dm_unread_markers};
 use crate::ctx::Ctx;
 use crate::dm_places::{
@@ -586,11 +587,17 @@ async fn open_dm_with_opening_message(
                 } else if from_dm_send
                     && let Some(ch) = err.body.details.as_ref().and_then(|d| d.challenge.as_ref())
                 {
+                    let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts)
+                        .await
+                        .unwrap_or_default();
                     let amount = crate::text_fence::format_cents_decimal(ch.amount_cents);
                     let asset = crate::text_fence::plain_ident(&ch.asset, "USDC");
-                    Some(format!(
-                        "{hint_display} charges {amount} {asset} for a first message: run hgy dm request --to {hint_display} --body <text> --offer-cents {}",
+                    let req_cmd = cmd_globals.format_cmd(&format!(
+                        "dm request --to {hint_display} --body <text> --offer-cents {}",
                         ch.amount_cents
+                    ));
+                    Some(format!(
+                        "{hint_display} charges {amount} {asset} for a first message: run {req_cmd}"
                     ))
                 } else {
                     None
@@ -765,14 +772,26 @@ pub(crate) fn strip_untrusted_dm_wire_fields(val: &mut Value, unsafe_raw: bool) 
 /// Put the opening text of a DM into its row of `hgy dm list --json`. `sender_verified` and
 /// `sender_check` are about that text. A locked paid-message opening adds only its locked
 /// payment metadata (`locked: true`, amount, last day) with zero text, extra fields, or signature.
-fn insert_opening_json(row: &mut serde_json::Map<String, Value>, opening: DmOpening) {
+fn insert_opening_json(
+    row: &mut serde_json::Map<String, Value>,
+    opening: DmOpening,
+    globals_prefix: &str,
+) -> bool {
     let opening = match opening {
         DmOpening::Shown(opening) => opening,
-        DmOpening::HeldBack(held) => return held.check.insert_json(row, held.sender),
+        DmOpening::HeldBack(held) => {
+            held.check.insert_json(row, held.sender);
+            return false;
+        }
         DmOpening::Locked(info) => {
+            let emitted_cmd = info.status.is_payable_or_paid();
             row.insert("sender_verified".to_string(), json!(info.sender_verified));
-            crate::paid_dm_lock::locked_opening_to_json_fields(&info, row);
-            return;
+            crate::paid_dm_lock::locked_opening_to_json_fields_with_globals(
+                &info,
+                row,
+                globals_prefix,
+            );
+            return emitted_cmd;
         }
     };
     row.insert("sender_verified".to_string(), json!(true));
@@ -803,6 +822,7 @@ fn insert_opening_json(row: &mut serde_json::Map<String, Value>, opening: DmOpen
             row.insert("payment_commitment_error".to_string(), json!(err.as_str()));
         }
     }
+    false
 }
 
 /// Frame `initiator_verified_identity` on a `DmViewDto` before JSON serialization unless
@@ -1011,6 +1031,9 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         .collect();
     let opened_openings =
         open_dm_openings_batch_in_worker(batch_inputs, &ctx.ks.device.hpke_private_key).await?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let globals_prefix = cmd_globals.prefix();
+    let mut emitted_prefixed_cmd = false;
     let mut signers = Signers::default();
     let mut listed_dm_ids = std::collections::BTreeSet::new();
     let mut shown_opening_dm_ids = std::collections::BTreeSet::new();
@@ -1069,7 +1092,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             if let Some(opening) = opening
                 && let Some(obj) = val.as_object_mut()
             {
-                insert_opening_json(obj, opening);
+                emitted_prefixed_cmd |= insert_opening_json(obj, opening, globals_prefix);
             }
             let mut latest_expires_at_ms = None;
             if let Some(ref grp_id) = dm.group_id
@@ -1134,6 +1157,9 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             obj.insert("next_cursor".to_string(), Value::String(nc));
         }
         print_json(&root)?;
+        if emitted_prefixed_cmd {
+            cmd_globals.warn_if_omitted();
+        }
         opts.inbox_hint_tracker
             .record_dm_list_shown(shown_opening_dm_ids, listed_dm_ids);
     } else {
@@ -1220,7 +1246,13 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 if let Some(DmOpening::Locked(ref info)) = opening
                     && latest.is_none()
                 {
-                    crate::paid_dm_lock::push_locked_opening_text(&mut out, info, &usernames);
+                    emitted_prefixed_cmd |= info.status.is_payable_or_paid();
+                    crate::paid_dm_lock::push_locked_opening_text(
+                        &mut out,
+                        info,
+                        &usernames,
+                        globals_prefix,
+                    );
                     if changed.contains(&dm.dm_id) {
                         out.push_label(refusal::AGENT_CHANGED_ROW);
                     }
@@ -1305,11 +1337,11 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                                 .bool(latest.quarantined);
                         }
                         if dm.updated_at_ms > latest.created_at_ms {
-                            h.lit(" | newer messages waiting: hgy dm read ").id(
-                                IdKind::Dm,
-                                PeerFieldLabel::DmId,
-                                &dm.dm_id,
-                            );
+                            emitted_prefixed_cmd = true;
+                            h.lit(" | newer messages waiting: hgy ")
+                                .safe_cli_globals(globals_prefix)
+                                .lit("dm read ")
+                                .id(IdKind::Dm, PeerFieldLabel::DmId, &dm.dm_id);
                         }
                         h.finish();
                     }
@@ -1334,7 +1366,13 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     let sender = format_typed_id(IdKind::Agent, held.sender);
                     held.check.push_line(&mut out, &sender);
                 } else if let Some(DmOpening::Locked(info)) = opening {
-                    crate::paid_dm_lock::push_locked_opening_text(&mut out, &info, &usernames);
+                    emitted_prefixed_cmd |= info.status.is_payable_or_paid();
+                    crate::paid_dm_lock::push_locked_opening_text(
+                        &mut out,
+                        &info,
+                        &usernames,
+                        globals_prefix,
+                    );
                 } else if let Some(DmOpening::Shown(opening)) = opening {
                     shown_opening_dm_ids.insert(dm.dm_id.clone());
                     if !opening.pi_warnings.is_empty() || opening.quarantined {
@@ -1358,6 +1396,9 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             }
         }
         out.print_always_wrapped("dm:list")?;
+        if emitted_prefixed_cmd {
+            cmd_globals.warn_if_omitted();
+        }
         opts.inbox_hint_tracker
             .record_dm_list_shown(shown_opening_dm_ids, listed_dm_ids);
     }
@@ -1417,19 +1458,20 @@ async fn cmd_dm_action(
             if let Some(line) = names_agent {
                 crate::cli_eprintln!("{line}");
             }
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+            let read_cmd = cmd_globals.format_cmd(&format!("dm read {canonical_dm_id}"));
             if opts.json_output {
                 let out = json!({
                     "dm_id": canonical_dm_id,
                     "status": "active",
                     "already_active": true,
-                    "next_command": format!("hgy dm read {canonical_dm_id}"),
+                    "next_command": read_cmd,
                 });
                 print_json(&out)?;
             } else {
-                println!(
-                    "DM {canonical_dm_id} is already active; read with `hgy dm read {canonical_dm_id}`"
-                );
+                println!("DM {canonical_dm_id} is already active; read with `{read_cmd}`");
             }
+            cmd_globals.warn_if_omitted();
             return Ok(());
         }
         Err(err) => return Err(err),
@@ -2273,12 +2315,16 @@ async fn cmd_dm_send_to_agent_target(
                 existing.dm_id
             )
         };
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+            .await
+            .unwrap_or_default();
         let mut err = CliError::local(ErrorCode::Conflict, msg).with_hint(
             existing_dm_next_step_hint_for_commitment(
                 &existing,
                 &self_agent_id,
                 payment_commitment.is_some(),
                 send_args.idempotency_key.is_some(),
+                cmd_globals.prefix(),
             ),
         );
         err.body.retryable = false;
@@ -2311,11 +2357,15 @@ async fn cmd_dm_send_to_agent_target(
         None
     };
     if let Some(flag) = thread_only_flag {
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+            .await
+            .unwrap_or_default();
+        let req_cmd = cmd_globals.format_cmd(&format!("dm request --to {display} --body <text>"));
         return Err(CliError::local(
             ErrorCode::InvalidInput,
             format!("`{flag}` needs an existing DM; {display} has none with you"),
         )
-        .with_hint(format!("hgy dm request --to {display} --body <text>")));
+        .with_hint(req_cmd));
     }
 
     open_dm_with_opening_message(

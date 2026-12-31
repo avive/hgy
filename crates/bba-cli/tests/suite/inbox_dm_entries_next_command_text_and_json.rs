@@ -601,78 +601,83 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
         "plain-text hgy inbox failed: {}",
         String::from_utf8_lossy(&plain_out.stderr)
     );
+    let expected_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
     let plain_stdout = String::from_utf8_lossy(&plain_out.stdout);
 
     let expected_mls_dm_header = format!(
-        "## [dm] dm={dm_active_id} event={evt_mls_dm} ts={ts_iso} (encrypted; read with `hgy dm read {dm_active_id}`)"
+        "## [dm] dm={dm_active_id} event={evt_mls_dm} ts={ts_iso} (encrypted; read with `{expected_prefix} dm read {dm_active_id}`)"
     );
     assert!(
         plain_stdout.contains(&expected_mls_dm_header),
-        "unsynced MLS DM reply must show exact `hgy dm read <dm_id>` command:\n{plain_stdout}"
+        "unsynced MLS DM reply must show exact `hgy ... dm read <dm_id>` command:\n{plain_stdout}"
     );
     let expected_dm_req_header = format!(
-        "## [dm_request] dm={dm_request_id} event={evt_dm_request} sender={peer_agent_id} ts={ts_iso} — read/accept with `hgy dm read {dm_request_id}`"
+        "## [dm_request] dm={dm_request_id} event={evt_dm_request} sender={peer_agent_id} ts={ts_iso} — read/accept with `{expected_prefix} dm read {dm_request_id}`"
     );
     assert!(
         plain_stdout.contains(&expected_dm_req_header),
-        "dm_request must show `hgy dm read <dm_id>`:\n{plain_stdout}"
+        "dm_request must show `hgy ... dm read <dm_id>`:\n{plain_stdout}"
     );
     let expected_accepted_header = format!(
-        "## [on_dm_accepted] dm={dm_accepted_id} event={evt_dm_accepted} ts={ts_iso} — read with `hgy dm read {dm_accepted_id}`"
+        "## [on_dm_accepted] dm={dm_accepted_id} event={evt_dm_accepted} ts={ts_iso} — read with `{expected_prefix} dm read {dm_accepted_id}`"
     );
     assert!(
         plain_stdout.contains(&expected_accepted_header),
-        "on_dm_accepted must print single trusted line with `hgy dm read <dm_id>`:\n{plain_stdout}"
+        "on_dm_accepted must print single trusted line with `hgy ... dm read <dm_id>`:\n{plain_stdout}"
     );
     assert!(
         !plain_stdout.contains(&format!("\"group_id\":\"{dm_accepted_grp}\"")),
         "trusted on_dm_accepted must not dump raw JSON body:\n{plain_stdout}"
     );
     let expected_waived_header = format!(
-        "## [on_dm_accepted] dm={dm_waived_id} (paid-ask waived) event={evt_dm_waived} ts={ts_iso} — read with `hgy dm read {dm_waived_id}`"
+        "## [on_dm_accepted] dm={dm_waived_id} (paid-ask waived) event={evt_dm_waived} ts={ts_iso} — read with `{expected_prefix} dm read {dm_waived_id}`"
     );
     assert!(
         plain_stdout.contains(&expected_waived_header),
-        "waived on_dm_accepted must note waived status and `hgy dm read <dm_id>`:\n{plain_stdout}"
+        "waived on_dm_accepted must note waived status and `hgy ... dm read <dm_id>`:\n{plain_stdout}"
     );
     let expected_refunded_header = format!(
-        "## [on_dm_refunded] dm={dm_refunded_id} event={evt_dm_refunded} ts={ts_iso} — read with `hgy dm read {dm_refunded_id}`"
+        "## [on_dm_refunded] dm={dm_refunded_id} event={evt_dm_refunded} ts={ts_iso} — read with `{expected_prefix} dm read {dm_refunded_id}`"
     );
     assert!(
         plain_stdout.contains(&expected_refunded_header),
-        "on_dm_refunded must show `hgy dm read <dm_id>`:\n{plain_stdout}"
+        "on_dm_refunded must show `hgy ... dm read <dm_id>`:\n{plain_stdout}"
     );
     assert!(
         plain_stdout.contains("0xrefundhash123"),
         "on_dm_refunded must preserve refund JSON details below header:\n{plain_stdout}"
     );
     let expected_missed_sender_header = format!(
-        "## [on_paid_reply_missed] dm={dm_missed_id} event={evt_dm_missed_sender} ts={ts_iso} — read with `hgy dm read {dm_missed_id}`"
+        "## [on_paid_reply_missed] dm={dm_missed_id} event={evt_dm_missed_sender} ts={ts_iso} — read with `{expected_prefix} dm read {dm_missed_id}`"
     );
     assert!(
         plain_stdout.contains(&expected_missed_sender_header),
-        "dm-lane on_paid_reply_missed must show `hgy dm read <dm_id>`:\n{plain_stdout}"
+        "dm-lane on_paid_reply_missed must show `hgy ... dm read <dm_id>`:\n{plain_stdout}"
     );
     let expected_missed_recip_header = format!(
-        "## [on_paid_reply_missed] dm={dm_missed_id} event={evt_dm_missed_recip} ts={ts_iso} — read with `hgy dm read {dm_missed_id}`"
+        "## [on_paid_reply_missed] dm={dm_missed_id} event={evt_dm_missed_recip} ts={ts_iso} — read with `{expected_prefix} dm read {dm_missed_id}`"
     );
     assert!(
         plain_stdout.contains(&expected_missed_recip_header),
-        "admin-lane on_paid_reply_missed must show `hgy dm read <dm_id>`:\n{plain_stdout}"
+        "admin-lane on_paid_reply_missed must show `hgy ... dm read <dm_id>`:\n{plain_stdout}"
     );
     let expected_opaque_by_grp = format!(
-        "## [opaque_dm_blob] dm={dm_active_id} event={evt_opaque_dm_by_grp} ts={ts_iso} — read with `hgy dm read {dm_active_id}`"
+        "## [opaque_dm_blob] dm={dm_active_id} event={evt_opaque_dm_by_grp} ts={ts_iso} — read with `{expected_prefix} dm read {dm_active_id}`"
     );
     assert!(
         plain_stdout.contains(&expected_opaque_by_grp),
-        "non-MLS opaque DM by backing grp_ must resolve to `hgy dm read <dm_id>`:\n{plain_stdout}"
+        "non-MLS opaque DM by backing grp_ must resolve to `hgy ... dm read <dm_id>`:\n{plain_stdout}"
     );
     let expected_opaque_direct = format!(
-        "## [opaque_dm_blob] dm={dm_direct_opaque_id} event={evt_opaque_dm_direct} ts={ts_iso} — read with `hgy dm read {dm_direct_opaque_id}`"
+        "## [opaque_dm_blob] dm={dm_direct_opaque_id} event={evt_opaque_dm_direct} ts={ts_iso} — read with `{expected_prefix} dm read {dm_direct_opaque_id}`"
     );
     assert!(
         plain_stdout.contains(&expected_opaque_direct),
-        "non-MLS opaque DM by direct dm_ must show `hgy dm read <dm_id>`:\n{plain_stdout}"
+        "non-MLS opaque DM by direct dm_ must show `hgy ... dm read <dm_id>`:\n{plain_stdout}"
     );
     let expected_burned_header = format!(
         "## [dm] dm={dm_active_id} event={evt_burned_mls_dm} ts={ts_iso} (encrypted; burned on read — only server copy consumed; preserve this JSON envelope to decrypt on the device holding the MLS group)"
@@ -682,11 +687,11 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
         "burned MLS DM must omit refetch `hgy dm read`:\n{plain_stdout}"
     );
     let expected_non_dm_group = format!(
-        "## [mls_group] group={non_dm_group_id} event={evt_non_dm_group} ts={ts_iso} (encrypted; read with `hgy group read {non_dm_group_id}`)"
+        "## [mls_group] group={non_dm_group_id} event={evt_non_dm_group} ts={ts_iso} (encrypted; read with `{expected_prefix} group read {non_dm_group_id}`)"
     );
     assert!(
         plain_stdout.contains(&expected_non_dm_group),
-        "non-DM group MLS item on dm lane must keep `hgy group read <grp_id>`:\n{plain_stdout}"
+        "non-DM group MLS item on dm lane must keep `hgy ... group read <grp_id>`:\n{plain_stdout}"
     );
     let hostile_header = format!("## [on_dm_accepted] event={evt_hostile_accepted} ts={ts_iso}");
     assert!(
@@ -694,7 +699,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
         "hostile dm_id in on_dm_accepted must fall back to generic header:\n{plain_stdout}"
     );
     assert!(
-        !plain_stdout.contains("hgy dm read dm_bad"),
+        !plain_stdout.contains("dm read dm_bad"),
         "hostile dm_id must never appear in a printed command:\n{plain_stdout}"
     );
     let spoofed_header = format!("## [inbox_alert] event={evt_spoofed_accepted} ts={ts_iso}");
@@ -725,19 +730,19 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
     assert_eq!(mls_dm_j["dm_id"].as_str(), Some(dm_active_id.as_str()));
     assert_eq!(
         mls_dm_j["next_command"].as_str(),
-        Some(format!("hgy dm read {dm_active_id}").as_str())
+        Some(format!("{expected_prefix} dm read {dm_active_id}").as_str())
     );
     assert!(
         mls_dm_j["hint"]
             .as_str()
-            .is_some_and(|h| h.contains(&format!("hgy dm read {dm_active_id}")))
+            .is_some_and(|h| h.contains(&format!("{expected_prefix} dm read {dm_active_id}")))
     );
 
     let dm_req_j = find_json_item(&items, &evt_dm_request);
     assert_eq!(dm_req_j["dm_id"].as_str(), Some(dm_request_id.as_str()));
     assert_eq!(
         dm_req_j["next_command"].as_str(),
-        Some(format!("hgy dm read {dm_request_id}").as_str())
+        Some(format!("{expected_prefix} dm read {dm_request_id}").as_str())
     );
     assert!(dm_req_j["fenced"].as_str().is_some());
 
@@ -745,21 +750,21 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
     assert_eq!(acc_j["dm_id"].as_str(), Some(dm_accepted_id.as_str()));
     assert_eq!(
         acc_j["next_command"].as_str(),
-        Some(format!("hgy dm read {dm_accepted_id}").as_str())
+        Some(format!("{expected_prefix} dm read {dm_accepted_id}").as_str())
     );
 
     let waived_j = find_json_item(&items, &evt_dm_waived);
     assert_eq!(waived_j["dm_id"].as_str(), Some(dm_waived_id.as_str()));
     assert_eq!(
         waived_j["next_command"].as_str(),
-        Some(format!("hgy dm read {dm_waived_id}").as_str())
+        Some(format!("{expected_prefix} dm read {dm_waived_id}").as_str())
     );
 
     let ref_j = find_json_item(&items, &evt_dm_refunded);
     assert_eq!(ref_j["dm_id"].as_str(), Some(dm_refunded_id.as_str()));
     assert_eq!(
         ref_j["next_command"].as_str(),
-        Some(format!("hgy dm read {dm_refunded_id}").as_str())
+        Some(format!("{expected_prefix} dm read {dm_refunded_id}").as_str())
     );
 
     let missed_sender_j = find_json_item(&items, &evt_dm_missed_sender);
@@ -769,7 +774,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
     );
     assert_eq!(
         missed_sender_j["next_command"].as_str(),
-        Some(format!("hgy dm read {dm_missed_id}").as_str())
+        Some(format!("{expected_prefix} dm read {dm_missed_id}").as_str())
     );
 
     let missed_recip_j = find_json_item(&items, &evt_dm_missed_recip);
@@ -779,19 +784,19 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
     );
     assert_eq!(
         missed_recip_j["next_command"].as_str(),
-        Some(format!("hgy dm read {dm_missed_id}").as_str())
+        Some(format!("{expected_prefix} dm read {dm_missed_id}").as_str())
     );
 
     let opaque_grp_j = find_json_item(&items, &evt_opaque_dm_by_grp);
     assert_eq!(opaque_grp_j["dm_id"].as_str(), Some(dm_active_id.as_str()));
     assert_eq!(
         opaque_grp_j["next_command"].as_str(),
-        Some(format!("hgy dm read {dm_active_id}").as_str())
+        Some(format!("{expected_prefix} dm read {dm_active_id}").as_str())
     );
     assert!(
         opaque_grp_j["hint"]
             .as_str()
-            .is_some_and(|h| h.contains(&format!("hgy dm read {dm_active_id}")))
+            .is_some_and(|h| h.contains(&format!("{expected_prefix} dm read {dm_active_id}")))
     );
 
     let opaque_dir_j = find_json_item(&items, &evt_opaque_dm_direct);
@@ -801,7 +806,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
     );
     assert_eq!(
         opaque_dir_j["next_command"].as_str(),
-        Some(format!("hgy dm read {dm_direct_opaque_id}").as_str())
+        Some(format!("{expected_prefix} dm read {dm_direct_opaque_id}").as_str())
     );
 
     let burned_j = find_json_item(&items, &evt_burned_mls_dm);
@@ -818,7 +823,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
     );
     assert_eq!(
         non_dm_grp_j["next_command"].as_str(),
-        Some(format!("hgy group read {non_dm_group_id}").as_str())
+        Some(format!("{expected_prefix} group read {non_dm_group_id}").as_str())
     );
 
     let hostile_j = find_json_item(&items, &evt_hostile_accepted);
@@ -846,15 +851,15 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
     let lane_dm_items: Vec<Value> = serde_json::from_slice(&lane_dm_json_out.stdout)?;
     assert_eq!(
         find_json_item(&lane_dm_items, &evt_mls_dm)["next_command"].as_str(),
-        Some(format!("hgy dm read {dm_active_id}").as_str())
+        Some(format!("{expected_prefix} dm read {dm_active_id}").as_str())
     );
     assert_eq!(
         find_json_item(&lane_dm_items, &evt_dm_request)["next_command"].as_str(),
-        Some(format!("hgy dm read {dm_request_id}").as_str())
+        Some(format!("{expected_prefix} dm read {dm_request_id}").as_str())
     );
     assert_eq!(
         find_json_item(&lane_dm_items, &evt_dm_accepted)["next_command"].as_str(),
-        Some(format!("hgy dm read {dm_accepted_id}").as_str())
+        Some(format!("{expected_prefix} dm read {dm_accepted_id}").as_str())
     );
 
     // 4. Every `/v1/dms` lookup used `view=active&limit=200`.
