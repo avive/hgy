@@ -245,11 +245,13 @@ async fn cmd_commitments_list(
         .collect();
     remember_shown_dms(&mut ctx, shown).await;
     drop(ctx);
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
     render::print_commitments(
         opts,
         &state,
         sent,
         canonical_group_filter.is_some(),
         dm_filter.is_some(),
+        &cmd_globals,
     )
 }

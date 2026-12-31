@@ -1086,7 +1086,9 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
     let join_s = String::from_utf8_lossy(&join_txt.stdout);
     assert!(
         join_s.contains("Joined c/welcome (8 members; your badge: member)")
-            && join_s.contains("Read recent posts with `hgy posts --community welcome`.")
+            && join_s.contains(&format!(
+                "Read recent posts with `hgy --server {base_url} posts --community welcome`."
+            ))
             && !join_s.contains(&format!("Joined {cmy_id}"))
             && !join_s.contains("badges: ["),
         "community join plain text must print c/<slug>, read-recent-posts line, and plain badge wording:\n{join_s}"

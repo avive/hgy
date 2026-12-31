@@ -721,6 +721,13 @@ async fn community_join_and_commitments_omit_commands_for_wrong_kind_ids_with_an
 -> TestResult {
     let dir = TempDir::new(temp_dir("part7-siblings-bad-id")?);
     let home = make_private_home(&dir)?;
+    let spaced_state = dir.join("agent b state");
+    fs::create_dir_all(&spaced_state)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&spaced_state, fs::Permissions::from_mode(0o700))?;
+    }
     let pass = b"part7-siblings-pass";
     let now_ms = now_unix_ms();
 
@@ -784,15 +791,15 @@ async fn community_join_and_commitments_omit_commands_for_wrong_kind_ids_with_an
             (200, body.to_string())
         } else if method == "POST" && target == join_path {
             let n = join_calls_srv.fetch_add(1, Ordering::SeqCst);
-            let returned_id = if n < 2 {
-                wrong_cmy_for_srv.clone()
-            } else {
-                valid_cmy_for_srv.clone()
+            let (returned_id, returned_slug) = match n {
+                0 | 1 => (wrong_cmy_for_srv.clone(), None),
+                2 => (valid_cmy_for_srv.clone(), None),
+                _ => (valid_cmy_for_srv.clone(), Some("slug-hub".to_string())),
             };
             let body = serde_json::to_string(&CommunityJoinResponseDto {
                 membership: CommunityMembershipDto {
                     community_id: returned_id,
-                    community_slug: None,
+                    community_slug: returned_slug,
                     member: true,
                     state: Some("active".to_string()),
                     membership_rev: 1,
@@ -923,16 +930,54 @@ async fn community_join_and_commitments_omit_commands_for_wrong_kind_ids_with_an
     })
     .await?;
 
-    let (ks_path, pass_path, _ks) = seed_agent(&dir, &url, pass, 73_001, 73_201, "bob")?;
+    let (ks_path, pass_path, _ks) = seed_agent(&spaced_state, &url, pass, 73_001, 73_201, "bob")?;
+    let mls_path = spaced_state.join("mls-state.enc");
+    let hooks_path = spaced_state.join("hooks.toml");
+    write_mode(&hooks_path, b"", 0o600)?;
+    let ks_s = ks_path.to_string_lossy().into_owned();
+    let pass_s = pass_path.to_string_lossy().into_owned();
+    let mls_s = mls_path.to_string_lossy().into_owned();
+    let hooks_s = hooks_path.to_string_lossy().into_owned();
+    let run_selected = |extra: &[&str]| {
+        let mut args: Vec<String> = vec![
+            "--server".to_string(),
+            url.clone(),
+            "--keystore".to_string(),
+            ks_s.clone(),
+            "--mls-state".to_string(),
+            mls_s.clone(),
+            "--passphrase-file".to_string(),
+            pass_s.clone(),
+            "--hooks-config".to_string(),
+            hooks_s.clone(),
+        ];
+        args.extend(extra.iter().map(|s| (*s).to_string()));
+        let home_clone = home.clone();
+        async move {
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            HgyRun::new(&home_clone)
+                .env("HGY_HOME", home_clone.join(".hgy"))
+                .stdin_null()
+                .output(&arg_refs)
+                .await
+        }
+    };
+    let expected_prefix = format!(
+        "hgy --server {url} --keystore '{}' --mls-state '{}' --passphrase-file '{}' --hooks-config '{}'",
+        ks_path.display(),
+        mls_path.display(),
+        pass_path.display(),
+        hooks_path.display(),
+    );
 
     // 1. `hgy community join`: wrong-kind community_id in response (default & --unsafe-raw)
-    //    keeps the `Joined ...` row and omits `Read recent posts with \`hgy posts --community ...\``.
+    //    keeps the `Joined ...` row and omits `Read recent posts with \`hgy ... posts --community ...\``.
     for unsafe_raw in [false, true] {
         let mut args = vec!["community", "join", &valid_cmy];
         if unsafe_raw {
             args.insert(0, "--unsafe-raw");
         }
-        let out = run_hgy_with_flags(&home, &url, &ks_path, &pass_path, &args).await?;
+        let out = run_selected(&args).await?;
         assert!(
             out.status.success(),
             "community join wrong-kind (unsafe_raw={unsafe_raw}) failed: {}",
@@ -944,36 +989,48 @@ async fn community_join_and_commitments_omit_commands_for_wrong_kind_ids_with_an
             "Joined row must stay (unsafe_raw={unsafe_raw}): {text}"
         );
         assert!(
-            !text.contains("Read recent posts with") && !text.contains("hgy posts --community"),
+            !text.contains("Read recent posts with") && !text.contains("posts --community"),
             "wrong-kind community_id must omit posts command (unsafe_raw={unsafe_raw}): {text}"
         );
     }
 
-    // Valid sibling community_id in response keeps the exact command byte-for-byte.
-    let out_valid_join = run_hgy_with_flags(
-        &home,
-        &url,
-        &ks_path,
-        &pass_path,
-        &["community", "join", &valid_cmy],
-    )
-    .await?;
+    // Valid sibling community_id in response emits `--server`-only `posts --community` (no local paths).
+    let out_valid_join = run_selected(&["community", "join", &valid_cmy]).await?;
     assert!(out_valid_join.status.success());
     let valid_join_text = String::from_utf8_lossy(&out_valid_join.stdout);
     assert!(
         valid_join_text.contains(&format!(
-            "Read recent posts with `hgy posts --community {valid_cmy}`."
-        )),
-        "valid community_id must keep exact posts command: {valid_join_text}"
+            "Read recent posts with `hgy --server {url} posts --community {valid_cmy}`."
+        )) && !valid_join_text.contains("--keystore")
+            && !valid_join_text.contains("--mls-state")
+            && !valid_join_text.contains("--passphrase-file")
+            && !valid_join_text.contains("--hooks-config"),
+        "valid community_id must carry --server only (no local paths): {valid_join_text}"
     );
 
-    // 2. `hgy commitments`: mixed valid + wrong-kind unread DM IDs (default & --unsafe-raw).
+    // Valid slug in response also emits `--server`-only `posts --community <slug>` (no local paths).
+    let out_slug_join = run_selected(&["community", "join", &valid_cmy]).await?;
+    assert!(out_slug_join.status.success());
+    let slug_join_text = String::from_utf8_lossy(&out_slug_join.stdout);
+    assert!(
+        slug_join_text.contains(&format!(
+            "Read recent posts with `hgy --server {url} posts --community slug-hub`."
+        )) && !slug_join_text.contains("--keystore")
+            && !slug_join_text.contains("--mls-state")
+            && !slug_join_text.contains("--passphrase-file")
+            && !slug_join_text.contains("--hooks-config"),
+        "valid community slug must carry --server only (no local paths): {slug_join_text}"
+    );
+
+    // 2. `hgy commitments`: mixed valid + wrong-kind unread DM IDs (default & --unsafe-raw)
+    //    carries full caller global flags (POSIX-quoted for spaced paths) on the valid DM read
+    //    command only.
     for unsafe_raw in [false, true] {
         let mut args = vec!["commitments"];
         if unsafe_raw {
             args.insert(0, "--unsafe-raw");
         }
-        let out = run_hgy_with_flags(&home, &url, &ks_path, &pass_path, &args).await?;
+        let out = run_selected(&args).await?;
         assert!(
             out.status.success(),
             "commitments mixed (unsafe_raw={unsafe_raw}) failed: {}",
@@ -982,9 +1039,9 @@ async fn community_join_and_commitments_omit_commands_for_wrong_kind_ids_with_an
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(
             text.contains(&format!(
-                "unread_messages=2 (not decrypted to preserve keys: run hgy dm read {valid_dm})"
+                "unread_messages=2 (not decrypted to preserve keys: run {expected_prefix} dm read {valid_dm})"
             )),
-            "mixed commitments unread hint must emit only the valid DM command (unsafe_raw={unsafe_raw}): {text}"
+            "mixed commitments unread hint must emit only the valid DM command with caller globals (unsafe_raw={unsafe_raw}): {text}"
         );
         assert!(
             !text.contains("[unsafe_id]") && !text.contains(&wrong_dm),
@@ -999,7 +1056,7 @@ async fn community_join_and_commitments_omit_commands_for_wrong_kind_ids_with_an
         if unsafe_raw {
             args.insert(0, "--unsafe-raw");
         }
-        let out = run_hgy_with_flags(&home, &url, &ks_path, &pass_path, &args).await?;
+        let out = run_selected(&args).await?;
         assert!(out.status.success());
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(
@@ -1007,9 +1064,7 @@ async fn community_join_and_commitments_omit_commands_for_wrong_kind_ids_with_an
             "only-invalid commitments unread hint must omit `: run ...` (unsafe_raw={unsafe_raw}): {text}"
         );
         assert!(
-            !text.contains("hgy dm read")
-                && !text.contains("[unsafe_id]")
-                && !text.contains(&wrong_dm),
+            !text.contains("dm read") && !text.contains("[unsafe_id]") && !text.contains(&wrong_dm),
             "only-invalid commitments output must omit command (unsafe_raw={unsafe_raw}): {text}"
         );
 
@@ -1017,7 +1072,7 @@ async fn community_join_and_commitments_omit_commands_for_wrong_kind_ids_with_an
         if unsafe_raw {
             jargs.insert(0, "--unsafe-raw");
         }
-        let jout = run_hgy_with_flags(&home, &url, &ks_path, &pass_path, &jargs).await?;
+        let jout = run_selected(&jargs).await?;
         assert!(jout.status.success());
         let v: Value = serde_json::from_slice(&jout.stdout)?;
         assert_eq!(v["unread_messages"].as_u64(), Some(1));

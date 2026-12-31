@@ -60,6 +60,7 @@ pub(super) fn print_commitments(
     sent: bool,
     has_group_filter: bool,
     has_dm_filter: bool,
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
 ) -> Result<(), CliError> {
     let unpinned = if sent || has_group_filter {
         0
@@ -201,6 +202,7 @@ pub(super) fn print_commitments(
                 }
             }
         }
+        let mut emitted_prefixed_cmd = false;
         if state.unread_messages > 0 {
             let mut h = text_out.header();
             h.lit("unread_messages=")
@@ -209,8 +211,16 @@ pub(super) fn print_commitments(
             let mut wrote_any_cmd = false;
             for dm_id in &state.unread_dm_ids {
                 let before = if wrote_any_cmd { ", " } else { ": run " };
-                wrote_any_cmd |= h.hgy_cmd_with_id(before, "", "dm read ", IdKind::Dm, dm_id, "");
+                wrote_any_cmd |= h.hgy_cmd_with_id(
+                    before,
+                    cmd_globals.prefix(),
+                    "dm read ",
+                    IdKind::Dm,
+                    dm_id,
+                    "",
+                );
             }
+            emitted_prefixed_cmd |= wrote_any_cmd;
             h.lit(")").finish();
         }
         if state.quarantined > 0 {
@@ -235,6 +245,9 @@ pub(super) fn print_commitments(
             );
         }
         text_out.print_always_wrapped("commitments")?;
+        if emitted_prefixed_cmd {
+            cmd_globals.warn_if_omitted();
+        }
     }
     Ok(())
 }

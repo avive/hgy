@@ -1283,19 +1283,19 @@ pub(crate) async fn join_or_leave_community_target(
                     h.lit(")").finish();
                     custom
                 };
+                let server_prefix =
+                    crate::cmd_doctor::SafeCommandGlobalsInput::format_server_only_prefix(opts);
                 if let Some(slug) = safe_slug {
                     out.header()
-                        .slug(
-                            "Read recent posts with `hgy posts --community ",
-                            PeerFieldLabel::CommunitySlug,
-                            slug,
-                        )
+                        .lit("Read recent posts with `hgy ")
+                        .safe_cli_globals(&server_prefix)
+                        .slug("posts --community ", PeerFieldLabel::CommunitySlug, slug)
                         .lit("`.")
                         .finish();
                 } else {
                     out.push_hgy_cmd_line_with_id(
                         "Read recent posts with `",
-                        "",
+                        &server_prefix,
                         "posts --community ",
                         IdKind::Community,
                         &resp.membership.community_id,
