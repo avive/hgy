@@ -2994,6 +2994,69 @@ impl BbaHttpClient {
         .map_err(|_| Self::client_deadline_timeout_error())?
     }
 
+    /// Variant of [`Self::get_bytes_once_bounded`] that returns `Ok(None)` ONLY when the server
+    /// replies with HTTP `404` and a valid Hyperground JSON [`ApiErrorBody`] whose code is
+    /// `ErrorCode::NotFound` (never treating proxy HTML 404s or other errors as absent).
+    pub(crate) async fn get_bytes_once_bounded_or_not_found(
+        &self,
+        path_and_query: &str,
+        bearer: &str,
+        timeout: Duration,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, CliError> {
+        let canonical_origin = self.validate_transport_policy()?;
+        let url = format!("{canonical_origin}{path_and_query}");
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(&url)
+            .header("user-agent", HGY_USER_AGENT)
+            .header("accept", "application/json")
+            .header("authorization", format!("Bearer {bearer}"))
+            .body(Full::new(Bytes::new()))
+            .map_err(|e| {
+                CliError::local(ErrorCode::InvalidInput, format!("build HTTP request: {e}"))
+            })?;
+        let client = self
+            .client
+            .as_ref()
+            .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.clone()))?;
+        tokio::time::timeout(timeout, async {
+            let resp = client.request(req).await.map_err(|e| {
+                CliError::local(ErrorCode::ServiceUnavailable, format!("HTTP request: {e}"))
+            })?;
+            let status = resp.status();
+            if status == StatusCode::NOT_FOUND {
+                let err_cap = max_bytes.min(16 * 1024);
+                let body =
+                    read_bounded_body_with_cap(resp.into_body(), timeout, timeout, err_cap).await?;
+                let parsed: ApiErrorBody = serde_json::from_slice(&body).map_err(|_| {
+                    CliError::local(
+                        ErrorCode::ServiceUnavailable,
+                        "HTTP status 404 (non-API error body)",
+                    )
+                })?;
+                if parsed.code == ErrorCode::NotFound {
+                    return Ok(None);
+                }
+                return Err(CliError::local(
+                    ErrorCode::ServiceUnavailable,
+                    format!("HTTP status 404 ({})", parsed.code.wire_name()),
+                ));
+            }
+            if status.is_redirection() || !status.is_success() {
+                return Err(CliError::local(
+                    ErrorCode::ServiceUnavailable,
+                    format!("HTTP status {}", status.as_u16()),
+                ));
+            }
+            read_bounded_body_with_cap(resp.into_body(), timeout, timeout, max_bytes)
+                .await
+                .map(Some)
+        })
+        .await
+        .map_err(|_| Self::client_deadline_timeout_error())?
+    }
+
     /// Send `req` as this device's agent. Only `SESSION_EXPIRED` makes it sign in again and send
     /// the same bytes a second time; the second answer is final. A deadline also bounds both
     /// sign-ins and the save of the new session.

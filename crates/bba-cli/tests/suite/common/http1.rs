@@ -10,7 +10,8 @@ const MAX_HEADER_BYTES: usize = 256 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 /// Request target sent by `hgy`'s post-command waiting-inbox hint probe.
-pub const INBOX_HINT_WHATS_NEW_TARGET: &str = "/v1/whats-new?include_following=false";
+pub const INBOX_HINT_WHATS_NEW_TARGET: &str =
+    "/v1/whats-new?include_following=false&continue_past_long_dms=true";
 
 /// Whether a mock HTTP request is `hgy`'s post-command waiting-inbox hint probe.
 pub fn is_inbox_hint_probe(method: &str, target: &str) -> bool {

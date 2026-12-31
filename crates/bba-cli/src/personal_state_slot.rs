@@ -257,7 +257,7 @@ where
 }
 
 /// The content of the slot. `None` when it isn't sealed to this device.
-fn unseal_slot(
+pub(crate) fn unseal_slot(
     agent_id: &str,
     device_id: &str,
     slot: &str,
@@ -283,7 +283,9 @@ fn unseal_slot(
 
 /// The write that stored this version of the slot, as its device signed it, with that device and
 /// the time. `None` when the answer names no write that could have made it.
-fn signed_write(view: PersonalStateViewDto) -> Option<(u64, u64, PutEncryptedPersonalStateDto)> {
+pub(crate) fn signed_write(
+    view: PersonalStateViewDto,
+) -> Option<(u64, u64, PutEncryptedPersonalStateDto)> {
     let writer = view.writer?;
     let device = parse_typed_id(IdKind::Device, &writer.device_id).ok()?;
     let write = PutEncryptedPersonalStateDto {
@@ -300,7 +302,7 @@ fn signed_write(view: PersonalStateViewDto) -> Option<(u64, u64, PutEncryptedPer
     Some((device, writer.signed_at_ms, write))
 }
 
-fn is_signed_by(
+pub(crate) fn is_signed_by(
     write: &PutEncryptedPersonalStateDto,
     context: &PersonalStateContext,
     signing_pubkey: &[u8],

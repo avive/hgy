@@ -1630,7 +1630,10 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
     let raw_seen = take_seen(&cmd_tx).await;
     let hint_probes = raw_seen
         .iter()
-        .filter(|r| r.method == "GET" && r.target == "/v1/whats-new?include_following=false")
+        .filter(|r| {
+            r.method == "GET"
+                && r.target == "/v1/whats-new?include_following=false&continue_past_long_dms=true"
+        })
         .count();
     assert!(
         hint_probes <= 1,
@@ -1638,7 +1641,10 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
     );
     let seen: Vec<RecordedReq> = raw_seen
         .into_iter()
-        .filter(|r| !(r.method == "GET" && r.target == "/v1/whats-new?include_following=false"))
+        .filter(|r| {
+            !(r.method == "GET"
+                && r.target == "/v1/whats-new?include_following=false&continue_past_long_dms=true")
+        })
         .collect();
     assert_eq!(seen.len(), 27, "expected 7 start + 20 check POSTs");
     for (idx, rec) in seen.iter().take(7).enumerate() {

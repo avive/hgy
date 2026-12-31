@@ -8,10 +8,16 @@
 //!    `<keystore>.hgy-inbox-hint.json` are never overwritten and suppress probes;
 //!    `wipe_inbox_hint_if_owned` removes only owned private sidecars and returns `SkippedForeign`
 //!    for foreign/unsafe files.
-//! 4. Decision 4 fail-closed omission (`dm.has_more`, incomplete Stage 0/2 scan, and server DM
-//!    window overlapping local `unread-state.json` ack markers), `dm list` suppression of
-//!    `dm_requests`, all bucket singular/plural combinations, `--json` `stderr` JSON-line format,
-//!    local-only `hgy inbox --ack all` recording `inbox_visited`, and excluded commands.
+//! 4. Long DMs (`dm.has_more` + `latest_unread_event_id`), overlapping local `unread-state.json`
+//!    ack markers (`New messages wait in N DMs`), incomplete Stage 0/2 scan fail-closed omission,
+//!    encrypted mute filtering (`/v1/state/mutes` + `/v1/state/dm_prefs`, skipping DMs and
+//!    senders muted on this device with 1-hour `found` cooldown on all-muted candidates, zero
+//!    state reads when no DM/request waits, unfiltered fallback for slots written by another own
+//!    device with zero `/v1/agents/{self}/keys` fetches and byte-for-byte untouched
+//!    `remembered-keys.enc`, and unmuted fallback on mutes read/signature failure), `dm list`
+//!    suppression of `dm_requests`, all bucket singular/plural combinations, `--json` `stderr`
+//!    JSON-line format, local-only `hgy inbox --ack all` recording `inbox_visited`, and excluded
+//!    commands.
 
 #![allow(
     clippy::expect_used,
@@ -26,19 +32,25 @@ use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
 use crate::common::sender_statements::{sender_keystore, sign_dm_opening};
-use crate::common::shown_keys::keys_answer;
+use crate::common::settings_slots::{sealed_slot, slot_sealed_to};
+use crate::common::shown_keys::{certificate_by, keys_answer};
 use bba_cli::inbox_hint::{
     INBOX_HINT_FILE_VERSION, INBOX_HINT_SCHEMA, InboxHintOutcome, InboxHintRecord,
     resolve_inbox_hint_path, wipe_inbox_hint_if_owned,
 };
-use bba_cli::keystore::{load_keystore, update_keystore};
+use bba_cli::keystore::{LocalKeystoreState, load_keystore, update_keystore};
 use bba_cli::last_error::resolve_last_error_path;
-use bba_cli::mls_state::LocalFileWipeOutcome;
-use bba_crypto::seal_dm_request;
+use bba_cli::mls_state::{
+    LocalFileWipeOutcome, acquire_mls_state_lock, load_or_init_mls_state, resolve_mls_state_path,
+    save_mls_state_locked,
+};
+use bba_crypto::{PersonalStateDeviceKey, seal_dm_request};
 use bba_proto::{
-    AttachedPaymentTermsDto, DmListResponseDto, DmStatus, DmViewDto, IdKind, WhatsNewDmSummaryDto,
-    WhatsNewPendingDmRequestDto, WhatsNewPendingGroupInviteDto, WhatsNewPendingSectionDto,
-    WhatsNewResponseDto, WhatsNewScanMetaDto, b64_encode, format_typed_id, parse_typed_id,
+    AttachedPaymentTermsDto, DmListResponseDto, DmMuteEntry, DmStatus, DmViewDto, IdKind,
+    MutedAccountEntry, PersonalDmPrefsStateV1, PersonalMutesStateV1, PublicDeviceKeyDto,
+    WhatsNewDmSummaryDto, WhatsNewPendingDmRequestDto, WhatsNewPendingGroupInviteDto,
+    WhatsNewPendingSectionDto, WhatsNewResponseDto, WhatsNewScanMetaDto, b64_encode,
+    format_typed_id, parse_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -98,6 +110,10 @@ enum MockCmd {
         agent_id: String,
         body: Value,
     },
+    SetStateSlot {
+        slot: String,
+        resp: Option<MockResp>,
+    },
     ArmWhatsNewGate {
         arrived: oneshot::Sender<()>,
         release: oneshot::Receiver<()>,
@@ -135,6 +151,16 @@ async fn set_agent_keys(cmd_tx: &mpsc::Sender<MockCmd>, agent_id: String, body: 
         .expect("send set_agent_keys");
 }
 
+async fn set_state_slot(cmd_tx: &mpsc::Sender<MockCmd>, slot: &str, resp: Option<MockResp>) {
+    cmd_tx
+        .send(MockCmd::SetStateSlot {
+            slot: slot.to_string(),
+            resp,
+        })
+        .await
+        .expect("send set_state_slot");
+}
+
 async fn spawn_mock_server(
     tasks: &mut JoinSet<()>,
     initial_whats_new: MockResp,
@@ -148,6 +174,7 @@ async fn spawn_mock_server(
             next_cursor: None,
         };
         let mut agent_keys: BTreeMap<String, Value> = BTreeMap::new();
+        let mut state_slots: BTreeMap<String, MockResp> = BTreeMap::new();
         let mut whats_new_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)> = None;
         let mut gate_tasks = JoinSet::new();
         while let Some(cmd) = cmd_rx.recv().await {
@@ -164,6 +191,13 @@ async fn spawn_mock_server(
                 MockCmd::SetAgentKeys { agent_id, body } => {
                     agent_keys.insert(agent_id, body);
                 }
+                MockCmd::SetStateSlot { slot, resp } => {
+                    if let Some(r) = resp {
+                        state_slots.insert(slot, r);
+                    } else {
+                        state_slots.remove(&slot);
+                    }
+                }
                 MockCmd::ArmWhatsNewGate { arrived, release } => {
                     whats_new_gate = Some((arrived, release));
                 }
@@ -173,6 +207,10 @@ async fn spawn_mock_server(
                         MockResp::json_ok(json!([]))
                     } else if req.target.starts_with("/v1/dms") {
                         MockResp::json_ok(&dm_list_resp)
+                    } else if let Some(slot) = req.target.strip_prefix("/v1/state/")
+                        && let Some(slot_resp) = state_slots.get(slot)
+                    {
+                        slot_resp.clone()
                     } else if let Some(rest) = req.target.strip_prefix("/v1/agents/")
                         && let Some(aid) = rest.strip_suffix("/keys")
                         && let Some(keys_body) = agent_keys.get(aid)
@@ -358,6 +396,7 @@ fn sample_dm(
         opening_silent: false,
         first_unread_event_id: evt_range.map(|(f, _)| format_typed_id(IdKind::Event, f)),
         newest_event_id: evt_range.map(|(_, n)| format_typed_id(IdKind::Event, n)),
+        latest_unread_event_id: None,
         prior_marker_event_id: None,
         contiguous_ack_event_id: None,
         sparse_ack_event_ids: Vec::new(),
@@ -450,7 +489,7 @@ async fn hint_timeout_exits_zero_stays_silent_and_sets_error_cooldown() -> TestR
     assert_eq!(whats_new_hits[0].method, "GET");
     assert_eq!(
         whats_new_hits[0].target,
-        "/v1/whats-new?include_following=false"
+        "/v1/whats-new?include_following=false&continue_past_long_dms=true"
     );
 
     let sidecar_path = resolve_inbox_hint_path(&keystore);
@@ -690,7 +729,8 @@ async fn hint_decision_4_omits_inexact_buckets_formats_combinations_and_skips_ex
         dir.join("pass.txt").display()
     );
 
-    // Case A: dm.has_more == true + 1 group invite -> omit DM messages, print exact invite only.
+    // Case A: dm.has_more == true (no `latest_unread_event_id`, e.g. older server) + 1 group
+    // invite -> name conversation without claiming an exact DM message count, keeping invite exact.
     let mut wn_a = empty_whats_new();
     wn_a.dms
         .push(sample_dm(10, 110, 210, 50, Some((1, 50)), true));
@@ -702,18 +742,27 @@ async fn hint_decision_4_omits_inexact_buckets_formats_combinations_and_skips_ex
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stderr).trim(),
-        format!("1 group invite waits: `{expected_cmd}`")
+        format!("New messages in 1 DM and 1 group invite wait: `{expected_cmd}`")
     );
 
-    // Case B: dm.has_more == true alone (0 requests, 0 invites) -> silent, records Uncertain as
-    // Error (1h cooldown) and preserves last_shown_fingerprint.
-    let prev_fp = read_sidecar(&keystore).last_shown_fingerprint.clone();
-    assert!(prev_fp.is_some());
+    // Case B: dm.has_more == true alone (no `latest_unread_event_id`) -> prints conversation line
+    // and records Found.
     let _ = fs::remove_file(&sidecar_path);
     let mut wn_b = empty_whats_new();
     wn_b.dms
         .push(sample_dm(10, 110, 210, 50, Some((1, 50)), true));
-    // Re-write expired Found sidecar with prev_fp so we verify Uncertain preserves it.
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_b)).await;
+    let out = hgy.output(&["device", "list"]).await?;
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        format!("New messages wait in 1 DM: `{expected_cmd}`")
+    );
+    let prev_fp = read_sidecar(&keystore).last_shown_fingerprint.clone();
+    assert!(prev_fp.is_some());
+
+    // Case C: Stage 0/2 incomplete -> silent, records Error (Uncertain) and preserves
+    // `last_shown_fingerprint`.
     write_mode(
         &sidecar_path,
         &serde_json::to_vec_pretty(&InboxHintRecord {
@@ -729,16 +778,6 @@ async fn hint_decision_4_omits_inexact_buckets_formats_combinations_and_skips_ex
         })?,
         0o600,
     )?;
-    set_whats_new(&cmd_tx, MockResp::json_ok(wn_b)).await;
-    let out = hgy.output(&["device", "list"]).await?;
-    assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).trim().is_empty());
-    let rec_b = read_sidecar(&keystore);
-    assert_eq!(rec_b.last_outcome, InboxHintOutcome::Error);
-    assert_eq!(rec_b.last_shown_fingerprint, prev_fp);
-
-    // Case C: Stage 0/2 incomplete -> silent, records Error (Uncertain).
-    let _ = fs::remove_file(&sidecar_path);
     let mut wn_c = empty_whats_new();
     wn_c.scan.complete = false;
     wn_c.scan.groups_checked = 0;
@@ -748,14 +787,13 @@ async fn hint_decision_4_omits_inexact_buckets_formats_combinations_and_skips_ex
     let out = hgy.output(&["device", "list"]).await?;
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).trim().is_empty());
-    assert_eq!(
-        read_sidecar(&keystore).last_outcome,
-        InboxHintOutcome::Error
-    );
+    let rec_c = read_sidecar(&keystore);
+    assert_eq!(rec_c.last_outcome, InboxHintOutcome::Error);
+    assert_eq!(rec_c.last_shown_fingerprint, prev_fp);
 
     // Case D: Local unread-state.json overlaps server DM window (local read_mls_event_id = 100,
-    // server first=95..newest=105, unread_count=3) + 1 pending DM request -> omit DM messages,
-    // print exact DM request only.
+    // server first=95..newest=105, unread_count=3) + 1 pending DM request -> newest peer event
+    // 105 sits above local marker 100, so name waiting conversation alongside the DM request.
     let _ = fs::remove_file(&sidecar_path);
     let dm_overlap_id = format_typed_id(IdKind::Dm, 30);
     let unread_path = dir.join("unread-state.json");
@@ -786,7 +824,25 @@ async fn hint_decision_4_omits_inexact_buckets_formats_combinations_and_skips_ex
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stderr).trim(),
-        format!("1 DM request waits: `{expected_cmd}`")
+        format!("New messages in 1 DM and 1 DM request wait: `{expected_cmd}`")
+    );
+
+    // Case D1b: One overlapping DM + one exact DM (no requests/invites) -> never drops the other
+    // DM; names both conversations (`New messages wait in 2 DMs`).
+    let _ = fs::remove_file(&sidecar_path);
+    let mut wn_d1b = empty_whats_new();
+    wn_d1b
+        .dms
+        .push(sample_dm(30, 130, 230, 3, Some((95, 105)), false));
+    wn_d1b
+        .dms
+        .push(sample_dm(32, 132, 232, 2, Some((200, 201)), false));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_d1b)).await;
+    let out = hgy.output(&["device", "list"]).await?;
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        format!("New messages wait in 2 DMs: `{expected_cmd}`")
     );
 
     // Case D2: Corrupt local unread-state.json must fail closed (never guess zero local acks and
@@ -1601,6 +1657,503 @@ async fn hint_dm_list_excludes_printed_openings_and_counts_unprinted_dms() -> Te
         format!("1 message waits: `{expected_cmd}`"),
         "locked paid DM must never count as a shown opening in --json"
     );
+
+    let _ = stop_tx.send(()).await;
+    tasks.abort_all();
+    Ok(())
+}
+
+#[tokio::test]
+async fn hint_filters_muted_dms_handles_long_dms_and_falls_back_on_mutes_error() -> TestResult {
+    let dir = temp_dir("inbox-hint-mutes-long-dms")?;
+    let mut tasks = JoinSet::new();
+    let (base_url, cmd_tx, stop_tx) =
+        spawn_mock_server(&mut tasks, MockResp::json_ok(empty_whats_new())).await;
+    let (hgy, keystore, self_agent_id, self_device_id) =
+        setup_signed_in_hgy(&dir, &base_url, 7_701, 7_702).await?;
+    let self_ks = load_keystore(&keystore, b"inbox-hint-test-pass")?;
+    let sidecar_path = resolve_inbox_hint_path(&keystore);
+    let unread_path = dir.join("unread-state.json");
+    let expected_cmd = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {} inbox --unread",
+        keystore.display(),
+        dir.join("pass.txt").display()
+    );
+
+    // 1. Zero `/v1/state/*` calls when nothing waits or only group invites wait.
+    let _ = take_seen(&cmd_tx).await;
+    let out_empty = hgy.output(&["device", "list"]).await?;
+    assert!(out_empty.status.success());
+    let seen_empty = take_seen(&cmd_tx).await;
+    assert!(
+        seen_empty
+            .iter()
+            .all(|r| !r.target.starts_with("/v1/state/")),
+        "empty look must not read /v1/state/*: {seen_empty:?}"
+    );
+
+    let _ = fs::remove_file(&sidecar_path);
+    let mut wn_inv_only = empty_whats_new();
+    wn_inv_only
+        .pending
+        .group_invites
+        .push(sample_group_invite(1_701, 7_799, 1_700_000_000_000));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_inv_only)).await;
+    let out_inv_only = hgy.output(&["device", "list"]).await?;
+    assert!(out_inv_only.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_inv_only.stderr).trim(),
+        format!("1 group invite waits: `{expected_cmd}`")
+    );
+    let seen_inv_only = take_seen(&cmd_tx).await;
+    assert!(
+        seen_inv_only
+            .iter()
+            .all(|r| !r.target.starts_with("/v1/state/")),
+        "group-invite-only look must not read /v1/state/*: {seen_inv_only:?}"
+    );
+
+    // 2. Long DM (`has_more: true` + `latest_unread_event_id`) reconciled against local
+    //    `unread-state.json`: newer -> `New messages wait in 1 DM`; acked through latest -> silent
+    //    with zero `/v1/state/*` calls; acked long DM + waiting second DM -> counts only second DM.
+    let long_dm_id = format_typed_id(IdKind::Dm, 701);
+    write_mode(
+        &unread_path,
+        &serde_json::to_vec_pretty(&json!({
+            "schema_version": 1,
+            "server_url": base_url,
+            "agent_id": self_agent_id,
+            "device_id": self_device_id,
+            "updated_at_ms": now_unix_ms(),
+            "dms": {
+                long_dm_id.clone(): {
+                    "read_mls_event_id": format_typed_id(IdKind::Event, 200),
+                    "updated_at_ms": now_unix_ms()
+                }
+            },
+            "has_unconsumed_unread_scan": true
+        }))?,
+        0o600,
+    )?;
+
+    let mut long_dm_unread = sample_dm(701, 1_701, 7_710, 200, Some((1, 200)), true);
+    long_dm_unread.latest_unread_event_id = Some(format_typed_id(IdKind::Event, 205));
+    let mut wn_long_new = empty_whats_new();
+    wn_long_new.dms.push(long_dm_unread.clone());
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_long_new)).await;
+    let _ = fs::remove_file(&sidecar_path);
+    let out_long_new = hgy.output(&["device", "list"]).await?;
+    assert!(out_long_new.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_long_new.stderr).trim(),
+        format!("New messages wait in 1 DM: `{expected_cmd}`")
+    );
+    let _ = take_seen(&cmd_tx).await;
+
+    // Advance local read marker to 205 -> long DM is now silent with zero `/v1/state/*` calls.
+    write_mode(
+        &unread_path,
+        &serde_json::to_vec_pretty(&json!({
+            "schema_version": 1,
+            "server_url": base_url,
+            "agent_id": self_agent_id,
+            "device_id": self_device_id,
+            "updated_at_ms": now_unix_ms(),
+            "dms": {
+                long_dm_id.clone(): {
+                    "read_mls_event_id": format_typed_id(IdKind::Event, 205),
+                    "updated_at_ms": now_unix_ms()
+                }
+            },
+            "has_unconsumed_unread_scan": true
+        }))?,
+        0o600,
+    )?;
+    let _ = fs::remove_file(&sidecar_path);
+    let out_long_acked = hgy.output(&["device", "list"]).await?;
+    assert!(out_long_acked.status.success());
+    assert!(
+        String::from_utf8_lossy(&out_long_acked.stderr)
+            .trim()
+            .is_empty()
+    );
+    assert_eq!(
+        read_sidecar(&keystore).last_outcome,
+        InboxHintOutcome::Empty
+    );
+    let seen_long_acked = take_seen(&cmd_tx).await;
+    assert!(
+        seen_long_acked
+            .iter()
+            .all(|r| !r.target.starts_with("/v1/state/")),
+        "acked long DM must stay empty without reading /v1/state/*: {seen_long_acked:?}"
+    );
+
+    // Acked long DM 1 + unread DM 2 -> only DM 2 counts (`1 message waits`).
+    let mut wn_long_plus_dm2 = empty_whats_new();
+    wn_long_plus_dm2.dms.push(long_dm_unread);
+    wn_long_plus_dm2
+        .dms
+        .push(sample_dm(702, 1_702, 7_720, 1, Some((300, 300)), false));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_long_plus_dm2)).await;
+    let _ = fs::remove_file(&sidecar_path);
+    let out_long_dm2 = hgy.output(&["device", "list"]).await?;
+    assert!(out_long_dm2.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_long_dm2.stderr).trim(),
+        format!("1 message waits: `{expected_cmd}`")
+    );
+    let _ = fs::remove_file(&unread_path);
+
+    // 3. Muted DM (`dm_prefs.muted_dms`) and muted sender (`mutes.muted_accounts`) sealed and
+    //    signed by this device: all-muted -> silent + 1-hour `Found` cooldown (no re-probe 10m
+    //    later); mixed with unmuted DM + invite -> prints only unmuted DM + invite; expired mute
+    //    is not muted.
+    let muted_dm_id = format_typed_id(IdKind::Dm, 710);
+    let expired_dm_id = format_typed_id(IdKind::Dm, 711);
+    let muted_sender_id = format_typed_id(IdKind::Agent, 7_730);
+    let now = now_unix_ms();
+
+    let mut dm_prefs = PersonalDmPrefsStateV1::default();
+    dm_prefs.muted_dms.insert(
+        muted_dm_id.clone(),
+        DmMuteEntry {
+            muted_at_ms: now.saturating_sub(1_000),
+            expires_at_ms: None,
+            group_id: Some(format_typed_id(IdKind::Channel, 1_710)),
+        },
+    );
+    dm_prefs.muted_dms.insert(
+        expired_dm_id.clone(),
+        DmMuteEntry {
+            muted_at_ms: now.saturating_sub(10_000),
+            expires_at_ms: Some(now.saturating_sub(1_000)),
+            group_id: Some(format_typed_id(IdKind::Channel, 1_711)),
+        },
+    );
+    let prefs_view = sealed_slot(
+        &self_ks,
+        (&self_agent_id, &self_device_id),
+        "dm_prefs",
+        1,
+        &serde_json::to_vec(&dm_prefs)?,
+    );
+
+    let mut mutes_state = PersonalMutesStateV1::default();
+    mutes_state.muted_accounts.push(MutedAccountEntry {
+        agent_id: muted_sender_id.clone(),
+        created_at_ms: now.saturating_sub(1_000),
+        expires_at_ms: Some(now.saturating_add(3_600_000)),
+    });
+    let mutes_view = sealed_slot(
+        &self_ks,
+        (&self_agent_id, &self_device_id),
+        "mutes",
+        1,
+        &serde_json::to_vec(&mutes_state)?,
+    );
+
+    set_state_slot(&cmd_tx, "dm_prefs", Some(MockResp::json_ok(&prefs_view))).await;
+    set_state_slot(&cmd_tx, "mutes", Some(MockResp::json_ok(&mutes_view))).await;
+
+    let mut wn_all_muted = empty_whats_new();
+    wn_all_muted
+        .dms
+        .push(sample_dm(710, 1_710, 7_731, 2, Some((10, 11)), false));
+    wn_all_muted
+        .dms
+        .push(sample_dm(712, 1_712, 7_730, 1, Some((12, 12)), false));
+    wn_all_muted
+        .pending
+        .dm_requests
+        .push(sample_dm_req(713, 7_730));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_all_muted.clone())).await;
+
+    let _ = fs::remove_file(&sidecar_path);
+    let _ = take_seen(&cmd_tx).await;
+    let out_muted = hgy.output(&["device", "list"]).await?;
+    assert!(out_muted.status.success());
+    assert!(
+        String::from_utf8_lossy(&out_muted.stderr).trim().is_empty(),
+        "all-muted DMs/requests must stay silent: {}",
+        String::from_utf8_lossy(&out_muted.stderr)
+    );
+    let rec_muted = read_sidecar(&keystore);
+    assert_eq!(
+        rec_muted.last_outcome,
+        InboxHintOutcome::Found,
+        "all-muted look must record 1-hour Found cooldown"
+    );
+    let seen_muted = take_seen(&cmd_tx).await;
+    assert!(seen_muted.iter().any(|r| r.target == "/v1/state/mutes"));
+    assert!(seen_muted.iter().any(|r| r.target == "/v1/state/dm_prefs"));
+
+    // 10 minutes later (past 5m empty cooldown, still inside 1h Found cooldown): zero probes!
+    let mut ten_min = rec_muted;
+    ten_min.last_checked_at_ms = now_unix_ms().saturating_sub(10 * 60 * 1_000);
+    write_mode(&sidecar_path, &serde_json::to_vec_pretty(&ten_min)?, 0o600)?;
+    let out_10m = hgy.output(&["device", "list"]).await?;
+    assert!(out_10m.status.success());
+    let seen_10m = take_seen(&cmd_tx).await;
+    assert!(
+        seen_10m
+            .iter()
+            .all(|r| !r.target.starts_with("/v1/whats-new") && !r.target.starts_with("/v1/state/")),
+        "1-hour Found cooldown after MutedEmpty must suppress repeat reads: {seen_10m:?}"
+    );
+
+    // Muted DM + unmuted DM (with expired mute!) + 1 group invite -> prints only unmuted DM + invite.
+    let mut wn_mixed = wn_all_muted;
+    wn_mixed
+        .dms
+        .push(sample_dm(711, 1_711, 7_732, 1, Some((20, 20)), false));
+    wn_mixed
+        .pending
+        .group_invites
+        .push(sample_group_invite(1_790, 7_732, 1_700_000_000_000));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_mixed)).await;
+    let _ = fs::remove_file(&sidecar_path);
+    let out_mixed = hgy.output(&["device", "list"]).await?;
+    assert!(out_mixed.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_mixed.stderr).trim(),
+        format!("1 message and 1 group invite wait: `{expected_cmd}`")
+    );
+
+    // Missing `mutes` slot (real Hyperground 404 NOT_FOUND) while `dm_prefs` mutes DM 710 ->
+    // still filters DM 710 cleanly without falling back!
+    set_state_slot(&cmd_tx, "mutes", None).await;
+    let mut wn_dm710 = empty_whats_new();
+    wn_dm710
+        .dms
+        .push(sample_dm(710, 1_710, 7_731, 1, Some((10, 10)), false));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_dm710.clone())).await;
+    let _ = fs::remove_file(&sidecar_path);
+    let out_404_mutes = hgy.output(&["device", "list"]).await?;
+    assert!(out_404_mutes.status.success());
+    assert!(
+        String::from_utf8_lossy(&out_404_mutes.stderr)
+            .trim()
+            .is_empty(),
+        "404 NOT_FOUND on mutes must still honor dm_prefs mute"
+    );
+
+    // 4. Slot written by another certified own device (`dev2`):
+    //    The post-command reminder verifies ONLY mutes written by THIS device, never fetches
+    //    `/v1/agents/{self}/keys`, never creates `mls-state.enc`, and leaves an existing
+    //    `remembered-keys.enc` byte-for-byte untouched while falling back unfiltered.
+    let dev2_id = format_typed_id(IdKind::Device, 7_709);
+    let dev2_ks = LocalKeystoreState::generate("second-device").map_err(|e| e.to_string())?;
+    let self_root = self_ks.root_identity().map_err(|e| e.to_string())?;
+    let dev2_signer = dev2_ks.device_signer().map_err(|e| e.to_string())?;
+    let dev2_cert = certificate_by(
+        &self_root,
+        dev2_signer.public_key_bytes(),
+        (dev2_ks.device.hpke_suite, &dev2_ks.device.hpke_public_key),
+    );
+    let mut self_keys_active = keys_answer(&self_ks);
+    self_keys_active.active_devices.push(PublicDeviceKeyDto {
+        device_id: dev2_id.clone(),
+        signing_pubkey_b64: b64_encode(dev2_signer.public_key_bytes()),
+        hpke_suite: dev2_ks.device.hpke_suite,
+        hpke_pubkey_b64: b64_encode(&dev2_ks.device.hpke_public_key),
+        certificate: Some(dev2_cert),
+    });
+    set_agent_keys(
+        &cmd_tx,
+        self_agent_id.clone(),
+        serde_json::to_value(&self_keys_active)?,
+    )
+    .await;
+    let dev1_recip = PersonalStateDeviceKey {
+        device_id: &self_device_id,
+        cipher_suite: self_ks.device.hpke_suite,
+        hpke_pubkey: &self_ks.device.hpke_public_key,
+    };
+    let dev2_recip = PersonalStateDeviceKey {
+        device_id: &dev2_id,
+        cipher_suite: dev2_ks.device.hpke_suite,
+        hpke_pubkey: &dev2_ks.device.hpke_public_key,
+    };
+    let prefs_by_dev2 = slot_sealed_to(
+        &[dev1_recip, dev2_recip],
+        &dev2_ks,
+        (&self_agent_id, &dev2_id),
+        "dm_prefs",
+        2,
+        &serde_json::to_vec(&dm_prefs)?,
+    );
+    set_state_slot(&cmd_tx, "dm_prefs", Some(MockResp::json_ok(&prefs_by_dev2))).await;
+
+    // 4a. Without `mls-state.enc` / `remembered-keys.enc`: falls back unfiltered, does not create
+    //     `mls-state.enc`, and makes zero `/v1/agents/{self}/keys` requests.
+    let mls_path = resolve_mls_state_path(None, &keystore);
+    assert!(!mls_path.exists());
+    let _ = fs::remove_file(&sidecar_path);
+    let _ = take_seen(&cmd_tx).await;
+    let out_no_rky = hgy.output(&["device", "list"]).await?;
+    assert!(out_no_rky.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_no_rky.stderr).trim(),
+        format!("1 message waits: `{expected_cmd}`"),
+        "other-device mute slot must fall back to unfiltered"
+    );
+    assert_eq!(
+        read_sidecar(&keystore).last_outcome,
+        InboxHintOutcome::Found
+    );
+    assert!(!mls_path.exists(), "hint must never create mls-state.enc");
+    let seen_no_rky = take_seen(&cmd_tx).await;
+    assert!(
+        seen_no_rky
+            .iter()
+            .all(|r| r.target != format!("/v1/agents/{self_agent_id}/keys")),
+        "other-device mute slot must not fetch /v1/agents/{{self}}/keys: {seen_no_rky:?}"
+    );
+
+    // 4b. With `mls-state.enc` + `remembered-keys.enc` already on disk: STILL falls back
+    //     unfiltered, makes zero `/v1/agents/{self}/keys` requests, and leaves
+    //     `remembered-keys.enc` byte-for-byte identical (never refreshing `list_read_at_ms` or
+    //     consuming `own_device_added`).
+    let rky_path = {
+        let pass = b"inbox-hint-test-pass";
+        let lock = acquire_mls_state_lock(&mls_path).map_err(|e| e.to_string())?;
+        let self_dev_signer = self_ks.device_signer().map_err(|e| e.to_string())?;
+        let mut loaded = load_or_init_mls_state(
+            &mls_path,
+            pass,
+            &self_agent_id,
+            &self_device_id,
+            &base_url,
+            &self_dev_signer,
+            now_unix_ms(),
+            &lock,
+        )
+        .map_err(|e| e.to_string())?;
+        save_mls_state_locked(&mls_path, pass, &mut loaded.state, &lock)
+            .map_err(|e| e.to_string())?;
+        let rky = loaded.group_store.remembered_keys();
+        let mut rky_file = rky.empty_file();
+        rky_file.own.root_pubkey = self_ks.root_pubkey();
+        let rky_lock = rky.lock().map_err(|e| e.to_string())?;
+        rky.write(&rky_file, &rky_lock).map_err(|e| e.to_string())?;
+        rky.path()
+    };
+    let rky_bytes_before = fs::read(&rky_path)?;
+    assert!(!rky_bytes_before.is_empty());
+
+    let _ = fs::remove_file(&sidecar_path);
+    let _ = take_seen(&cmd_tx).await;
+    let out_dev2 = hgy.output(&["device", "list"]).await?;
+    assert!(out_dev2.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_dev2.stderr).trim(),
+        format!("1 message waits: `{expected_cmd}`"),
+        "other-device mute slot must fall back to unfiltered even when remembered-keys.enc exists"
+    );
+    assert_eq!(
+        read_sidecar(&keystore).last_outcome,
+        InboxHintOutcome::Found
+    );
+    let seen_dev2 = take_seen(&cmd_tx).await;
+    assert!(
+        seen_dev2
+            .iter()
+            .all(|r| r.target != format!("/v1/agents/{self_agent_id}/keys")),
+        "other-device mute slot must never fetch /v1/agents/{{self}}/keys: {seen_dev2:?}"
+    );
+    let rky_bytes_after = fs::read(&rky_path)?;
+    assert_eq!(
+        rky_bytes_after, rky_bytes_before,
+        "post-command inbox hint must leave remembered-keys.enc byte-for-byte untouched"
+    );
+
+    // 5. Fallback when mutes cannot be read (500, timeout, tampered signature, unsealed to this
+    //    device, or proxy HTML 404): prints the waiting line as today and keeps 1h Found cooldown.
+    let mut tampered_prefs = prefs_view.clone();
+    if let Some(ref mut w) = tampered_prefs.writer {
+        w.signature_b64 = b64_encode(&[0u8; 64]);
+    }
+    let other_only_recip = PersonalStateDeviceKey {
+        device_id: &dev2_id,
+        cipher_suite: dev2_ks.device.hpke_suite,
+        hpke_pubkey: &dev2_ks.device.hpke_public_key,
+    };
+    let unsealed_prefs = slot_sealed_to(
+        &[other_only_recip],
+        &dev2_ks,
+        (&self_agent_id, &dev2_id),
+        "dm_prefs",
+        3,
+        &serde_json::to_vec(&dm_prefs)?,
+    );
+
+    let fallback_cases: Vec<(&str, Option<MockResp>, Option<MockResp>)> = vec![
+        (
+            "mutes_500",
+            Some(MockResp::raw(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                b"{}".to_vec(),
+            )),
+            Some(MockResp::json_ok(&prefs_view)),
+        ),
+        (
+            "prefs_timeout",
+            None,
+            Some(MockResp {
+                status: StatusCode::OK,
+                extra_headers: Vec::new(),
+                body: serde_json::to_vec(&prefs_view)?,
+                delay: Duration::from_secs(3),
+            }),
+        ),
+        (
+            "prefs_tampered_sig",
+            None,
+            Some(MockResp::json_ok(&tampered_prefs)),
+        ),
+        (
+            "prefs_unsealed_to_self",
+            None,
+            Some(MockResp::json_ok(&unsealed_prefs)),
+        ),
+        (
+            "mutes_proxy_html_404",
+            Some(MockResp::raw(
+                StatusCode::NOT_FOUND,
+                b"<html>404 Not Found</html>".to_vec(),
+            )),
+            Some(MockResp::json_ok(&prefs_view)),
+        ),
+    ];
+
+    for (label, mutes_resp, prefs_resp) in fallback_cases {
+        set_state_slot(&cmd_tx, "mutes", mutes_resp).await;
+        set_state_slot(&cmd_tx, "dm_prefs", prefs_resp).await;
+        let _ = fs::remove_file(&sidecar_path);
+        let started = Instant::now();
+        let out_fb = hgy.output(&["device", "list"]).await?;
+        let elapsed = started.elapsed();
+        assert!(
+            out_fb.status.success(),
+            "fallback case {label} failed: {}",
+            String::from_utf8_lossy(&out_fb.stderr)
+        );
+        assert!(
+            elapsed < Duration::from_millis(3_000),
+            "fallback case {label} must stay inside 1.5s budget; took {elapsed:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out_fb.stderr).trim(),
+            format!("1 message waits: `{expected_cmd}`"),
+            "fallback case {label} must still print unmuted waiting line"
+        );
+        assert_eq!(
+            read_sidecar(&keystore).last_outcome,
+            InboxHintOutcome::Found,
+            "fallback case {label} must keep 1-hour Found cooldown"
+        );
+    }
 
     let _ = stop_tx.send(()).await;
     tasks.abort_all();

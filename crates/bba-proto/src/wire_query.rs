@@ -171,6 +171,11 @@ pub struct WhatsNewQuery {
     /// `scan.next_cursor` (max 4 KiB).
     #[serde(default)]
     pub cursor: Option<String>,
+    /// When `true`, a DM whose forward scan hits the per-stream cap runs a bounded reverse scan
+    /// for `latest_unread_event_id` and continues scanning remaining DMs and invites within the
+    /// shared scan budget instead of pausing Stage 0 mid-DM (default `false`).
+    #[serde(default)]
+    pub continue_past_long_dms: Option<bool>,
 }
 
 /// `GET /v1/inbox/markers`: list or point-lookup the caller's per-agent unread markers.

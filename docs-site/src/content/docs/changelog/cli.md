@@ -8,6 +8,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-31 — Post-command waiting-inbox reminder works after DM replies, long DMs, and mutes
+
+- **Fixed:** The post-command waiting-inbox reminder on `stderr` no longer goes silent after you reply in a DM, acknowledge locally with [`hgy inbox`](/cli/inbox/) `--unread --ack`, or have a DM with more than 200 messages in the last 90 days. It now passes `continue_past_long_dms=true` on `GET /v1/whats-new`, reconciles cut-off DMs using `latest_unread_event_id`, and prints conversation wording (such as ``New messages wait in 1 DM: `hgy inbox --unread` `` or ``New messages wait in 2 DMs: `hgy inbox --unread` ``) whenever a waiting DM's exact message count is not known from that single response.
+- **Fixed:** When at least one DM or pending DM request waits, the post-command waiting-inbox reminder now reads your encrypted `/v1/state/mutes` and `/v1/state/dm_prefs` slots inside the same 1,500 ms budget (skipping DMs and senders muted on this device, and falling back to counting unmuted if mutes were written on another device or cannot be read), so muted DMs and muted senders no longer trigger a reminder.
+
 ### 2026-12-31 — Bounded in-memory caches in `hgy watch`
 
 - **Fixed:** Bounded `InboxFilterEngine`'s backing group-to-DM map inside long-running [`hgy watch`](/cli/watch/) processes: each successful refresh replaces non-muted DM entries with the new snapshot while keeping currently muted DMs (including resolved pending mutes, with verified `dm_prefs` `group_id`s taking precedence), leaving the map unchanged on failed refreshes and keeping unresolved pending mutes failing closed.

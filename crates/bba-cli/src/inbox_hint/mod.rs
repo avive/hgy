@@ -1,18 +1,26 @@
 //! Best-effort post-command waiting-inbox hint on `stderr`.
 //!
-//! After a signed-in `hgy` command succeeds, checks `GET /v1/whats-new?include_following=false`
-//! at most once per cooldown window (5 minutes after an empty look; 1 hour after a non-empty look,
-//! an error/timeout, or an explicit `hgy inbox` visit) using the command's already-authenticated
-//! Bearer token and warm HTTP client.
+//! After a signed-in `hgy` command succeeds, checks
+//! `GET /v1/whats-new?include_following=false&continue_past_long_dms=true` at most once per
+//! cooldown window (5 minutes after an empty look; 1 hour after a non-empty look, a muted-only
+//! look, an error/timeout, or an explicit `hgy inbox` visit) using the command's already-
+//! authenticated Bearer token and warm HTTP client.
 //!
 //! Counts strictly three buckets — open DM messages, pending DM requests, and pending group
 //! invites — excluding the conversation or list that the current command itself just showed or
-//! wrote to, and reconciling read-only against local `unread-state.json`. Whenever an exact count
-//! for a bucket cannot be proved from that single request, that bucket is left out rather than
-//! printing a wrong number. Output carries counts only (zero usernames, IDs, or peer text), never
-//! modifies `stdout`, never changes exit codes, never retries, spawns no detached tasks, and
-//! stays silent on every error or timeout (`1,500 ms` hard cap).
+//! wrote to, reconciling read-only against local `unread-state.json`, and (only when at least one
+//! candidate DM or DM request waits) filtering out DMs and senders muted on this device via
+//! encrypted `/v1/state/mutes` and `/v1/state/dm_prefs` inside the same `1,500 ms` total
+//! wall-clock budget (falling back to the unmuted line if mutes were written on another device or
+//! cannot be read, without fetching `/v1/agents/{self}/keys` or touching `remembered-keys.enc`).
+//! When an exact message count for a waiting DM cannot be proved (after local replies/`--ack` or
+//! on a long DM past the server's per-stream cap), the line names waiting conversations instead of
+//! dropping other DMs. Output carries counts only (zero usernames, IDs, or peer text), never
+//! modifies `stdout`, never changes exit codes, never retries, spawns no detached tasks, and stays
+//! silent on `/v1/whats-new` errors or timeouts (falling back to the unmuted line if only mutes
+//! cannot be read).
 
+mod mutes;
 mod sidecar;
 
 pub use sidecar::{
@@ -20,6 +28,7 @@ pub use sidecar::{
     MAX_INBOX_HINT_FILE_BYTES, resolve_inbox_hint_path, wipe_inbox_hint_if_owned,
 };
 
+use self::mutes::{HintMutesFilter, load_hint_mutes_bounded};
 use self::sidecar::{
     ClaimCheckOutcome, claim_check_before_http_blocking, commit_claimed_record_blocking,
     record_inbox_visited_blocking, should_remind_identical,
@@ -39,24 +48,28 @@ use lexopt::prelude::*;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-/// Strict wall-clock budget for the single `GET /v1/whats-new` check (no retries).
+/// Strict total wall-clock budget for the post-command hint (`GET /v1/whats-new` plus optional
+/// `/v1/state/mutes` and `/v1/state/dm_prefs` reads; zero retries).
 const WHATS_NEW_TIMEOUT: Duration = Duration::from_millis(1_500);
-/// Hard response-body cap for the hint probe (`512 KiB`).
-const MAX_WHATS_NEW_HINT_BYTES: usize = 512 * 1024;
-/// Single read-only, non-consuming triage path excluding `following`.
-const WHATS_NEW_HINT_PATH: &str = "/v1/whats-new?include_following=false";
+/// Hard response-body cap for each hint probe response (`512 KiB`).
+pub(super) const MAX_WHATS_NEW_HINT_BYTES: usize = 512 * 1024;
+/// Single read-only, non-consuming triage path excluding `following` and continuing past long DMs.
+const WHATS_NEW_HINT_PATH: &str =
+    "/v1/whats-new?include_following=false&continue_past_long_dms=true";
 
-/// Authenticated identity and Bearer token captured from a `2xx` authenticated request during this
-/// CLI invocation so the post-command hint never re-opens the keystore or re-prompts for a
-/// passphrase.
+/// Authenticated identity, Bearer token, and read-only slot-open keys captured from a `2xx`
+/// authenticated request during this CLI invocation so the post-command hint never re-opens the
+/// keystore, never retains `signing_seed`, and never re-prompts for a passphrase.
 pub(crate) struct AuthedSessionRecord {
     pub(crate) origin: String,
     pub(crate) agent_id: String,
     pub(crate) device_id: String,
     pub(crate) bearer_token: Zeroizing<String>,
+    pub(crate) hpke_private_key: Zeroizing<Vec<u8>>,
+    pub(crate) own_signing_pubkey: Option<Vec<u8>>,
 }
 
 /// DMs whose opening text or request row `hgy dm list` printed to `stdout`.
@@ -95,6 +108,8 @@ impl InvocationInboxHintTracker {
                 agent_id: agent_id.to_string(),
                 device_id: device_id.to_string(),
                 bearer_token: Zeroizing::new(bearer.to_string()),
+                hpke_private_key: Zeroizing::new(ks.device.hpke_private_key.clone()),
+                own_signing_pubkey: ks.cached_device_signing_pubkey().map(ToOwned::to_owned),
             });
         }
         if let Some(dm_id) = extract_touched_dm_id_from_path(path_and_query) {
@@ -343,8 +358,25 @@ enum WaitingEval {
     /// Zero items remained only because the current command excluded one or more waiting items;
     /// keep the prior 24-hour deduplication fingerprint and timestamp intact.
     FilteredEmpty,
+    /// One or more candidate DMs or DM requests waited, and encrypted mutes filtered out all of
+    /// them (with zero waiting group invites): stay silent and record a 1-hour `Found` cooldown
+    /// so `/v1/state/mutes` and `/v1/state/dm_prefs` are read at most once an hour.
+    MutedEmpty,
     Uncertain,
     Waiting(WaitingSummary),
+}
+
+struct SummarizedWaiting {
+    eval: WaitingEval,
+    /// `true` when Stage 0..2 completed and at least one non-excluded open DM or pending DM
+    /// request is waiting, warranting a bounded read of `/v1/state/mutes` and `/v1/state/dm_prefs`.
+    has_dm_or_request_candidates: bool,
+}
+
+enum DmCmgWait {
+    None,
+    Exact(usize),
+    Inexact { newest_id: String },
 }
 
 fn encode_lower_hex(bytes: &[u8]) -> String {
@@ -357,19 +389,65 @@ fn encode_lower_hex(bytes: &[u8]) -> String {
     out
 }
 
+fn format_cmd_suffix(inbox_cmd: Option<&str>) -> String {
+    match inbox_cmd {
+        Some(cmd) => format!("`{cmd}`"),
+        None => "run `hgy inbox --unread` with the same flags".to_string(),
+    }
+}
+
 /// Format strictly numeric buckets with static English nouns and zero peer text, names, or IDs.
+/// When `inexact_dms > 0`, reports waiting conversations (`New messages wait in N DMs`) rather
+/// than a potentially wrong message count or dropping other DMs.
 fn format_waiting_line(
-    messages: usize,
+    exact_messages: usize,
+    exact_dms: usize,
+    inexact_dms: usize,
     dm_requests: usize,
     group_invites: usize,
     inbox_cmd: Option<&str>,
 ) -> Option<String> {
+    let suffix = format_cmd_suffix(inbox_cmd);
+    if inexact_dms > 0 {
+        let total_dms = exact_dms.saturating_add(inexact_dms);
+        let dm_word = if total_dms == 1 {
+            "1 DM".to_string()
+        } else {
+            format!("{total_dms} DMs")
+        };
+        if dm_requests == 0 && group_invites == 0 {
+            return Some(format!("New messages wait in {dm_word}: {suffix}"));
+        }
+        let mut parts: Vec<String> = Vec::with_capacity(3);
+        parts.push(format!("New messages in {dm_word}"));
+        if dm_requests > 0 {
+            parts.push(if dm_requests == 1 {
+                "1 DM request".to_string()
+            } else {
+                format!("{dm_requests} DM requests")
+            });
+        }
+        if group_invites > 0 {
+            parts.push(if group_invites == 1 {
+                "1 group invite".to_string()
+            } else {
+                format!("{group_invites} group invites")
+            });
+        }
+        let joined = match parts.as_slice() {
+            [a, b] => format!("{a} and {b}"),
+            [a, b, c] => format!("{a}, {b} and {c}"),
+            _ => return None,
+        };
+        return Some(format!("{joined} wait: {suffix}"));
+    }
+
     let mut parts: Vec<String> = Vec::with_capacity(3);
-    if messages > 0 {
-        parts.push(if messages == 1 {
+    if exact_messages > 0 {
+        parts.push(if exact_messages == 1 {
             "1 message".to_string()
         } else {
-            format!("{messages} messages")
+            format!("{exact_messages} messages")
         });
     }
     if dm_requests > 0 {
@@ -386,7 +464,7 @@ fn format_waiting_line(
             format!("{group_invites} group invites")
         });
     }
-    let total = messages
+    let total = exact_messages
         .saturating_add(dm_requests)
         .saturating_add(group_invites);
     let verb = if total == 1 { "waits" } else { "wait" };
@@ -397,24 +475,20 @@ fn format_waiting_line(
         [a, b, c] => format!("{a}, {b} and {c}"),
         _ => return None,
     };
-    match inbox_cmd {
-        Some(cmd) => Some(format!("{joined} {verb}: `{cmd}`")),
-        None => Some(format!(
-            "{joined} {verb}: run `hgy inbox --unread` with the same flags"
-        )),
-    }
+    Some(format!("{joined} {verb}: {suffix}"))
 }
 
-/// Compute exact counts across the three allowed buckets (open DM messages, pending DM requests,
-/// and pending group invites), excluding conversations/lists shown or written by the current
-/// command and reconciling against local `unread-state.json`. Leaves out any bucket whose exact
-/// count cannot be proved from this single `GET /v1/whats-new` response.
+/// Evaluate the three allowed buckets (open DM messages, pending DM requests, and pending group
+/// invites), excluding conversations/lists shown or written by the current command, reconciling
+/// against local `unread-state.json`, and optionally filtering muted DMs / muted senders.
 fn summarize_waiting(
     resp: &WhatsNewResponseDto,
     unread: Option<&UnreadStateFile>,
     excl: &ConversationExclusions,
+    mutes: Option<&HintMutesFilter>,
+    now_ms: u64,
     inbox_cmd: Option<&str>,
-) -> WaitingEval {
+) -> SummarizedWaiting {
     // Stage 0 (DMs + pending DM requests) and Stage 2 (pending group invites) always complete
     // before Stage 3 (groups) starts. If the response paused before Stage 3 started, fail closed
     // rather than printing an incomplete count.
@@ -424,13 +498,19 @@ fn summarize_waiting(
                 || !resp.groups.is_empty()
                 || resp.scan.groups_total.is_some()));
     if !stages_0_to_2_complete {
-        return WaitingEval::Uncertain;
+        return SummarizedWaiting {
+            eval: WaitingEval::Uncertain,
+            has_dm_or_request_candidates: false,
+        };
     }
 
-    let mut dm_messages_exact = true;
-    let mut dm_messages_total = 0usize;
-    let mut dm_fp_tokens: Vec<String> = Vec::new();
+    let mut exact_messages_total = 0usize;
+    let mut exact_dm_count = 0usize;
+    let mut inexact_dm_count = 0usize;
+    let mut fp_tokens: Vec<String> = Vec::new();
     let mut excluded_any_waiting = false;
+    let mut muted_any_waiting = false;
+    let mut has_dm_or_request_candidates = false;
 
     for dm in &resp.dms {
         let local = unread.and_then(|u| u.dms.get(&dm.dm_id));
@@ -448,78 +528,126 @@ fn summarize_waiting(
             .unread_count
             .saturating_sub(usize::from(dm.opening_unread));
 
-        let cmg_exact = if server_cmg_count == 0 {
-            Some(0)
-        } else if dm.has_more {
-            None
-        } else {
-            let local_read_raw = local
-                .and_then(|l| l.read_mls_event_id.as_deref())
-                .and_then(event_id_raw)
-                .unwrap_or(0);
-            let local_sparse: BTreeSet<u64> = local
-                .map(|l| {
-                    l.acked_mls_event_ids
-                        .iter()
-                        .filter_map(|id| event_id_raw(id))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if local_read_raw == 0 && local_sparse.is_empty() {
-                Some(server_cmg_count)
-            } else {
-                let first_raw = dm.first_unread_event_id.as_deref().and_then(event_id_raw);
-                let newest_raw = dm.newest_event_id.as_deref().and_then(event_id_raw);
-                let all_acked = newest_raw.is_some_and(|n| n <= local_read_raw)
-                    || (first_raw.is_some()
-                        && first_raw == newest_raw
-                        && newest_raw.is_some_and(|n| local_sparse.contains(&n)));
-                if all_acked {
-                    Some(0)
-                } else if first_raw.is_some_and(|f| {
-                    f > local_read_raw && !local_sparse.iter().any(|&acked| acked >= f)
-                }) {
-                    Some(server_cmg_count)
+        let local_read_raw = local
+            .and_then(|l| l.read_mls_event_id.as_deref())
+            .and_then(event_id_raw)
+            .unwrap_or(0);
+        let local_sparse: BTreeSet<u64> = local
+            .map(|l| {
+                l.acked_mls_event_ids
+                    .iter()
+                    .filter_map(|id| event_id_raw(id))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let first_raw = dm.first_unread_event_id.as_deref().and_then(event_id_raw);
+        let newest_raw = dm.newest_event_id.as_deref().and_then(event_id_raw);
+        let latest_raw = dm.latest_unread_event_id.as_deref().and_then(event_id_raw);
+
+        let cmg_wait = if dm.has_more {
+            if let Some(lat) = latest_raw {
+                if lat <= local_read_raw {
+                    DmCmgWait::None
+                } else if local_sparse.contains(&lat) {
+                    if newest_raw.is_some_and(|n| n > local_read_raw && !local_sparse.contains(&n))
+                    {
+                        DmCmgWait::Inexact {
+                            newest_id: dm.newest_event_id.clone().unwrap_or_default(),
+                        }
+                    } else {
+                        DmCmgWait::None
+                    }
                 } else {
-                    None
+                    DmCmgWait::Inexact {
+                        newest_id: dm.latest_unread_event_id.clone().unwrap_or_default(),
+                    }
                 }
+            } else {
+                // Older server (no `latest_unread_event_id`) or reverse scan hit its tail cap:
+                // treat the truncated DM as waiting without an exact message count.
+                DmCmgWait::Inexact {
+                    newest_id: dm.newest_event_id.clone().unwrap_or_default(),
+                }
+            }
+        } else if server_cmg_count == 0 {
+            DmCmgWait::None
+        } else if local_read_raw == 0 && local_sparse.is_empty() {
+            DmCmgWait::Exact(server_cmg_count)
+        } else {
+            let all_acked = newest_raw.is_some_and(|n| n <= local_read_raw)
+                || (first_raw.is_some()
+                    && first_raw == newest_raw
+                    && newest_raw.is_some_and(|n| local_sparse.contains(&n)));
+            if all_acked {
+                DmCmgWait::None
+            } else if first_raw.is_some_and(|f| {
+                f > local_read_raw && !local_sparse.iter().any(|&acked| acked >= f)
+            }) {
+                DmCmgWait::Exact(server_cmg_count)
+            } else if newest_raw.is_some_and(|n| n > local_read_raw && !local_sparse.contains(&n))
+                || first_raw.is_some_and(|f| f > local_read_raw && !local_sparse.contains(&f))
+            {
+                // Server's unread window overlaps local markers (e.g. after an own reply or local
+                // `--ack`), and at least one peer message sits unacked above local markers: count
+                // this DM as waiting without claiming an exact message count.
+                DmCmgWait::Inexact {
+                    newest_id: dm.newest_event_id.clone().unwrap_or_default(),
+                }
+            } else {
+                DmCmgWait::None
             }
         };
 
+        let raw_dm_waiting = raw_opening_count > 0 || !matches!(cmg_wait, DmCmgWait::None);
         if excl.excludes_dm(&dm.dm_id, &dm.group_id) {
-            if raw_opening_count > 0 || cmg_exact != Some(0) {
+            if raw_dm_waiting {
                 excluded_any_waiting = true;
             }
             continue;
         }
+        let dm_waiting = opening_count > 0 || !matches!(cmg_wait, DmCmgWait::None);
+        if !dm_waiting {
+            continue;
+        }
+        if mutes.is_some_and(|f| f.is_dm_muted(&dm.dm_id, &dm.peer_agent_id, now_ms)) {
+            muted_any_waiting = true;
+            continue;
+        }
 
-        match cmg_exact {
-            Some(cmg_n) => {
-                let dm_n = cmg_n.saturating_add(opening_count);
-                if dm_n > 0 {
-                    dm_messages_total = dm_messages_total.saturating_add(dm_n);
-                    dm_fp_tokens.push(format!(
-                        "dm:{}:{}:{}:{}",
-                        dm.dm_id,
-                        opening_count,
-                        dm.newest_event_id.as_deref().unwrap_or(""),
-                        dm_n
-                    ));
-                }
+        has_dm_or_request_candidates = true;
+        match cmg_wait {
+            DmCmgWait::None => {
+                exact_dm_count = exact_dm_count.saturating_add(1);
+                exact_messages_total = exact_messages_total.saturating_add(opening_count);
+                fp_tokens.push(format!(
+                    "dm:{}:{}:{}:{}",
+                    dm.dm_id,
+                    opening_count,
+                    dm.newest_event_id.as_deref().unwrap_or(""),
+                    opening_count
+                ));
             }
-            None => {
-                dm_messages_exact = false;
+            DmCmgWait::Exact(cmg_n) => {
+                let dm_n = cmg_n.saturating_add(opening_count);
+                exact_dm_count = exact_dm_count.saturating_add(1);
+                exact_messages_total = exact_messages_total.saturating_add(dm_n);
+                fp_tokens.push(format!(
+                    "dm:{}:{}:{}:{}",
+                    dm.dm_id,
+                    opening_count,
+                    dm.newest_event_id.as_deref().unwrap_or(""),
+                    dm_n
+                ));
+            }
+            DmCmgWait::Inexact { newest_id } => {
+                inexact_dm_count = inexact_dm_count.saturating_add(1);
+                fp_tokens.push(format!(
+                    "dm_inexact:{}:{}:{}:{}",
+                    dm.dm_id, opening_count, newest_id, dm.has_more
+                ));
             }
         }
     }
-
-    let mut fp_tokens: Vec<String> = Vec::new();
-    let messages_count = if dm_messages_exact {
-        fp_tokens.extend(dm_fp_tokens);
-        dm_messages_total
-    } else {
-        0
-    };
 
     let mut dm_requests_count = 0usize;
     for req in &resp.pending.dm_requests {
@@ -530,6 +658,12 @@ fn summarize_waiting(
             excluded_any_waiting = true;
             continue;
         }
+        if mutes.is_some_and(|f| f.is_dm_request_muted(&req.dm_id, &req.initiator_agent_id, now_ms))
+        {
+            muted_any_waiting = true;
+            continue;
+        }
+        has_dm_or_request_candidates = true;
         dm_requests_count = dm_requests_count.saturating_add(1);
         fp_tokens.push(format!("dm_req:{}", req.dm_id));
     }
@@ -553,26 +687,35 @@ fn summarize_waiting(
     }
 
     let Some(line) = format_waiting_line(
-        messages_count,
+        exact_messages_total,
+        exact_dm_count,
+        inexact_dm_count,
         dm_requests_count,
         group_invites_count,
         inbox_cmd,
     ) else {
-        return if !dm_messages_exact {
-            WaitingEval::Uncertain
+        let eval = if muted_any_waiting {
+            WaitingEval::MutedEmpty
         } else if excluded_any_waiting {
             WaitingEval::FilteredEmpty
         } else {
             WaitingEval::Empty
         };
+        return SummarizedWaiting {
+            eval,
+            has_dm_or_request_candidates,
+        };
     };
     fp_tokens.sort();
     let digest = sha384(fp_tokens.join("\n").as_bytes());
-    WaitingEval::Waiting(WaitingSummary {
-        line,
-        hint_cmd: inbox_cmd.map(str::to_owned),
-        fingerprint: encode_lower_hex(&digest),
-    })
+    SummarizedWaiting {
+        eval: WaitingEval::Waiting(WaitingSummary {
+            line,
+            hint_cmd: inbox_cmd.map(str::to_owned),
+            fingerprint: encode_lower_hex(&digest),
+        }),
+        has_dm_or_request_candidates,
+    }
 }
 
 /// Run the best-effort post-command waiting-inbox check after a command succeeded (`Ok(false)`).
@@ -649,6 +792,7 @@ pub(crate) async fn after_successful_command(opts: &GlobalOpts, cmd: &HintComman
         return;
     };
 
+    let deadline = Instant::now() + WHATS_NEW_TIMEOUT;
     let client = BbaHttpClient::from_opts(opts);
     let Ok(raw_bytes) = client
         .get_bytes_once_bounded(
@@ -666,12 +810,54 @@ pub(crate) async fn after_successful_command(opts: &GlobalOpts, cmd: &HintComman
 
     let excl = cmd.build_exclusions(&opts.inbox_hint_tracker);
     let globals_input = SafeCommandGlobalsInput::from_opts(opts);
-    let emit_payload = run_blocking("reconcile and commit inbox hint", move || {
+    let excl_for_pre = excl.clone();
+    let pre = run_blocking("decode whats-new and format inbox hint", move || {
         let Ok(resp) = serde_json::from_slice::<WhatsNewResponseDto>(&raw_bytes) else {
             return Ok(None);
         };
         let inbox_cmd = globals_input.format_command_blocking("inbox --unread");
-        let eval = summarize_waiting(&resp, unread.as_deref(), &excl, inbox_cmd.as_deref());
+        let summary = summarize_waiting(
+            &resp,
+            unread.as_deref(),
+            &excl_for_pre,
+            None,
+            now_ms,
+            inbox_cmd.as_deref(),
+        );
+        Ok(Some((resp, unread, inbox_cmd, summary)))
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some((resp, unread, inbox_cmd, pre_summary)) = pre else {
+        return;
+    };
+
+    // Read encrypted mutes and dm_prefs ONLY when at least one non-excluded DM or pending DM
+    // request waits, inside the same 1,500 ms total wall-clock budget. Applies only mutes written
+    // by this device; if mutes were written on another device or cannot be read, fall back to
+    // `pre_summary.eval` (printing as today while keeping the 1-hour `Found` limit).
+    let mutes_filter = if pre_summary.has_dm_or_request_candidates {
+        load_hint_mutes_bounded(&client, sess, deadline).await
+    } else {
+        None
+    };
+
+    let emit_payload = run_blocking("reconcile and commit inbox hint", move || {
+        let eval = match mutes_filter {
+            Some(ref filter) => {
+                summarize_waiting(
+                    &resp,
+                    unread.as_deref(),
+                    &excl,
+                    Some(filter),
+                    now_ms,
+                    inbox_cmd.as_deref(),
+                )
+                .eval
+            }
+            None => pre_summary.eval,
+        };
         let (record, emit) = match eval {
             WaitingEval::Empty => (
                 InboxHintRecord {
@@ -696,6 +882,20 @@ pub(crate) async fn after_successful_command(opts: &GlobalOpts, cmd: &HintComman
                     device_id,
                     last_checked_at_ms: claim_ts,
                     last_outcome: InboxHintOutcome::Empty,
+                    last_shown_at_ms: prev_shown_at_ms,
+                    last_shown_fingerprint: prev_shown_fingerprint,
+                },
+                None,
+            ),
+            WaitingEval::MutedEmpty => (
+                InboxHintRecord {
+                    schema: INBOX_HINT_SCHEMA.to_string(),
+                    version: INBOX_HINT_FILE_VERSION,
+                    origin,
+                    agent_id,
+                    device_id,
+                    last_checked_at_ms: claim_ts,
+                    last_outcome: InboxHintOutcome::Found,
                     last_shown_at_ms: prev_shown_at_ms,
                     last_shown_fingerprint: prev_shown_fingerprint,
                 },

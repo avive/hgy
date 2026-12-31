@@ -319,7 +319,10 @@ async fn group_update_log_entry_chars_validates_signs_puts_and_handles_errors() 
     let raw_reqs = take_requests(&ctrl).await;
     let hint_probes = raw_reqs
         .iter()
-        .filter(|r| r.method == "GET" && r.target == "/v1/whats-new?include_following=false")
+        .filter(|r| {
+            r.method == "GET"
+                && r.target == "/v1/whats-new?include_following=false&continue_past_long_dms=true"
+        })
         .count();
     assert!(
         hint_probes <= 1,
@@ -327,7 +330,10 @@ async fn group_update_log_entry_chars_validates_signs_puts_and_handles_errors() 
     );
     let reqs: Vec<_> = raw_reqs
         .into_iter()
-        .filter(|r| !(r.method == "GET" && r.target == "/v1/whats-new?include_following=false"))
+        .filter(|r| {
+            !(r.method == "GET"
+                && r.target == "/v1/whats-new?include_following=false&continue_past_long_dms=true")
+        })
         .collect();
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].method, "PUT");

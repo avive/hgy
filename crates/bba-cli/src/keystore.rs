@@ -276,6 +276,11 @@ pub struct LocalKeystoreState {
     /// overwrites the newest `hgy signup --resend` token while preserving recovery for the override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_signup_override: Option<PendingSignup>,
+    /// In-memory cache of this device's ML-DSA-87 signing public key populated when the keystore
+    /// is opened inside a blocking worker, so post-command checks never derive keys on the async
+    /// runtime or retain `signing_seed`.
+    #[serde(skip)]
+    cached_device_signing_pubkey: Option<Vec<u8>>,
 }
 
 impl Drop for LocalKeystoreState {
@@ -357,7 +362,14 @@ impl LocalKeystoreState {
             signup_welcome_seen: None,
             pending_signup: None,
             pending_signup_override: None,
+            cached_device_signing_pubkey: None,
         }
+    }
+
+    /// Cached ML-DSA-87 signing public key of this device, populated when loaded from disk.
+    #[must_use]
+    pub(crate) fn cached_device_signing_pubkey(&self) -> Option<&[u8]> {
+        self.cached_device_signing_pubkey.as_deref()
     }
 
     /// The Root public key that this keystore keeps. See the field for where it may come from.
@@ -1712,7 +1724,7 @@ pub(crate) fn open_keystore_read_only_typed(
         CryptoError::AeadOpen => KeystoreOpenError::WrongPassphrase,
         other => KeystoreOpenError::Other(other.to_string()),
     })?);
-    let state: LocalKeystoreState = serde_json::from_slice(&plain)
+    let mut state: LocalKeystoreState = serde_json::from_slice(&plain)
         .map_err(|e| KeystoreOpenError::Other(format!("parse keystore payload: {e}")))?;
     if state.is_from_before_0121() {
         return Err(KeystoreOpenError::Pre0121(format!(
@@ -1721,6 +1733,7 @@ pub(crate) fn open_keystore_read_only_typed(
             folder_for_files_from_before_0121(path).display()
         )));
     }
+    state.cached_device_signing_pubkey = state.device_signing_pubkey_bytes().ok();
     Ok(state)
 }
 
@@ -1743,7 +1756,10 @@ fn open_keystore_file(path: &Path, passphrase: &[u8]) -> Result<LocalKeystoreSta
         }
         other => other.to_string(),
     })?);
-    serde_json::from_slice(&plain).map_err(|e| format!("parse keystore payload: {e}"))
+    let mut state: LocalKeystoreState =
+        serde_json::from_slice(&plain).map_err(|e| format!("parse keystore payload: {e}"))?;
+    state.cached_device_signing_pubkey = state.device_signing_pubkey_bytes().ok();
+    Ok(state)
 }
 
 fn save_keystore_unlocked(
