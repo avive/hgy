@@ -176,7 +176,13 @@ async fn market_relay_closed_or_expired_listing_refused() -> Result<(), Box<dyn 
                 .is_some_and(|m| m.contains(&listing_id) && m.contains("is closed (")),
             "expected closed listing message on reply: {reply_err}"
         );
-        let expected_dm_cmd = format!("hgy dm send {} --body <text>", buyer.agent_id);
+        let expected_dm_cmd = format!(
+            "hgy --server {} --keystore {} --passphrase-file {} dm send {} --body <text>",
+            server.url,
+            seller.keystore_path.display(),
+            seller.pass_file.display(),
+            buyer.agent_id
+        );
         assert!(
             reply_err["hint"]
                 .as_str()

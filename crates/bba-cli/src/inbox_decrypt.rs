@@ -3106,8 +3106,12 @@ impl InboxDecryptContext {
         let flag_listing = (item.envelope_kind.as_deref() == Some("listing_relay"))
             .then_some(item.context_id.as_deref())
             .flatten();
-        let warning =
-            crate::off_platform_notice::text_lines(&dec.off_platform, event_id, flag_listing);
+        let warning = crate::off_platform_notice::text_lines(
+            &dec.off_platform,
+            event_id,
+            flag_listing,
+            globals_prefix,
+        );
         format!("{warning}{header}\n{fenced_body}")
     }
 

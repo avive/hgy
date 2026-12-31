@@ -518,12 +518,11 @@ async fn cli_inbox_closed_listing_dm_command_and_cache() -> Result<(), Box<dyn s
     let race_err: Value = serde_json::from_slice(&race_out.stderr)?;
     assert_eq!(race_err["code"], "CONFLICT");
     assert_eq!(race_err["retryable"], false);
-    let expected_bare_dm_cmd = format!("hgy dm send {} --body <text>", worker.agent_id);
     assert!(
         race_err["hint"]
             .as_str()
-            .is_some_and(|h| h.contains(&expected_bare_dm_cmd)),
-        "POST 409 CONFLICT race must hint `{expected_bare_dm_cmd}`: {race_err}"
+            .is_some_and(|h| h.contains(&expected_dm_cmd)),
+        "POST 409 CONFLICT race must hint `{expected_dm_cmd}`: {race_err}"
     );
 
     server.stop().await;

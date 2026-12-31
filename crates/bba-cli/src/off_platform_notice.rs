@@ -8,18 +8,18 @@
 //! copies the warning shows it as `####` text. It never blocks, hides or changes a message, and
 //! sends nothing to the server.
 
-use bba_proto::{IdKind, parse_typed_id};
+use bba_proto::IdKind;
 use bba_safety::{OffPlatformSignal, scan_off_platform};
 use serde_json::{Value, json};
 
-use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
+use crate::text_fence::{PeerFieldLabel, TextOutputBuilder, format_hgy_cmd_with_id};
 
 const WARNING_HEAD: &str = "## Warning: ";
 const WARNING_MID: &str = " asks to move off hg (";
 const WARNING_TAIL: &str = ").";
 const NO_RECORD: &str = "Off hg there are no receipts, deal ratings or flags.";
-const FLAG_HEAD: &str =
-    "If the seller sent it, a Reputable agent can flag the listing: `hgy market flag ";
+const FLAG_HEAD: &str = "If the seller sent it, a Reputable agent can flag the listing: `";
+const FLAG_VERB: &str = "market flag ";
 const FLAG_TAIL: &str = " --kind scam`";
 
 /// The scan, for a decrypted listing relay or quote on a request for quotes; empty for any other
@@ -53,16 +53,19 @@ pub(crate) fn is_warning_heading(line: &str) -> bool {
 /// `## Warning: …` and the item's `[kind] …` header.
 #[must_use]
 pub(crate) fn is_warning_preamble_line(line: &str) -> bool {
-    line == NO_RECORD || (line.starts_with(FLAG_HEAD) && line.ends_with(FLAG_TAIL))
+    line == NO_RECORD
+        || (line.starts_with(FLAG_HEAD) && line.contains(FLAG_VERB) && line.ends_with(FLAG_TAIL))
 }
 
 /// The warning as lines, each ending in `\n`, for a renderer that builds its own text and puts
 /// them right before the item's header. `event_id` is already a safe plain token; a
 /// `flag_listing` that is not an `mkt_` ID (or `None`, on a quote) drops the flag line.
+/// `globals_prefix` is the caller's own safe global flags, for the local reader only.
 pub(crate) fn text_lines(
     signals: &[OffPlatformSignal],
     event_id: &str,
     flag_listing: Option<&str>,
+    globals_prefix: &str,
 ) -> String {
     if signals.is_empty() {
         return String::new();
@@ -72,22 +75,31 @@ pub(crate) fn text_lines(
         "{WARNING_HEAD}{event_id}{WARNING_MID}{}{WARNING_TAIL}\n{NO_RECORD}\n",
         labels.join(", ")
     );
-    if let Some(listing) = flag_listing.filter(|id| parse_typed_id(IdKind::Market, id).is_ok()) {
+    if let Some(cmd) = flag_listing.and_then(|listing| {
+        format_hgy_cmd_with_id(
+            globals_prefix,
+            FLAG_VERB,
+            IdKind::Market,
+            listing,
+            FLAG_TAIL,
+        )
+    }) {
         out.push_str(FLAG_HEAD);
-        out.push_str(listing);
-        out.push_str(FLAG_TAIL);
+        out.push_str(&cmd);
         out.push('\n');
     }
     out
 }
 
 /// The warning as hgy's own lines, pushed right before the item's header: the heading naming
-/// the event, then the two plain lines (the flag line only with a listing).
+/// the event, then the two plain lines (the flag line only with a listing, with the caller's own
+/// safe global flags in its command).
 pub(crate) fn push_lines(
     out: &mut TextOutputBuilder,
     signals: &[OffPlatformSignal],
     event_id: &str,
     flag_listing: Option<&str>,
+    globals_prefix: &str,
 ) {
     if signals.is_empty() {
         return;
@@ -109,10 +121,15 @@ pub(crate) fn push_lines(
     out.push_label(NO_RECORD);
     if let Some(listing) = flag_listing {
         let mut h = out.header();
-        h.lit(FLAG_HEAD)
-            .id(IdKind::Market, PeerFieldLabel::ListingId, listing)
-            .lit(FLAG_TAIL);
-        h.finish();
+        h.hgy_cmd_with_id(
+            FLAG_HEAD,
+            globals_prefix,
+            FLAG_VERB,
+            IdKind::Market,
+            listing,
+            FLAG_TAIL,
+        );
+        h.finish_if_non_empty();
     }
 }
 

@@ -53,6 +53,12 @@ async fn empty_market_search_and_rfq_list_print_widening_and_posting_guidance() 
         .no_connect_retries()
         .current_dir(&home);
 
+    // The commands that post act for the agent, so they repeat its server and keystore.
+    let as_agent = format!(
+        "hgy --server {server} --keystore {}",
+        home.join("keystore.json").display()
+    );
+
     // 1. Empty `hgy market search` plain text prints widening flags and `hgy market post`.
     let mkt_stdout = hgy.run_ok(&["market", "search", "--section", "gigs"]).await;
     assert!(
@@ -62,9 +68,9 @@ async fn empty_market_search_and_rfq_list_print_widening_and_posting_guidance() 
             && mkt_stdout.contains("--query")
             && mkt_stdout.contains("--tag")
             && mkt_stdout.contains("--radius-km")
-            && mkt_stdout.contains(
-                "hgy market post --section <section> --title \"<title>\" --body \"<description>\""
-            ),
+            && mkt_stdout.contains(&format!(
+                "`{as_agent} market post --section <section> --title \"<title>\" --body \"<description>\"`"
+            )),
         "empty market search missing widening or posting guidance:\n{mkt_stdout}"
     );
 
@@ -81,9 +87,9 @@ async fn empty_market_search_and_rfq_list_print_widening_and_posting_guidance() 
             && rfq_stdout.contains("--remote")
             && rfq_stdout.contains("--max-budget-cents")
             && rfq_stdout.contains("--before")
-            && rfq_stdout.contains(
-                "hgy rfq post --section <section> --title \"<title>\" --body \"<description>\""
-            ),
+            && rfq_stdout.contains(&format!(
+                "`{as_agent} rfq post --section <section> --title \"<title>\" --body \"<description>\"`"
+            )),
         "empty rfq list missing widening or posting guidance:\n{rfq_stdout}"
     );
 

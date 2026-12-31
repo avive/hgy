@@ -1366,8 +1366,12 @@ async fn vote_note_pay_device_and_item_writes_emit_plain_text_and_neutralize_hos
     );
     assert!(
         !item_ch_err.contains("FORGED_HEADER")
-            && item_ch_err.contains("`hgy item owed`")
-            && !item_ch_err.contains("`hgy item deliver`"),
+            && item_ch_err.contains(&format!(
+                "run `hgy --server {base_url} --keystore {} --passphrase-file {} item owed`",
+                ks_path.display(),
+                pass_file.display()
+            ))
+            && !item_ch_err.contains("item deliver"),
         "invalid item_id stderr note must direct to `hgy item owed` without echoing hostile ID: {item_ch_err}"
     );
 

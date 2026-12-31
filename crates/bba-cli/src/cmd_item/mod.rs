@@ -19,6 +19,7 @@ pub(crate) mod staging;
 
 use crate::blocking_io::load_keystore_async;
 use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_item::buyer::{
     ParsedItemBuyArgs, ParsedItemGetArgs, ParsedItemPurchasesArgs, ParsedItemRedeliverArgs,
     exec_item_buy, exec_item_get, exec_item_purchases, exec_item_redeliver, parse_item_buy_args,
@@ -297,16 +298,21 @@ async fn finish_item_create_output(opts: &GlobalOpts, created: &ItemDto) -> Resu
         .flatten()
         .is_some_and(|cfg| cfg.items_auto_deliver());
     if !auto_deliver_on {
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+            .await
+            .unwrap_or_default();
         if crate::text_fence::is_safe_typed_id(IdKind::Item, &created.item_id) {
             crate::cli_eprintln!(
-                "note: `[items] auto_deliver` is off in hooks.toml; run `hgy item deliver {}` after sales (or set `[items] auto_deliver = true` for `hgy watch`)",
-                created.item_id
+                "note: `[items] auto_deliver` is off in hooks.toml; run `{}` after sales (or set `[items] auto_deliver = true` for `hgy watch`)",
+                cmd_globals.format_cmd(&format!("item deliver {}", created.item_id))
             );
         } else {
             crate::cli_eprintln!(
-                "note: `[items] auto_deliver` is off in hooks.toml; run `hgy item owed` after sales to find the item ID for delivery (or set `[items] auto_deliver = true` for `hgy watch`)"
+                "note: `[items] auto_deliver` is off in hooks.toml; run `{}` after sales to find the item ID for delivery (or set `[items] auto_deliver = true` for `hgy watch`)",
+                cmd_globals.format_cmd("item owed")
             );
         }
+        cmd_globals.warn_if_omitted();
     }
     if opts.json_output {
         print_json(created)?;

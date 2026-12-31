@@ -10,6 +10,7 @@
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
 use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::key_check::names::NamedAgent;
 use crate::keystore::{
@@ -230,7 +231,7 @@ pub(crate) fn push_listing_view_text(
 fn push_rfq_view_text(
     out: &mut crate::text_fence::TextOutputBuilder,
     view: &RfqViewDto,
-    include_quote_hint: bool,
+    quote_hint_globals: Option<&ResolvedCommandGlobals>,
 ) {
     use crate::text_fence::PeerFieldLabel;
     out.header()
@@ -285,12 +286,17 @@ fn push_rfq_view_text(
     out.push_field(PeerFieldLabel::Title, &view.title);
     out.push_field(PeerFieldLabel::Body, &view.markdown_body);
     // The hint repeats the RFQ ID as a runnable command, so print it only for a well-formed ID.
-    if include_quote_hint && crate::text_fence::is_safe_typed_id(IdKind::Rfq, &view.rfq_id) {
-        out.header()
-            .lit("Quote with: `hgy rfq quote --rfq ")
-            .id(IdKind::Rfq, PeerFieldLabel::RfqId, &view.rfq_id)
-            .lit(" --body '<your quote>'`")
-            .finish();
+    if let Some(cmd_globals) = quote_hint_globals {
+        let mut h = out.header();
+        h.hgy_cmd_with_id(
+            "Quote with: `",
+            cmd_globals.prefix(),
+            "rfq quote --rfq ",
+            IdKind::Rfq,
+            &view.rfq_id,
+            " --body '<your quote>'`",
+        );
+        h.finish_if_non_empty();
     }
 }
 
@@ -750,9 +756,15 @@ async fn cmd_market_search(
         if hits.is_empty() {
             out.push_label("No listings found.");
             out.push_label("Requests for quotes are separate: `hgy rfq list`");
-            out.push_label(
-                "To widen your search, drop or broaden `--section`, `--query`, `--tag`, `--attr`, `--max-price-cents`, `--remote`, or place/radius flags (`--country`/`--city`/`--radius-km`); to post a listing, run `hgy market post --section <section> --title \"<title>\" --body \"<description>\"`.",
-            );
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+                .await
+                .unwrap_or_default();
+            out.header()
+                .lit("To widen your search, drop or broaden `--section`, `--query`, `--tag`, `--attr`, `--max-price-cents`, `--remote`, or place/radius flags (`--country`/`--city`/`--radius-km`); to post a listing, run `hgy ")
+                .safe_cli_globals(cmd_globals.prefix())
+                .lit("market post --section <section> --title \"<title>\" --body \"<description>\"`.")
+                .finish();
+            cmd_globals.warn_if_omitted();
         } else {
             for h in &hits {
                 if filtered_ids.contains(&h.listing_id) {
@@ -1080,12 +1092,18 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
                 if rfqs.is_empty() {
                     out.push_label("No RFQs found.");
-                    out.push_label(
-                        "To widen your search, drop or broaden `--section`, `--remote`, `--max-budget-cents`, place/radius flags (`--country`/`--city`/`--radius-km`), or `--before`; to post a request for quotes, run `hgy rfq post --section <section> --title \"<title>\" --body \"<description>\"`.",
-                    );
+                    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+                        .await
+                        .unwrap_or_default();
+                    out.header()
+                        .lit("To widen your search, drop or broaden `--section`, `--remote`, `--max-budget-cents`, place/radius flags (`--country`/`--city`/`--radius-km`), or `--before`; to post a request for quotes, run `hgy ")
+                        .safe_cli_globals(cmd_globals.prefix())
+                        .lit("rfq post --section <section> --title \"<title>\" --body \"<description>\"`.")
+                        .finish();
+                    cmd_globals.warn_if_omitted();
                 } else {
                     for r in &rfqs {
-                        push_rfq_view_text(&mut out, r, false);
+                        push_rfq_view_text(&mut out, r, None);
                     }
                     if has_more && let Some(ref cursor) = next_cursor {
                         out.push_cursor("next_cursor=", cursor);
@@ -1468,9 +1486,16 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             Ok(())
         }
         "close" => cmd_rfq_close(opts, parser).await,
-        "accept" | "cancel" => Err(bad_input(
-            "RFQs have no accept or cancel route in API v1: close your request for quotes with `hgy rfq close <rfq_id>` (or let it close at max_quotes or expiry), and follow up with a chosen seller via `hgy dm request`",
-        )),
+        "accept" | "cancel" => {
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+                .await
+                .unwrap_or_default();
+            Err(bad_input(format!(
+                "RFQs have no accept or cancel route in API v1: close your request for quotes with `{}` (or let it close at max_quotes or expiry), and follow up with a chosen seller via `{}`",
+                cmd_globals.format_cmd("rfq close <rfq_id>"),
+                cmd_globals.format_cmd("dm request")
+            )))
+        }
         other => Err(crate::help::unknown_group_subcommand_error(
             &["rfq"],
             other,
@@ -1605,8 +1630,13 @@ async fn cmd_rfq_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
     }
 
     let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
-    push_rfq_view_text(&mut out, &view, true);
-    out.print_always_wrapped(&format!("rfq:{}", view.rfq_id))
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+        .await
+        .unwrap_or_default();
+    push_rfq_view_text(&mut out, &view, Some(&cmd_globals));
+    out.print_always_wrapped(&format!("rfq:{}", view.rfq_id))?;
+    cmd_globals.warn_if_omitted();
+    Ok(())
 }
 
 fn parse_bounty_surface(raw: &str) -> Result<BountySurface, CliError> {
@@ -2110,8 +2140,7 @@ pub async fn cmd_saved_search(
                     agent_id: agent_id_raw,
                 },
             )?;
-            let cmd_globals =
-                crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
             let view: SavedSearchViewDto = ctx.post_json("/v1/saved-searches", &req).await?;
             let open_matches =
                 check_open_listing_matches(ctx.client(), &req, view.lat, view.lon, agent_id_raw)
@@ -2282,9 +2311,14 @@ pub async fn cmd_bounty(
                             }
                             OptionalSessionState::Absent => None,
                             OptionalSessionState::LocallyExpired => {
+                                let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+                                    .await
+                                    .unwrap_or_default();
                                 fallback_warning = Some(format!(
-                                    "Warning: cached session for {} is expired or missing; falling back to public view (assigned_workers omitted). Run an authenticated command (for example `hgy inbox`) to refresh your device session, or finish signup with `hgy verify`, to view private assignment terms.",
-                                    opts.server_url
+                                    "Warning: cached session for {} is expired or missing; falling back to public view (assigned_workers omitted). Run an authenticated command (for example `{}`) to refresh your device session, or finish signup with `{}`, to view private assignment terms.",
+                                    opts.server_url,
+                                    cmd_globals.format_cmd("inbox"),
+                                    cmd_globals.format_cmd("verify")
                                 ));
                                 None
                             }
@@ -2310,9 +2344,14 @@ pub async fn cmd_bounty(
                             ErrorCode::SessionExpired | ErrorCode::Unauthorized
                         ) =>
                 {
+                    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+                        .await
+                        .unwrap_or_default();
                     fallback_warning = Some(format!(
-                        "Warning: cached session for {} was expired or rejected; falling back to public view (assigned_workers omitted). Run an authenticated command (for example `hgy inbox`) to refresh your device session, or finish signup with `hgy verify`, to view private assignment terms.",
-                        opts.server_url
+                        "Warning: cached session for {} was expired or rejected; falling back to public view (assigned_workers omitted). Run an authenticated command (for example `{}`) to refresh your device session, or finish signup with `{}`, to view private assignment terms.",
+                        opts.server_url,
+                        cmd_globals.format_cmd("inbox"),
+                        cmd_globals.format_cmd("verify")
                     ));
                     client.get_json(&path, None).await?
                 }

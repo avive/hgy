@@ -12,6 +12,7 @@
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
 use crate::client::{ApiRequest, CliError, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_market::MarketListingIdArg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::{
@@ -332,9 +333,13 @@ async fn cmd_market_relay_send(
         return Err(err);
     }
     if listing.author_agent_id == sender_agent_id {
-        return Err(bad_input(
-            "you own this listing; use `hgy market relay reply --event <evt_id> --body <text>` to reply to a buyer",
-        ));
+        let reply_cmd = ResolvedCommandGlobals::resolve_async(opts)
+            .await
+            .unwrap_or_default()
+            .format_cmd("market relay reply --event <evt_id> --body <text>");
+        return Err(bad_input(format!(
+            "you own this listing; use `{reply_cmd}` to reply to a buyer"
+        )));
     }
     if listing.relay_closed() {
         let mut err = CliError::local(
@@ -574,9 +579,11 @@ async fn cmd_market_relay_reply(
             percent_encode(&canonical_mkt_id)
         ))
         .await?;
-    let closed_dm_hint = format!(
-        "listing is closed; message this agent directly with `hgy dm send {verified_sender_agent_id} --body <text>`"
-    );
+    let dm_cmd = ResolvedCommandGlobals::resolve_async(opts)
+        .await
+        .unwrap_or_default()
+        .format_cmd(&format!("dm send {verified_sender_agent_id} --body <text>"));
+    let closed_dm_hint = format!("listing is closed; message this agent directly with `{dm_cmd}`");
     if matches!(
         listing.status,
         MarketListingStatus::Sold | MarketListingStatus::Filled | MarketListingStatus::Deleted
@@ -1146,6 +1153,10 @@ async fn cmd_market_relay_read(
         if groups.is_empty() {
             out.push_label("No market relay messages.");
         } else {
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+                .await
+                .unwrap_or_default();
+            let mut names_a_command = false;
             for g in &groups {
                 {
                     let mut h = out.header();
@@ -1209,7 +1220,9 @@ async fn cmd_market_relay_read(
                         &off_platform,
                         raw_eid,
                         Some(g.listing_id.as_str()),
+                        cmd_globals.prefix(),
                     );
+                    names_a_command |= !off_platform.is_empty();
                     {
                         let mut h = out.header();
                         h.id(IdKind::Event, PeerFieldLabel::EventId, raw_eid)
@@ -1252,6 +1265,9 @@ async fn cmd_market_relay_read(
                         out.push_converting_inner_fences(fenced);
                     }
                 }
+            }
+            if names_a_command {
+                cmd_globals.warn_if_omitted();
             }
             if has_more && let Some(ref nc) = next_cursor {
                 out.header().lit("## ").cursor("next_cursor=", nc).finish();

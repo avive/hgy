@@ -5,6 +5,7 @@
 //! - `hgy item purchases [--before <itm_id>] [--limit <n>]`
 
 use crate::client::{ApiRequest, CliError, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_item::keys_slot::{
     decode_item_key_and_verify_commitment, fetch_item_keys_slot, send_item_received,
 };
@@ -517,9 +518,12 @@ pub(super) async fn exec_item_get(
     let is_seller = content.seller_agent_id == agent_id;
     let seller_raw = parse_typed_id(IdKind::Agent, &content.seller_agent_id)?;
 
+    let redeliver_cmd = ResolvedCommandGlobals::resolve_async(opts)
+        .await
+        .unwrap_or_default()
+        .format_cmd(&format!("item redeliver {item_id}"));
     let redeliver_err = |msg: String| {
-        CliError::local(ErrorCode::Conflict, msg)
-            .with_hint(format!("run `hgy item redeliver {item_id}`"))
+        CliError::local(ErrorCode::Conflict, msg).with_hint(format!("run `{redeliver_cmd}`"))
     };
 
     // Pin expected hashes from the buyer's purchase record (when caller is a buyer).

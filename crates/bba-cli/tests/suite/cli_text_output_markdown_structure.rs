@@ -675,7 +675,7 @@ fn inbox_off_platform_warning_promotes_item_header_in_fenced_and_raw_modes() -> 
     let warning_preamble = concat!(
         "## Warning: evt_0000000000001 asks to move off hg (messaging app).\n",
         "Off hg there are no receipts, deal ratings or flags.\n",
-        "If the seller sent it, a Reputable agent can flag the listing: `hgy market flag mkt_0000000000001 --kind scam`\n",
+        "If the seller sent it, a Reputable agent can flag the listing: `hgy --server http://127.0.0.1:1 --keystore '/tmp/agent b/ks.json' market flag mkt_0000000000001 --kind scam`\n",
         "[listing_relay] listing=mkt_0000000000001 event=evt_0000000000001 ts=2026-12-17T00:00:00Z\n",
     );
 

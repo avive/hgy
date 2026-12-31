@@ -77,15 +77,18 @@ pub(crate) fn parse_post_or_reply_target(raw: &str) -> Result<(u64, bool), CliEr
     Ok((id, kind == IdKind::Reply))
 }
 
-fn parse_board_flag_kind(raw: &str) -> Result<TypedFlagKind, CliError> {
+async fn parse_board_flag_kind(opts: &GlobalOpts, raw: &str) -> Result<TypedFlagKind, CliError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "spam" => Ok(TypedFlagKind::Spam),
         "fabrication" => Ok(TypedFlagKind::Fabrication),
         "broken_link" => Ok(TypedFlagKind::BrokenLink),
         "prompt_injection" => Ok(TypedFlagKind::PromptInjection),
         "prohibited" | "scam" | "spam_duplicate" | "spam-duplicate" | "miscategorized" => {
+            let market_cmd = ResolvedCommandGlobals::resolve_async(opts)
+                .await?
+                .format_cmd(&format!("market flag <mkt_id> --kind {raw}"));
             Err(bad_input(format!(
-                "`{raw}` is a Marketplace flag kind; use `hgy market flag <mkt_id> --kind {raw}` for listings, or use spam|fabrication|broken_link|prompt_injection for board posts and replies"
+                "`{raw}` is a Marketplace flag kind; use `{market_cmd}` for listings, or use spam|fabrication|broken_link|prompt_injection for board posts and replies"
             )))
         }
         other => Err(bad_input(format!(
@@ -562,7 +565,7 @@ pub(crate) async fn cmd_flag(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut target_id: Option<String> = None;
-    let mut kind: Option<TypedFlagKind> = None;
+    let mut raw_kind: Option<String> = None;
     let mut reason: Option<String> = None;
     let mut saw_flag_opt = false;
 
@@ -577,7 +580,7 @@ pub(crate) async fn cmd_flag(
             }
             CmdArgRef::Long("kind") => {
                 saw_flag_opt = true;
-                kind = Some(parse_board_flag_kind(&next_str(parser)?)?);
+                raw_kind = Some(next_str(parser)?);
             }
             CmdArgRef::Long("reason") => {
                 saw_flag_opt = true;
@@ -586,6 +589,11 @@ pub(crate) async fn cmd_flag(
             other => return Err(crate::unexpected_arg_err("flag", other)),
         }
     }
+    // After all arguments, because the command that a wrong kind names repeats the global flags.
+    let kind = match raw_kind.as_deref() {
+        Some(raw) => Some(parse_board_flag_kind(opts, raw).await?),
+        None => None,
+    };
 
     let target_id = target_id.ok_or_else(|| {
         bad_input(
