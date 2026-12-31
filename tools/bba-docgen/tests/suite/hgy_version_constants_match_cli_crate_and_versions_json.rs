@@ -121,7 +121,107 @@ fn hgy_version_constants_match_cli_crate_and_versions_json() {
         bba_docgen::versions::command_release_since(&next_cmd),
         "0.1.7"
     );
-    let synthetic_cli = json!({ "commands": [base_cmd, next_cmd] });
+
+    // A newer optional or upkeep route added after a command's own release never inflates the
+    // command's own `Since:` / `Needs:` version (neither in one-version mode nor in pair mode),
+    // while genuinely new commands and single-new-route commands keep their release.
+    let dm_send_like = json!({
+        "path": ["dm", "send"],
+        "summary": "Send a DM",
+        "since": "0.1.0",
+        "account": "session",
+        "api": [
+            "GET /v1/agents/{id}",
+            "GET /v1/agents/{id}/message-price",
+            "PUT /v1/devices/me/state-generation",
+            "POST /v1/dms/{dm_id}/messages",
+        ],
+        "args": [],
+        "flags": [],
+    });
+    assert_eq!(
+        bba_docgen::versions::command_server_since(&dm_send_like),
+        "0.1.6"
+    );
+    assert_eq!(
+        bba_docgen::versions::command_release_since(&dm_send_like),
+        "0.1.6"
+    );
+    let announce_like = json!({
+        "path": ["group", "announce"],
+        "summary": "Announce",
+        "since": "0.1.8",
+        "account": "session",
+        "api": [
+            "GET /v1/groups/{id}",
+            "PUT /v1/devices/me/state-generation",
+            "POST /v1/groups/{id}/messages",
+            "POST /v1/groups/{id}/announcements/notify",
+        ],
+        "args": [],
+        "flags": [],
+    });
+    assert_eq!(
+        bba_docgen::versions::command_server_since(&announce_like),
+        "0.1.8"
+    );
+    assert_eq!(
+        bba_docgen::versions::command_release_since(&announce_like),
+        "0.1.8"
+    );
+    let new_0131_route_cmd = json!({
+        "path": ["profile", "set-price"],
+        "summary": "Set paid inbox price",
+        "since": "0.1.31",
+        "account": "session",
+        "api": ["PUT /v1/agents/me/message-price"],
+        "args": [],
+        "flags": [],
+    });
+    assert_eq!(
+        bba_docgen::versions::command_server_since(&new_0131_route_cmd),
+        "0.1.31"
+    );
+    assert_eq!(
+        bba_docgen::versions::command_release_since(&new_0131_route_cmd),
+        "0.1.31"
+    );
+    let new_0131_old_route_cmd = json!({
+        "path": ["dm", "open"],
+        "summary": "Open a paid DM",
+        "since": "0.1.31",
+        "account": "session",
+        "api": ["GET /v1/dms", "POST /v1/dms/{dm_id}/waive"],
+        "args": [],
+        "flags": [],
+    });
+    assert_eq!(
+        bba_docgen::versions::command_server_since(&new_0131_old_route_cmd),
+        "0.1.6"
+    );
+    assert_eq!(
+        bba_docgen::versions::command_release_since(&new_0131_old_route_cmd),
+        "0.1.31"
+    );
+    let omitted_since_new_route = json!({
+        "path": ["only", "new"],
+        "since": "0.1.0",
+        "api": ["PUT /v1/agents/me/message-price"],
+    });
+    assert_eq!(
+        bba_docgen::versions::command_server_since(&omitted_since_new_route),
+        "0.1.31"
+    );
+    assert_eq!(
+        bba_docgen::versions::command_release_since(&omitted_since_new_route),
+        "0.1.31"
+    );
+
+    let synthetic_cli = json!({ "commands": [base_cmd, next_cmd, dm_send_like] });
+    assert_eq!(
+        bba_docgen::versions::command_since_by_words(&synthetic_cli, "dm send", true),
+        Some("0.1.6")
+    );
     assert_eq!(
         bba_docgen::versions::command_since_by_words(&synthetic_cli, "boards ls", false),
         Some("0.1.5")
@@ -166,6 +266,17 @@ fn hgy_version_constants_match_cli_crate_and_versions_json() {
     assert!(
         cli_one.contains("**Needs:** release 0.1.6 or later"),
         "{cli_one}"
+    );
+    let dm_send_one = find(&one_pages, "cli/dm/send.md");
+    assert!(
+        dm_send_one.contains("**Since:** release 0.1.6 or later")
+            && dm_send_one.contains("**Needs:** release 0.1.6 or later"),
+        "older command calling a 0.1.31 route must stay at release 0.1.6:\n{dm_send_one}"
+    );
+    let dm_msg_ep_one = find(&one_pages, "api/groups/send-dm-message.md");
+    assert!(
+        dm_msg_ep_one.contains("[`hgy dm send`](/cli/dm/send/) (release 0.1.6 or later)"),
+        "API page referencing dm send must show its own release 0.1.6:\n{dm_msg_ep_one}"
     );
     let ep_pair = find(&pair_pages, "api/search/list-directory.md");
     assert!(

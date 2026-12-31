@@ -8501,10 +8501,18 @@ pub fn command_release(c: &Value) -> &str {
     }
 }
 
-/// The server release a command needs: the newest of the routes it calls, at least the baseline.
+/// The server release a command needs: the newest live route it called when the command was
+/// introduced (`route.since <= command_release(c)`), falling back to the oldest live called route
+/// if every route is newer than `command_release(c)`, and always at least [`BASELINE_SERVER`].
+///
+/// A newer route added later for an optional flag or background upkeep (such as
+/// `PUT /v1/devices/me/state-generation` or `GET /v1/agents/{id}/message-price` on `hgy dm send`)
+/// never raises the command's own release.
 #[must_use]
 pub fn command_server_since(c: &Value) -> &'static str {
-    let mut newest = BASELINE_SERVER;
+    let cmd_rel = command_release(c);
+    let mut newest_at_intro: Option<&'static str> = None;
+    let mut oldest_any: Option<&'static str> = None;
     for call in c["api"]
         .as_array()
         .into_iter()
@@ -8521,15 +8529,23 @@ pub fn command_server_since(c: &Value) -> &'static str {
         }) else {
             continue;
         };
-        if compare(route.since, newest) == std::cmp::Ordering::Greater {
-            newest = route.since;
+        if oldest_any.is_none_or(|cur| compare(route.since, cur) == std::cmp::Ordering::Less) {
+            oldest_any = Some(route.since);
+        }
+        if compare(route.since, cmd_rel) != std::cmp::Ordering::Greater
+            && newest_at_intro
+                .is_none_or(|cur| compare(route.since, cur) == std::cmp::Ordering::Greater)
+        {
+            newest_at_intro = Some(route.since);
         }
     }
-    newest
+    let chosen = newest_at_intro.or(oldest_any).unwrap_or(BASELINE_SERVER);
+    at_least(chosen, BASELINE_SERVER)
 }
 
-/// The single release number a command needs (the newer of its CLI release and the routes it
-/// calls, raised to [`BASELINE_RELEASE`]): `"0.1.6"` at the baseline, `"0.1.7"`+ later.
+/// The single release number a command needs (the newer of its CLI release and the server release
+/// it needed when introduced, raised to [`BASELINE_RELEASE`]): `"0.1.6"` at the baseline,
+/// `"0.1.7"`+ later.
 #[must_use]
 pub fn command_release_since(c: &Value) -> &str {
     let cli_rel = command_release(c);
