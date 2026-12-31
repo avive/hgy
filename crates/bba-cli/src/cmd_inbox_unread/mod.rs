@@ -1437,6 +1437,10 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             if let Some(ref log_cmd) = g.log_next_command {
                 obj.insert("log_next_command".into(), json!(log_cmd));
             }
+        } else if g.log_needs_newer_key
+            && let Some(ref log_cmd) = g.log_next_command
+        {
+            obj.insert("log_next_command".into(), json!(log_cmd));
         }
         groups.push(Value::Object(obj));
     }
@@ -1887,7 +1891,16 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                     .lit(")");
             }
             h.lit(" -> ");
-            push_next_command(&mut h, &item.next_command);
+            if item.kind == "group"
+                && report
+                    .groups
+                    .iter()
+                    .any(|g| g.group_id == item.id && g.log_needs_newer_key)
+            {
+                h.own_command(&item.next_command);
+            } else {
+                push_next_command(&mut h, &item.next_command);
+            }
             h.finish();
             drop(h);
             if let Some(ref name) = item.name_raw {
@@ -1907,7 +1920,7 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
     let other_groups: Vec<_> = report
         .groups
         .iter()
-        .filter(|g| !g.needs_reply || g.log_unread_count > 0)
+        .filter(|g| !g.needs_reply || g.log_unread_count > 0 || g.log_needs_newer_key)
         .collect();
     let other_lanes: Vec<_> = report.lanes.iter().filter(|l| !l.needs_reply).collect();
     let unacked_invites: Vec<_> = report
@@ -1949,7 +1962,11 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                         .lit(")");
                 }
                 h.lit(" -> ");
-                push_next_command(&mut h, &g.next_command);
+                if g.log_needs_newer_key {
+                    h.own_command(&g.next_command);
+                } else {
+                    push_next_command(&mut h, &g.next_command);
+                }
                 h.finish();
                 drop(h);
                 if let Some(ref name) = g.name_raw {
@@ -1984,6 +2001,29 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                     && let Some(newest) = g.log_newest_number
                 {
                     push_log_ack_text_line(&mut out, &g.group_id, newest);
+                }
+            }
+            if g.log_needs_newer_key {
+                let mut h = out.header();
+                if !show_msgs && g.log_unread_count == 0 {
+                    h.lit("group ")
+                        .id(IdKind::Channel, PeerFieldLabel::Id, &g.group_id)
+                        .lit(" | ");
+                }
+                h.lit("log: newer entries need group key -> ");
+                if let Some(ref cmd) = g.log_catchup_command {
+                    h.own_command(cmd);
+                } else {
+                    push_next_command(&mut h, &format!("hgy group read {} --unread", g.group_id));
+                }
+                h.finish();
+                drop(h);
+                if !show_msgs
+                    && g.log_unread_count == 0
+                    && !g.needs_reply
+                    && let Some(ref name) = g.name_raw
+                {
+                    out.push_field(PeerFieldLabel::GroupName, name);
                 }
             }
         }

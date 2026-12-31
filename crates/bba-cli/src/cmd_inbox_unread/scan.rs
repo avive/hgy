@@ -122,6 +122,8 @@ pub(crate) struct GroupUnreadSummary {
     pub(crate) log_first_unread_number: Option<u64>,
     pub(crate) log_newest_number: Option<u64>,
     pub(crate) log_next_command: Option<String>,
+    pub(crate) log_needs_newer_key: bool,
+    pub(crate) log_catchup_command: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -497,7 +499,7 @@ impl UnreadReport {
         self.needs_reply_count = priority.len();
         self.needs_reply_items = priority;
         self.total_unread = dm_total + grp_total + lane_total + following_total + pending_total;
-        self.has_new = self.total_unread > 0;
+        self.has_new = self.total_unread > 0 || self.groups.iter().any(|g| g.log_needs_newer_key);
     }
 }
 
@@ -2164,8 +2166,17 @@ pub(crate) async fn run_unread_scan(
         {
             Ok(snap) => (snap, false),
             Err(err) => {
+                let globals_input = crate::cmd_doctor::SafeCommandGlobalsInput::from_opts(ctx.opts);
+                let retry_cmd =
+                    crate::blocking_io::run_blocking("format inbox retry command", move || {
+                        Ok(globals_input
+                            .format_command_blocking("inbox --unread")
+                            .unwrap_or_else(|| "hgy inbox --unread".to_string()))
+                    })
+                    .await
+                    .unwrap_or_else(|_| "hgy inbox --unread".to_string());
                 crate::cli_eprintln!(
-                    "warning: could not read local MLS state ({}); keeping contiguous unread markers anchored behind uninspected gaps",
+                    "warning: could not read local MLS state ({}); keeping contiguous unread markers anchored behind uninspected gaps and skipping group log unread checks — run `{retry_cmd}` again once local MLS state is readable",
                     err.body.message
                 );
                 (None, true)
@@ -2625,7 +2636,9 @@ pub(crate) async fn run_unread_scan(
                     raw.server_clock,
                 )
                 .await?;
-                let (log_newest, log_entries, log_has_more) = if let Some(newest) = p1_log_newest {
+                let (log_newest, log_entries, log_has_more) = if !mls_state_load_failed
+                    && let Some(newest) = p1_log_newest
+                {
                     finish_group_log_unread_meta_pages(ctx, grp_id, newest, p1_log_entries).await?
                 } else {
                     (None, Vec::new(), false)
@@ -3167,11 +3180,15 @@ pub(crate) async fn run_unread_scan(
         let mut log_first_unread: Option<u64> = None;
         let mut log_newest_unread: Option<u64> = None;
         let mut log_next_command: Option<String> = None;
-        if server_log_newest.is_some() {
+        let mut log_needs_newer_key = false;
+        if server_log_newest.is_some() && !mls_state_load_failed {
             let log_mutes = filter_engine
                 .as_ref()
                 .map(InboxFilterEngine::mutes_state)
                 .or(log_mutes_only.as_ref());
+            let bundle_managed = readonly_mls_snapshot
+                .as_ref()
+                .is_some_and(ReadOnlyMlsSnapshot::has_state_bundle);
             let local_epoch = readonly_mls_snapshot
                 .as_ref()
                 .and_then(|snap| snap.local_group_epoch(grp_id));
@@ -3183,8 +3200,8 @@ pub(crate) async fn run_unread_scan(
             };
             let mut log_lowest_unreadable: Option<u64> = None;
             let mut log_delta = GroupLogAckDelta::default();
-            let mut log_gap = mls_state_load_failed;
-            let mut log_compact_blocked = mls_state_load_failed;
+            let mut log_gap = false;
+            let mut log_compact_blocked = false;
             let mut log_compact_through: Option<u64> = None;
 
             for entry in &server_log_entries {
@@ -3222,6 +3239,24 @@ pub(crate) async fn run_unread_scan(
                     log_gap = true;
                     log_lowest_unreadable =
                         Some(log_lowest_unreadable.map_or(entry.number, |p| p.min(entry.number)));
+                    continue;
+                }
+                if bundle_managed && local_epoch.is_none_or(|le| entry.mls_epoch > le) {
+                    // On a state-bundle device, `hgy group log` never moves to a newer key by
+                    // itself, and its local cache only serves older epochs (entries at a newer
+                    // epoch return `not_readable_yet` before consulting the cache). Leave
+                    // future-epoch and missing-local-epoch entries out of the count and ack plan
+                    // while anchoring `log_lowest_unreadable` so they resurface once
+                    // `hgy group read <grp> --unread` advances the epoch.
+                    log_compact_blocked = true;
+                    log_gap = true;
+                    log_lowest_unreadable =
+                        Some(log_lowest_unreadable.map_or(entry.number, |p| p.min(entry.number)));
+                    if !log_mutes
+                        .is_some_and(|mutes| is_agent_muted(mutes, &entry.writer_agent_id, now_ms))
+                    {
+                        log_needs_newer_key = true;
+                    }
                     continue;
                 }
                 // `hgy group log` always hides muted writers' text (it has no `--include-filtered`
@@ -3269,10 +3304,12 @@ pub(crate) async fn run_unread_scan(
                 if !log_delta.is_empty() {
                     report.ack_plan.group_logs.insert(grp_id.clone(), log_delta);
                 }
+            } else if log_needs_newer_key {
+                log_next_command = Some(format!("hgy group read {grp_id} --unread"));
             }
         }
 
-        if unread_count > 0 || log_unread_count > 0 {
+        if unread_count > 0 || log_unread_count > 0 || log_needs_newer_key {
             let name_raw = match readonly_mls_snapshot.as_ref() {
                 Some(snap) => match name_gate
                     .screen_async(grp_id, snap.group_name(grp_id))
@@ -3284,7 +3321,9 @@ pub(crate) async fn run_unread_scan(
                 None => None,
             };
             let has_mention = unread_count > 0 && mention_alert_group_ids.contains(grp_id);
-            let next_command = if unread_count > 0 {
+            let next_command = if log_needs_newer_key {
+                format!("hgy group read {grp_id} --unread")
+            } else if unread_count > 0 {
                 let first_unread_raw = first_unread_id.as_deref().and_then(event_id_raw);
                 let has_prior_unread_marker = grp_marker
                     .read_event_id
@@ -3319,7 +3358,43 @@ pub(crate) async fn run_unread_scan(
                 log_first_unread_number: log_first_unread,
                 log_newest_number: log_newest_unread,
                 log_next_command,
+                log_needs_newer_key,
+                log_catchup_command: None,
             });
+        }
+    }
+
+    if report.groups.iter().any(|g| g.log_needs_newer_key) {
+        let globals_input = crate::cmd_doctor::SafeCommandGlobalsInput::from_opts(ctx.opts);
+        let needed_ids: Vec<String> = report
+            .groups
+            .iter()
+            .filter(|g| g.log_needs_newer_key)
+            .map(|g| g.group_id.clone())
+            .collect();
+        let formatted =
+            crate::blocking_io::run_blocking("format group catch-up commands", move || {
+                Ok(needed_ids
+                    .into_iter()
+                    .map(|grp_id| {
+                        let cmd = globals_input
+                            .format_command_blocking(&format!("group read {grp_id} --unread"))
+                            .unwrap_or_else(|| format!("hgy group read {grp_id} --unread"));
+                        (grp_id, cmd)
+                    })
+                    .collect::<BTreeMap<String, String>>())
+            })
+            .await?;
+        for g in &mut report.groups {
+            if g.log_needs_newer_key
+                && let Some(cmd) = formatted.get(&g.group_id)
+            {
+                g.next_command = cmd.clone();
+                if g.log_unread_count == 0 {
+                    g.log_next_command = Some(cmd.clone());
+                }
+                g.log_catchup_command = Some(cmd.clone());
+            }
         }
     }
 
@@ -3872,12 +3947,21 @@ async fn finish_group_memberships_pages(
 ) -> Result<(Vec<ExportGroupMembershipDto>, bool), CliError> {
     let mut out = Vec::new();
     let mut seen_groups: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let push_valid = |out: &mut Vec<ExportGroupMembershipDto>,
+                      seen: &mut std::collections::HashSet<String>,
+                      mut entry: ExportGroupMembershipDto| {
+        let Ok(raw_id) = parse_typed_id(IdKind::Channel, entry.group_id.trim()) else {
+            return;
+        };
+        entry.group_id = format_typed_id(IdKind::Channel, raw_id);
+        if seen.insert(entry.group_id.clone()) {
+            out.push(entry);
+        }
+    };
     let batch1: Vec<ExportGroupMembershipDto> =
         serde_json::from_value(page1.data).unwrap_or_default();
     for entry in batch1 {
-        if seen_groups.insert(entry.group_id.clone()) {
-            out.push(entry);
-        }
+        push_valid(&mut out, &mut seen_groups, entry);
     }
     let Some(mut cursor) = page1.next_cursor.filter(|s| !s.is_empty()) else {
         return Ok((out, false));
@@ -3891,9 +3975,7 @@ async fn finish_group_memberships_pages(
         let batch: Vec<ExportGroupMembershipDto> =
             serde_json::from_value(page.data).unwrap_or_default();
         for entry in batch {
-            if seen_groups.insert(entry.group_id.clone()) {
-                out.push(entry);
-            }
+            push_valid(&mut out, &mut seen_groups, entry);
         }
         let Some(next) = page.next_cursor.filter(|s| !s.is_empty()) else {
             return Ok((out, false));

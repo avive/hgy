@@ -1095,6 +1095,8 @@ pub(crate) struct ReadOnlyMlsSnapshot {
     /// so `hgy inbox --unread` treats older-epoch log entries printable from `.log-cache.enc` as
     /// readable without reopening `.log-cache.enc` on the async runtime.
     log_cached_entry_writers: BTreeMap<String, BTreeMap<u64, u64>>,
+    /// Whether this device keeps its MLS state in a state bundle (`bundle-claim.enc` exists).
+    has_state_bundle: bool,
 }
 
 /// Newest non-expired cached decrypted text message for a group or DM backing group, read from
@@ -1130,6 +1132,11 @@ impl ReadOnlyMlsSnapshot {
     pub(crate) fn local_group_epoch(&self, channel_id: &str) -> Option<u64> {
         let canon = MlsSession::canonical_channel_key(channel_id);
         self.group_epochs.get(&canon).copied()
+    }
+
+    /// Whether this device keeps its MLS state in a state bundle (`bundle-claim.enc` exists).
+    pub(crate) fn has_state_bundle(&self) -> bool {
+        self.has_state_bundle
     }
 
     /// Returns `true` when this device holds a digest-verified local `.log-cache.enc` entry for
@@ -1326,6 +1333,7 @@ impl ReadOnlyMlsSnapshot {
                 log_cached_entry_writers.insert(chn_id.clone(), writers);
             }
         }
+        let has_state_bundle = session.group_store.read_bundle_claim()?.is_some();
         let MlsSession {
             _lock,
             state,
@@ -1356,6 +1364,7 @@ impl ReadOnlyMlsSnapshot {
             leaf_verdicts,
             group_epochs,
             log_cached_entry_writers,
+            has_state_bundle,
         }))
     }
 

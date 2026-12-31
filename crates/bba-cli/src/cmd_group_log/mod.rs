@@ -558,8 +558,14 @@ async fn cmd_group_log_read(
     let json_output = opts.json_output;
     let unsafe_raw = opts.unsafe_raw;
     let render_channel_id = channel_id.clone();
+    let globals_input = crate::cmd_doctor::SafeCommandGlobalsInput::from_opts(opts);
     let rendered = run_blocking("render group log output", move || {
         let channel_id = render_channel_id;
+        let future_epoch_read_cmd = bundle_managed.then(|| {
+            globals_input
+                .format_command_blocking(&format!("group read {channel_id} --unread"))
+                .unwrap_or_else(|| format!("hgy group read {channel_id} --unread"))
+        });
         if json_output {
             let entries_json: Vec<Value> = rendered_entries
                 .iter()
@@ -618,9 +624,12 @@ async fn cmd_group_log_read(
                         RenderedLogEntryKind::NotVerified { broken_piece } => {
                             obj["broken_piece"] = json!(broken_piece);
                         }
-                        RenderedLogEntryKind::Muted
-                        | RenderedLogEntryKind::OlderEpoch
-                        | RenderedLogEntryKind::FutureEpoch(_) => {}
+                        RenderedLogEntryKind::FutureEpoch(_) => {
+                            if let Some(ref read_cmd) = future_epoch_read_cmd {
+                                obj["next_command"] = json!(read_cmd);
+                            }
+                        }
+                        RenderedLogEntryKind::Muted | RenderedLogEntryKind::OlderEpoch => {}
                     }
                     obj
                 })
@@ -677,10 +686,8 @@ async fn cmd_group_log_read(
                         );
                     }
                     RenderedLogEntryKind::FutureEpoch(ep) => {
-                        if bundle_managed {
-                            header.push_str(&format!(
-                                " · not readable yet: run hgy group read {channel_id} --unread first"
-                            ));
+                        if let Some(ref read_cmd) = future_epoch_read_cmd {
+                            header.push_str(&format!(" · not readable yet: run {read_cmd} first"));
                         } else {
                             header.push_str(&format!(
                                 " · not readable yet: sealed under epoch {ep}; run the command again"

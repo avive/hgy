@@ -722,6 +722,13 @@ impl HeaderLine<'_> {
         self
     }
 
+    /// Append a locally formatted `hgy` command built strictly from the caller's own safe global
+    /// flags (`SafeCommandGlobalsInput`) and validated typed IDs (never peer-written text).
+    pub(crate) fn own_command(&mut self, cmd: &str) -> &mut Self {
+        self.line.push_str(cmd);
+        self
+    }
+
     /// Append a typed ID validated against `kind` (`parse_typed_id`). When invalid at column 0
     /// (`self.line.is_empty()`), prefixes `id=` so the line never starts with `[` (L4).
     pub(crate) fn id(&mut self, kind: IdKind, label: PeerFieldLabel, raw: &str) -> &mut Self {

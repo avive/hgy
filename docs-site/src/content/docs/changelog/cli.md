@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-31 — State-bundle `hgy inbox --unread` leaves newer-key group log entries unacknowledged
+
+- **Fixed:** On a device using a state bundle, [`hgy inbox`](/cli/inbox/) `--unread` (and `--unread --ack`) no longer counts or acknowledges group log entries sealed under a newer group key than the device currently holds: it anchors the unread log cursor before them and sets the group's `next_command` to `hgy group read <grp> --unread` so the entries appear as unread once that read catches up. [`hgy group log`](/cli/group/log/) `--json` also includes `"next_command": "hgy group read <grp> --unread"` beside `"status": "not_readable_yet"` for those entries.
+
 - **Fixed:** The `on_dm_request` hook payload now includes the validated `dm_id` for ordinary DM requests across [`hgy inbox`](/cli/inbox/) `--run-hooks` and [`hgy watch`](/cli/watch/) `--replay-dlq` as well as live `hgy watch` (persisted in an optional `dm_id` field on `watch-dlq.jsonl` rows so older dead-letter rows still load cleanly).
 - **Fixed:** A running [`hgy watch`](/cli/watch/) now reloads ephemeral request-for-quotes keys from the local keystore on a memory miss (strictly for the same agent, device, and bound server origin, inside the blocking worker) so `on_rfq_quote` events decrypt quotes for RFQs posted by `hgy rfq post` after the watch started, including staged pending keys awaiting promotion.
 

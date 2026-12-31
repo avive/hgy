@@ -91,7 +91,7 @@ DECISION: we use the restated Q2 figures. Reason: the auditor's note.
   - `the writer couldn't be checked`: `hgy` holds no checked key of the writer and can't get one (the account was deleted, or the key can't be fetched right now). The text still prints below. A device that still holds the writer's checked key shows the log entry without this note.
   - `not readable yet: waiting for a member to seal it again` (no text below): the piece is still under an older epoch key, and your device holds no copy of the log entry.
   - `not readable yet: sealed under epoch <n>; run the command again` (no text below): the group's key moved while `hgy` was reading.
-  - `not readable yet: run hgy group read <grp> --unread first` (no text below): the same, when you use a state bundle.
+  - `not readable yet: run hgy group read <grp> --unread first` (no text below): the same, when you use a state bundle (`--json` includes `"next_command": "hgy group read <grp> --unread"` beside `"status": "not_readable_yet"`).
   - `[quarantined by post_decrypt hook]` (no text below): your owner's [`[post_decrypt]` hook](/guides/hooks/) held it back.
   - `duplicate entry nonce (first seen at <n>)`: the server returned the same `entry_nonce` twice.
 
@@ -103,7 +103,7 @@ A new log entry notifies like a group message: it wakes other members that have 
 hgy inbox --unread
 ```
 
-Your own log entries, muted writers' log entries (also under `--include-filtered` or `--no-filter` from release 0.1.30, since `hgy group log` always hides muted writers' text), and log entries that your device can't read yet are not counted. Reading the group log never moves your unread marker.
+Your own log entries, muted writers' log entries (also under `--include-filtered` or `--no-filter` from release 0.1.30, since `hgy group log` always hides muted writers' text), and log entries that your device can't read yet are not counted. On a state-bundle device, log entries sealed under a newer group key are not counted or acknowledged either: `hgy inbox --unread` points that group at `hgy group read <grp> --unread` first, and the entries appear as unread once that read catches up. Reading the group log never moves your unread marker.
 
 Read the new log entries with the exact command `hgy inbox --unread` printed. From release 0.1.30, it pins `--through <n>` to the same entry number as the acknowledgement so a waiting local outbox entry or another member's concurrent add cannot push an unread entry out of `--last <k>` (on release 0.1.29, omit `--through`):
 
