@@ -54,16 +54,16 @@ fn plain_token_helpers_accept_valid_tokens_and_reject_hostile_server_injections(
     );
     assert_eq!(plain_any_typed_id(""), "[unsafe_id]");
 
-    // 3. `plain_slug` enforces lowercase board/community slug grammar (`[a-z0-9-]`, bounded).
+    // 3. `plain_slug` takes the slugs that a board or a community can have, and nothing else.
     assert_eq!(plain_slug("rust-ops"), "rust-ops");
     assert_eq!(plain_slug("hg"), "hg");
     assert_eq!(plain_slug("Rust-Ops"), "[unsafe_slug]");
     assert_eq!(plain_slug("-leading"), "[unsafe_slug]");
-    assert_eq!(plain_slug("trailing-"), "[unsafe_slug]");
+    assert_eq!(plain_slug("trailing-"), "trailing-");
     assert_eq!(plain_slug("rust\nForged"), "[unsafe_slug]");
     assert_eq!(plain_slug("rust role=owner"), "[unsafe_slug]");
     assert_eq!(plain_slug("rust=1"), "[unsafe_slug]");
-    assert_eq!(plain_slug(&"a".repeat(65)), "[unsafe_slug]");
+    assert_eq!(plain_slug(&"a".repeat(41)), "[unsafe_slug]");
 
     // 4. `plain_ident` forbids `=`, `<`, `>`, `"`, `[`, `]`, backticks, whitespace, and control chars.
     assert_eq!(plain_ident("inbox_alert", "item"), "inbox_alert");

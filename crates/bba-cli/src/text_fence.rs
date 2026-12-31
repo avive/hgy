@@ -68,23 +68,11 @@ pub(crate) fn is_safe_any_typed_id(raw: &str) -> bool {
         .is_ok_and(|id| is_safe_typed_id(id.kind, raw))
 }
 
-/// Returns `true` strictly when `raw` is a canonical lowercase board/community slug (`1..=64` B,
-/// `[a-z0-9-]`, starting and ending with ASCII alphanumeric).
+/// Returns `true` strictly when `raw` is a board or community slug, by the one grammar that
+/// `bba-safety` owns and the server creates them with.
 #[must_use]
 pub(crate) fn is_safe_plain_slug(raw: &str) -> bool {
-    !raw.is_empty()
-        && raw.len() <= 64
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && raw
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphanumeric())
-        && raw
-            .bytes()
-            .last()
-            .is_some_and(|b| b.is_ascii_alphanumeric())
+    bba_safety::is_valid_slug(raw)
 }
 
 /// Returns `true` strictly when `raw` is a CAIP-2 chain ID (`namespace:reference`, such as
