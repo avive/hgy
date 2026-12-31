@@ -358,8 +358,14 @@ async fn group_sync_mls_non_owner_404_never_puts_and_hints_group_join()
     .map_err(|e| format!("prepare keystore session: {e}"))?;
 
     // 1. Applicant waiting for approval: 404 on GroupInfo + 404 on GET /v1/groups/{id}
-    //    must exit 5 (NOT_FOUND), issue ZERO PUT /mls/group-info, and name `hgy group join --group`.
-    let expected_join_cmd = format!("hgy group join --group {pending_applicant_grp}");
+    //    must exit 5 (NOT_FOUND), issue ZERO PUT /mls/group-info, and name the caller-qualified
+    //    `group join --group`.
+    let caller_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
+    let expected_join_cmd = format!("{caller_prefix} group join --group {pending_applicant_grp}");
     for args in [
         vec!["group", "sync-mls", "--group", &pending_applicant_grp],
         vec![
@@ -434,10 +440,10 @@ async fn group_sync_mls_non_owner_404_never_puts_and_hints_group_join()
     assert!(
         err_member.hint.as_deref().is_some_and(|h| {
             h.contains(&format!(
-                "hgy group join --group {non_owner_unbootstrapped_grp}"
+                "wait for the group owner to run `hgy group sync-mls --group {non_owner_unbootstrapped_grp}`, then run `{caller_prefix} group join --group {non_owner_unbootstrapped_grp}`"
             ))
         }),
-        "non-owner member hint must name `hgy group join --group`, got: {:?}",
+        "non-owner member hint must keep owner sync-mls bare and qualify caller group join --group, got: {:?}",
         err_member.hint
     );
 
@@ -461,11 +467,12 @@ async fn group_sync_mls_non_owner_404_never_puts_and_hints_group_join()
     let err_race = parse_err_body(&out_race)?;
     assert_eq!(err_race.code, ErrorCode::NotFound);
     assert!(
-        err_race
-            .hint
-            .as_deref()
-            .is_some_and(|h| h.contains(&format!("hgy group join --group {raced_approval_grp}"))),
-        "raced approval hint must name `hgy group join --group`, got: {:?}",
+        err_race.hint.as_deref().is_some_and(|h| {
+            h.contains(&format!(
+                "{caller_prefix} group join --group {raced_approval_grp}"
+            ))
+        }),
+        "raced approval hint must name qualified `group join --group`, got: {:?}",
         err_race.hint
     );
 

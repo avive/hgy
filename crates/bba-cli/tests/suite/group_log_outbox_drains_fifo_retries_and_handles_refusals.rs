@@ -1660,9 +1660,13 @@ async fn keyless_group_log_add_refuses_not_found_preserving_earlier_waiting_entr
         String::from_utf8_lossy(&out_fresh.stdout),
         String::from_utf8_lossy(&out_fresh.stderr)
     );
+    let expected_prefix = format!(
+        "hgy --server {server_url} --keystore {}",
+        fix.ks_path.display()
+    );
     let stderr_fresh = String::from_utf8_lossy(&out_fresh.stderr);
     assert!(
-        stderr_fresh.contains(&format!("hgy group join {grp_keyless}")),
+        stderr_fresh.contains(&format!("{expected_prefix} group join {grp_keyless}")),
         "expected join command in error: {stderr_fresh}"
     );
     assert!(
@@ -1707,7 +1711,7 @@ async fn keyless_group_log_add_refuses_not_found_preserving_earlier_waiting_entr
     assert_eq!(out_with_prior.status.code(), Some(5));
     let stderr_prior = String::from_utf8_lossy(&out_with_prior.stderr);
     assert!(
-        stderr_prior.contains(&format!("hgy group join {grp_keyless}")),
+        stderr_prior.contains(&format!("{expected_prefix} group join {grp_keyless}")),
         "expected join command: {stderr_prior}"
     );
     assert!(

@@ -662,8 +662,9 @@ async fn channel_create_prints_sync_next_step_and_join_hints_missing_group_info(
     assert!(!err_missing.retryable);
     let hint_missing = err_missing.hint.expect("hint of a group that isn't shown");
     assert!(
-        hint_missing.contains(&format!("`hgy group join-request {missing_channel_id}`"))
-            && !hint_missing.contains("sync-mls"),
+        hint_missing.contains(&format!(
+            "`{caller_prefix} group join-request {missing_channel_id}`"
+        )) && !hint_missing.contains("sync-mls"),
         "{hint_missing}"
     );
 

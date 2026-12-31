@@ -3255,8 +3255,14 @@ async fn read_only_doc_get_and_stream_join_preserve_unread_and_welcome_503_block
     .await?;
     assert!(!newer_doc.status.success());
     let newer_doc_err = String::from_utf8_lossy(&newer_doc.stderr);
+    let bob_doc_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        bob.ks_path.display(),
+        bob.pass_file.display()
+    );
     assert!(
-        newer_doc_err.contains("CONFLICT") && newer_doc_err.contains("hgy group read"),
+        newer_doc_err.contains("CONFLICT")
+            && newer_doc_err.contains(&format!("{bob_doc_prefix} group read {chn_doc_s}")),
         "doc get on newer epoch while deferring unread must guide bba channel read: {newer_doc_err}"
     );
     let newer_pol = run_bba(
@@ -4217,10 +4223,18 @@ async fn dm_deferred_sync_hint_and_channel_read_preserves_burned_scheduled_dm_e2
     .await?;
     assert!(sync_dm.status.success());
     let sync_dm_stderr = String::from_utf8_lossy(&sync_dm.stderr);
+    let bob_dm_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        bob.ks_path.display(),
+        bob.pass_file.display()
+    );
     assert!(
-        sync_dm_stderr.contains(&format!("hgy dm read {dm_s}"))
-            && !sync_dm_stderr.contains(&format!("hgy group read {chn_s}")),
-        "deferred sync-mls on DM backing channel must recommend `hgy dm read {dm_s}`: {sync_dm_stderr}"
+        sync_dm_stderr.contains(&format!("{bob_dm_prefix} dm read {dm_s}"))
+            && sync_dm_stderr.contains(&format!(
+                "{bob_dm_prefix} group sync-mls {chn_s} --skip-unread"
+            ))
+            && !sync_dm_stderr.contains(&format!("group read {chn_s}")),
+        "deferred sync-mls on DM backing channel must recommend `{bob_dm_prefix} dm read {dm_s}`: {sync_dm_stderr}"
     );
     let join_dm = run_bba(
         &bob.dir,
@@ -4233,9 +4247,12 @@ async fn dm_deferred_sync_hint_and_channel_read_preserves_burned_scheduled_dm_e2
     assert!(join_dm.status.success());
     let join_dm_stderr = String::from_utf8_lossy(&join_dm.stderr);
     assert!(
-        join_dm_stderr.contains(&format!("hgy dm read {dm_s}"))
-            && !join_dm_stderr.contains(&format!("hgy group read {chn_s}")),
-        "deferred channel join on DM backing channel must recommend `hgy dm read {dm_s}`: {join_dm_stderr}"
+        join_dm_stderr.contains(&format!("{bob_dm_prefix} dm read {dm_s}"))
+            && join_dm_stderr.contains(&format!(
+                "{bob_dm_prefix} group sync-mls {chn_s} --skip-unread"
+            ))
+            && !join_dm_stderr.contains(&format!("group read {chn_s}")),
+        "deferred channel join on DM backing channel must recommend `{bob_dm_prefix} dm read {dm_s}`: {join_dm_stderr}"
     );
 
     // (b) Even if Bob runs `hgy group read <chn>` directly (which burns the zero-delay scheduled
@@ -13271,7 +13288,7 @@ async fn rr1_dropped_staged_removal_warns_fails_once_conflict_and_restages_on_re
         "bare sync-mls stderr must warn naming Bob and `{expected_rerun}`: {bare_stderr}"
     );
     assert!(
-        !bare_stderr.contains("(retry with `hgy group sync-mls"),
+        !bare_stderr.contains("(retry with `hgy "),
         "bare sync-mls must omit the generic retry suffix for non-retryable dropped removal: {bare_stderr}"
     );
     let bare_err = bare_stderr

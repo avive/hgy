@@ -2490,10 +2490,17 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         String::from_utf8_lossy(&out_rate_deferred.stderr)
     );
     let rate_def_stderr = String::from_utf8_lossy(&out_rate_deferred.stderr);
+    let expected_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
     assert!(
         rate_def_stderr.contains("deferred advancing")
-            && rate_def_stderr.contains("hgy group read")
-            && rate_def_stderr.contains("--skip-unread"),
+            && rate_def_stderr.contains(&format!("{expected_prefix} group read {rate_chn_str}"))
+            && rate_def_stderr.contains(&format!(
+                "{expected_prefix} group sync-mls {rate_chn_str} --skip-unread"
+            )),
         "expected unread-preserving defer stderr notice on default sync-mls, got: {rate_def_stderr}"
     );
     let rate_def_json: Value = serde_json::from_slice(&out_rate_deferred.stdout)?;
@@ -2531,7 +2538,7 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
     let rate_ok_stderr = String::from_utf8_lossy(&out_rate_ok.stderr);
     assert!(
         rate_ok_stderr.contains("without draining prior-epoch messages")
-            && rate_ok_stderr.contains("hgy group read"),
+            && rate_ok_stderr.contains(&format!("{expected_prefix} group read {rate_chn_str}")),
         "expected forward-secrecy epoch-advance stderr notice on catch_up_commits, got: {rate_ok_stderr}"
     );
     let rate_ok_json: Value = serde_json::from_slice(&out_rate_ok.stdout)?;

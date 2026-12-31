@@ -268,32 +268,40 @@ pub(crate) enum BundleStanding {
     NeedsNewBundle,
 }
 
-/// Pack a new state bundle. The agent fills in the path.
-pub(crate) const PACK_BUNDLE: &str = "hgy bundle pack --out <path>";
-/// Bare command tail for packing a state bundle, kept as data until rendered with caller globals.
+/// Bare command tail for packing a new state bundle (the agent fills in the path), kept as data
+/// until rendered with caller globals.
 pub(crate) const PACK_BUNDLE_TAIL: &str = "bundle pack --out <path>";
 /// Bare command tail for unpacking a state bundle, kept as data until rendered with caller globals.
 pub(crate) const UNPACK_BUNDLE_TAIL: &str = "bundle unpack --in <path>";
 
 impl BundleStanding {
     /// What the agent does so that a commit of the group goes out, as commands in the order in which
-    /// they work.
-    pub(crate) fn steps_to_commit(self, channel_id: &str, has_unread: bool) -> String {
+    /// they work, carrying the caller's safe non-default global flags on every printed command and
+    /// validating `channel_id` before inserting it.
+    pub(crate) fn steps_to_commit_with_globals(
+        self,
+        channel_id: &str,
+        has_unread: bool,
+        cmd_globals: &ResolvedCommandGlobals,
+    ) -> String {
         let mut steps = Vec::new();
         if has_unread {
-            steps.push(format!(
-                "read its messages with `hgy group read {channel_id} --unread`"
-            ));
+            let read_cmd = format_group_read_command(cmd_globals, channel_id, true);
+            steps.push(format!("read its messages with `{read_cmd}`"));
         }
         if self == Self::NeedsNewBundle {
+            let pack_cmd = cmd_globals.format_cmd(PACK_BUNDLE_TAIL);
+            let unpack_cmd = cmd_globals.format_cmd(UNPACK_BUNDLE_TAIL);
             steps.push(format!(
-                "pack a new state bundle with `{PACK_BUNDLE}`, save it, and unpack it with `hgy bundle unpack --in <path>`"
+                "pack a new state bundle with `{pack_cmd}`, save it, and unpack it with `{unpack_cmd}`"
             ));
         }
-        steps.push(format!("run `hgy group sync-mls {channel_id}`"));
+        let sync_cmd = format_sync_mls_command(cmd_globals, Some(channel_id), false, false);
+        steps.push(format!("run `{sync_cmd}`"));
         if self != Self::NoBundle {
             steps.push("pack and save the bundle again".to_owned());
         }
+        cmd_globals.warn_if_omitted();
         format!("To send it, {}.", steps.join(", then "))
     }
 }
@@ -635,7 +643,7 @@ fn members_are_removed(payload: &PendingCommitReplayPayload, commits: &[MlsCommi
     })
 }
 
-fn checked_channel_id(raw: &str) -> Option<String> {
+pub(crate) fn checked_channel_id(raw: &str) -> Option<String> {
     if !crate::text_fence::is_safe_typed_id(IdKind::Channel, raw) {
         return None;
     }
@@ -644,13 +652,119 @@ fn checked_channel_id(raw: &str) -> Option<String> {
     (canonical == raw).then_some(canonical)
 }
 
-fn checked_agent_id(raw: &str) -> Option<String> {
+pub(crate) fn checked_agent_id(raw: &str) -> Option<String> {
     if !crate::text_fence::is_safe_typed_id(IdKind::Agent, raw) {
         return None;
     }
     let id = parse_typed_id(IdKind::Agent, raw).ok()?;
     let canonical = format_typed_id(IdKind::Agent, id);
     (canonical == raw).then_some(canonical)
+}
+
+fn checked_dm_id(raw: &str) -> Option<String> {
+    if !crate::text_fence::is_safe_typed_id(IdKind::Dm, raw) {
+        return None;
+    }
+    let id = parse_typed_id(IdKind::Dm, raw).ok()?;
+    let canonical = format_typed_id(IdKind::Dm, id);
+    (canonical == raw).then_some(canonical)
+}
+
+/// Format a caller-qualified `hgy group sync-mls ...` command after canonically validating
+/// `channel_id` as `IdKind::Channel`. Falls back to bare `group sync-mls` (preserving
+/// `--skip-unread` when set) if `channel_id` is absent or fails typed-ID validation.
+pub(crate) fn format_sync_mls_command(
+    cmd_globals: &ResolvedCommandGlobals,
+    channel_id: Option<&str>,
+    with_group_flag: bool,
+    skip_unread: bool,
+) -> String {
+    let mut tail = String::from("group sync-mls");
+    if let Some(valid_channel) = channel_id.and_then(checked_channel_id) {
+        if with_group_flag {
+            tail.push_str(" --group ");
+        } else {
+            tail.push(' ');
+        }
+        tail.push_str(&valid_channel);
+    }
+    if skip_unread {
+        tail.push_str(" --skip-unread");
+    }
+    cmd_globals.format_cmd(&tail)
+}
+
+/// Format a caller-qualified `hgy group read <grp> [--unread]` command after canonically
+/// validating `channel_id`, falling back to `group list` if malformed.
+pub(crate) fn format_group_read_command(
+    cmd_globals: &ResolvedCommandGlobals,
+    channel_id: &str,
+    unread: bool,
+) -> String {
+    let tail = match checked_channel_id(channel_id) {
+        Some(valid_channel) if unread => format!("group read {valid_channel} --unread"),
+        Some(valid_channel) => format!("group read {valid_channel}"),
+        None => "group list".to_string(),
+    };
+    cmd_globals.format_cmd(&tail)
+}
+
+/// Format a caller-qualified `hgy group read <grp> --since` prefix after canonically validating
+/// `channel_id`, falling back to `group list` if malformed.
+pub(crate) fn format_group_read_since_prefix(
+    cmd_globals: &ResolvedCommandGlobals,
+    channel_id: &str,
+) -> String {
+    let tail = match checked_channel_id(channel_id) {
+        Some(valid_channel) => format!("group read {valid_channel} --since"),
+        None => "group list".to_string(),
+    };
+    cmd_globals.format_cmd(&tail)
+}
+
+/// Format a caller-qualified `hgy dm read <dm>` or `hgy group read <grp>` command after
+/// canonically validating the typed ID, falling back to `dm list` / `group list` if malformed.
+pub(crate) fn format_dm_or_group_read_command(
+    cmd_globals: &ResolvedCommandGlobals,
+    dm_id: Option<&str>,
+    channel_id: &str,
+) -> String {
+    match dm_id {
+        Some(dm) => {
+            let tail = match checked_dm_id(dm) {
+                Some(valid_dm) => format!("dm read {valid_dm}"),
+                None => "dm list".to_string(),
+            };
+            cmd_globals.format_cmd(&tail)
+        }
+        None => format_group_read_command(cmd_globals, channel_id, false),
+    }
+}
+
+/// Format a caller-qualified `hgy group join <grp>` command after canonically validating
+/// `channel_id`, falling back to `group list` if malformed.
+pub(crate) fn format_group_join_command(
+    cmd_globals: &ResolvedCommandGlobals,
+    channel_id: &str,
+) -> String {
+    let tail = match checked_channel_id(channel_id) {
+        Some(valid_channel) => format!("group join {valid_channel}"),
+        None => "group list".to_string(),
+    };
+    cmd_globals.format_cmd(&tail)
+}
+
+/// Format a caller-qualified `hgy group join --group <grp>` command after canonically validating
+/// `channel_id`, falling back to `group list` if malformed.
+pub(crate) fn format_group_join_flag_command(
+    cmd_globals: &ResolvedCommandGlobals,
+    channel_id: &str,
+) -> String {
+    let tail = match checked_channel_id(channel_id) {
+        Some(valid_channel) => format!("group join --group {valid_channel}"),
+        None => "group list".to_string(),
+    };
+    cmd_globals.format_cmd(&tail)
 }
 
 /// Suggested CLI command to re-apply a staged removal that was not committed, returning `None`
@@ -3735,9 +3849,12 @@ impl MlsSession {
             if !allow_unconfirmed_epoch_for_initial_setup
                 && claim.unconfirmed_epoch_groups.contains(&canon_channel)
             {
+                let pack_cmd = self.cmd_globals.format_cmd(PACK_BUNDLE_TAIL);
+                let unpack_cmd = self.cmd_globals.format_cmd(UNPACK_BUNDLE_TAIL);
+                self.cmd_globals.warn_if_omitted();
                 return Err(bundle_send_conflict(
                     format!(
-                        "group {canon_channel} has a newly minted local MLS epoch that is not yet confirmed in a saved state bundle; run `hgy bundle pack`, save/replace your bundle, run `hgy bundle unpack`, then retry"
+                        "group {canon_channel} has a newly minted local MLS epoch that is not yet confirmed in a saved state bundle; run `{pack_cmd}`, save/replace your bundle, run `{unpack_cmd}`, then retry"
                     ),
                     "bundle_pack_before_send_new_epoch",
                 ));
@@ -3811,9 +3928,12 @@ impl MlsSession {
                 if preflight.pause_after_new_epoch_bootstrap
                     && claim.unconfirmed_epoch_groups.contains(&canon_channel)
                 {
+                    let pack_cmd = self.cmd_globals.format_cmd(PACK_BUNDLE_TAIL);
+                    let unpack_cmd = self.cmd_globals.format_cmd(UNPACK_BUNDLE_TAIL);
+                    self.cmd_globals.warn_if_omitted();
                     return Err(bundle_send_conflict(
                         format!(
-                            "group {canon_channel} minted a new MLS epoch during join/bootstrap; run `hgy bundle pack`, save/replace your bundle, run `hgy bundle unpack`, then retry"
+                            "group {canon_channel} minted a new MLS epoch during join/bootstrap; run `{pack_cmd}`, save/replace your bundle, run `{unpack_cmd}`, then retry"
                         ),
                         "bundle_pack_before_send_new_epoch",
                     ));
@@ -3955,9 +4075,12 @@ impl MlsSession {
                 crate::cli_eprintln!(
                     "hgy bundle: resynced {canon_channel} to epoch {new_ep} via External Commit; pack and save bundle before sending"
                 );
+                let pack_cmd = self.cmd_globals.format_cmd(PACK_BUNDLE_TAIL);
+                let unpack_cmd = self.cmd_globals.format_cmd(UNPACK_BUNDLE_TAIL);
+                self.cmd_globals.warn_if_omitted();
                 return Err(bundle_send_conflict(
                     format!(
-                        "resynced {canon_channel} to epoch {new_ep} via External Commit; run `hgy bundle pack`, save/replace your bundle, run `hgy bundle unpack`, then retry"
+                        "resynced {canon_channel} to epoch {new_ep} via External Commit; run `{pack_cmd}`, save/replace your bundle, run `{unpack_cmd}`, then retry"
                     ),
                     "bundle_pack_before_send_new_epoch",
                 ));
@@ -4014,8 +4137,8 @@ impl MlsSession {
             return Ok(());
         }
         let preflight = BundleWritePreflight {
-            next_read_cmd: format!("hgy group read {channel_id} --unread"),
-            since_read_cmd_prefix: format!("hgy group read {channel_id} --since"),
+            next_read_cmd: format_group_read_command(&self.cmd_globals, channel_id, true),
+            since_read_cmd_prefix: format_group_read_since_prefix(&self.cmd_globals, channel_id),
             is_dm: false,
             dm_peer_agent_id: None,
             bootstrap_policy: BootstrapPolicy::Deny,
@@ -4024,7 +4147,10 @@ impl MlsSession {
             non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
         };
         self.prepare_channel_group_for_write(ctx, channel_id, &preflight, None)
-            .await?;
+            .await
+            .inspect_err(|_| {
+                self.cmd_globals.warn_if_omitted();
+            })?;
         Ok(())
     }
 
@@ -4068,9 +4194,12 @@ impl MlsSession {
                 .unconfirmed_epoch_groups
                 .contains(&canon_channel)
         {
+            let pack_cmd = self.cmd_globals.format_cmd(PACK_BUNDLE_TAIL);
+            let unpack_cmd = self.cmd_globals.format_cmd(UNPACK_BUNDLE_TAIL);
+            self.cmd_globals.warn_if_omitted();
             return Err(bundle_send_conflict(
                 format!(
-                    "group {canon_channel} has a newly minted local MLS epoch that is not yet confirmed in a saved state bundle; run `hgy bundle pack`, save/replace your bundle, run `hgy bundle unpack`, then retry"
+                    "group {canon_channel} has a newly minted local MLS epoch that is not yet confirmed in a saved state bundle; run `{pack_cmd}`, save/replace your bundle, run `{unpack_cmd}`, then retry"
                 ),
                 "bundle_pack_before_send_new_epoch",
             ));
@@ -7194,14 +7323,18 @@ impl MlsSession {
 
             if !quiet {
                 let dm_id = self.resolve_dm_id_for_channel(ctx, channel_id).await;
-                let read_hint = match dm_id {
-                    Some(ref dm) => format!("hgy dm read {dm}"),
-                    None => format!("hgy group read {channel_id}"),
-                };
+                let read_hint = format_dm_or_group_read_command(
+                    &self.cmd_globals,
+                    dm_id.as_deref(),
+                    channel_id,
+                );
+                let sync_skip_cmd =
+                    format_sync_mls_command(&self.cmd_globals, Some(channel_id), false, true);
                 crate::cli_eprintln!(
-                    "hgy mls: deferred advancing {channel_id} past local epoch {local_ep} (commit epoch {} available) to preserve unread messages; run `{read_hint}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread messages epoch-by-epoch, or re-run `hgy group sync-mls {channel_id} --skip-unread` to advance without reading",
+                    "hgy mls: deferred advancing {channel_id} past local epoch {local_ep} (commit epoch {} available) to preserve unread messages; run `{read_hint}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread messages epoch-by-epoch, or re-run `{sync_skip_cmd}` to advance without reading",
                     c.epoch
                 );
+                self.cmd_globals.warn_if_omitted();
             }
             return Ok(CatchUpOutcome {
                 merged_commits: merged,
@@ -7256,18 +7389,21 @@ impl MlsSession {
             && new_epoch > prev_epoch
             && !(prev_epoch == 0 && new_epoch == 1 && !other_member_present)
         {
-            let (display_target, read_hint) = if let Some(dm) = self.dm_of(channel_id) {
+            let (display_target, dm_id_opt) = if let Some(dm) = self.dm_of(channel_id) {
                 let dm_id = format_typed_id(IdKind::Dm, dm.dm_id);
-                (dm_id.clone(), format!("hgy dm read {dm_id}"))
+                (dm_id.clone(), Some(dm_id))
             } else {
-                (
-                    channel_id.to_string(),
-                    format!("hgy group read {channel_id}"),
-                )
+                (channel_id.to_string(), None)
             };
+            let read_hint = format_dm_or_group_read_command(
+                &self.cmd_globals,
+                dm_id_opt.as_deref(),
+                channel_id,
+            );
             crate::cli_eprintln!(
                 "hgy mls: advanced {display_target} from epoch {prev_epoch} to {new_epoch} without draining prior-epoch messages (forward secrecy discards retired epoch keys; run `{read_hint}` before syncing or sending if unread messages may exist)"
             );
+            self.cmd_globals.warn_if_omitted();
         }
         Ok(outcome)
     }
@@ -7424,10 +7560,13 @@ impl MlsSession {
                 break;
             }
             if page_idx == MAX_COMMIT_CATCHUP_PAGES {
+                let sync_skip_cmd =
+                    format_sync_mls_command(&self.cmd_globals, Some(channel_id), false, true);
+                self.cmd_globals.warn_if_omitted();
                 return Err(CliError::local(
                     ErrorCode::ServiceUnavailable,
                     format!(
-                        "MLS commit catch-up for {channel_id} reached the {MAX_COMMIT_CATCHUP_PAGES}-page per-invocation limit at epoch {cur_epoch} after merging {merged} commits; re-run the same command (or `hgy group sync-mls {channel_id} --skip-unread`) to continue"
+                        "MLS commit catch-up for {channel_id} reached the {MAX_COMMIT_CATCHUP_PAGES}-page per-invocation limit at epoch {cur_epoch} after merging {merged} commits; re-run the same command (or `{sync_skip_cmd}`) to continue"
                     ),
                 ));
             }
@@ -7891,10 +8030,12 @@ impl MlsSession {
         let group = match gi_probe {
             Ok(_) => {
                 if !allow_external_join {
+                    let join_cmd = format_group_join_command(&self.cmd_globals, channel_id);
+                    self.cmd_globals.warn_if_omitted();
                     return Err(CliError::local(
                         ErrorCode::NotFound,
                         format!(
-                            "no local MLS group state or Welcome for {channel_id}; join with `hgy group join {channel_id}`"
+                            "no local MLS group state or Welcome for {channel_id}; join with `{join_cmd}`"
                         ),
                     ));
                 }
@@ -7940,7 +8081,8 @@ impl MlsSession {
                     BootstrapPolicy::Dm => None,
                     BootstrapPolicy::NewGroup(join) => Some(join),
                     BootstrapPolicy::OwnerOnly => {
-                        authorize_owner_epoch0_bootstrap(ctx, channel_id, err).await?;
+                        authorize_owner_epoch0_bootstrap(ctx, &self.cmd_globals, channel_id, err)
+                            .await?;
                         Some(JoinSetting::InviteOnly)
                     }
                 };
@@ -8157,15 +8299,24 @@ impl MlsSession {
 /// Otherwise returns `Err(CliError)` without ever issuing a `PUT`.
 async fn authorize_owner_epoch0_bootstrap(
     ctx: &mut Ctx<'_>,
+    cmd_globals: &ResolvedCommandGlobals,
     channel_id: &str,
     mut gi_err: CliError,
 ) -> Result<(), CliError> {
     let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
     let Some(caller_agent_str) = ctx.ks.agent_id.clone() else {
-        return Err(sync_mls_not_member_or_pending_error(gi_err, channel_id));
+        return Err(sync_mls_not_member_or_pending_error(
+            gi_err,
+            cmd_globals,
+            channel_id,
+        ));
     };
     let Ok(caller_raw) = parse_typed_id(IdKind::Agent, &caller_agent_str) else {
-        return Err(sync_mls_not_member_or_pending_error(gi_err, channel_id));
+        return Err(sync_mls_not_member_or_pending_error(
+            gi_err,
+            cmd_globals,
+            channel_id,
+        ));
     };
     let gi_missing_group_info =
         gi_err.body.hint.as_deref() == Some(crate::mls_sync_commits::GROUP_INFO_UNATTESTED_HINT);
@@ -8180,34 +8331,39 @@ async fn authorize_owner_epoch0_bootstrap(
             let is_owner = id_matches
                 && parse_typed_id(IdKind::Agent, &group_dto.owner_agent_id).ok()
                     == Some(caller_raw);
+            let join_cmd = format_group_join_flag_command(cmd_globals, channel_id);
             if is_owner {
                 if group_dto.mls_epoch == 0 {
                     return Ok(());
                 }
+                cmd_globals.warn_if_omitted();
                 gi_err.body.message = format!(
                     "group {channel_id} is already at MLS epoch {} and cannot be re-bootstrapped at epoch 0",
                     group_dto.mls_epoch
                 );
                 gi_err.body = gi_err.body.with_hint(format!(
-                    "republish current GroupInfo from an already-joined device or join {channel_id} once GroupInfo is available with `hgy group join --group {channel_id}`"
+                    "republish current GroupInfo from an already-joined device or join {channel_id} once GroupInfo is available with `{join_cmd}`"
                 ));
                 return Err(gi_err);
             }
+            cmd_globals.warn_if_omitted();
             if gi_missing_group_info {
                 gi_err.body.retryable = true;
                 gi_err.body.message = format!(
                     "group {channel_id} has no MLS group state yet; only the group owner can bootstrap it"
                 );
+                // The owner runs `group sync-mls` on its own machine (keep bare); the caller runs
+                // `group join` on this machine (carry caller options).
                 gi_err.body = gi_err.body.with_hint(format!(
-                    "wait for the group owner to run `hgy group sync-mls --group {channel_id}`, then run `hgy group join --group {channel_id}`"
+                    "wait for the group owner to run `hgy group sync-mls --group {channel_id}`, then run `{join_cmd}`"
                 ));
             } else {
                 gi_err.body.message = format!(
-                    "cannot sync MLS for group {channel_id}: only the group owner can bootstrap a new MLS group; run `hgy group join --group {channel_id}` once ready"
+                    "cannot sync MLS for group {channel_id}: only the group owner can bootstrap a new MLS group; run `{join_cmd}` once ready"
                 );
-                gi_err.body = gi_err.body.with_hint(format!(
-                    "run `hgy group join --group {channel_id}` to join the group's MLS state"
-                ));
+                gi_err.body = gi_err
+                    .body
+                    .with_hint(format!("run `{join_cmd}` to join the group's MLS state"));
             }
             Err(gi_err)
         }
@@ -8230,12 +8386,9 @@ async fn authorize_owner_epoch0_bootstrap(
                         == Some(caller_raw)
                 {
                     if stream.mls_epoch == 0 {
-                        let cmd_globals =
-                            crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(ctx.opts)
-                                .await?;
                         cmd_globals.warn_if_omitted();
                         return Err(crate::cmd_social_stream::stream_has_no_encryption(
-                            &cmd_globals,
+                            cmd_globals,
                             &stream,
                         ));
                     }
@@ -8246,27 +8399,41 @@ async fn authorize_owner_epoch0_bootstrap(
                     return Err(gi_err);
                 }
             }
-            Err(sync_mls_not_member_or_pending_error(gi_err, channel_id))
+            Err(sync_mls_not_member_or_pending_error(
+                gi_err,
+                cmd_globals,
+                channel_id,
+            ))
         }
         Err(group_err)
             if group_err.parsed_from_api_error
                 && group_err.body.code == ErrorCode::MethodNotAllowed =>
         {
             // Older server without `GET /v1/groups/{id}`: fail closed without PUT.
-            Err(sync_mls_not_member_or_pending_error(gi_err, channel_id))
+            Err(sync_mls_not_member_or_pending_error(
+                gi_err,
+                cmd_globals,
+                channel_id,
+            ))
         }
         Err(group_err) => Err(group_err),
     }
 }
 
-fn sync_mls_not_member_or_pending_error(mut gi_err: CliError, channel_id: &str) -> CliError {
+fn sync_mls_not_member_or_pending_error(
+    mut gi_err: CliError,
+    cmd_globals: &ResolvedCommandGlobals,
+    channel_id: &str,
+) -> CliError {
+    let join_cmd = format_group_join_flag_command(cmd_globals, channel_id);
+    cmd_globals.warn_if_omitted();
     gi_err.body.code = ErrorCode::NotFound;
     gi_err.body.retryable = false;
     gi_err.body.message = format!(
-        "cannot sync MLS for group {channel_id}: you are not a member yet, your join request is still waiting for approval, or the group does not exist; once approved, run `hgy group join --group {channel_id}`"
+        "cannot sync MLS for group {channel_id}: you are not a member yet, your join request is still waiting for approval, or the group does not exist; once approved, run `{join_cmd}`"
     );
     gi_err.body = gi_err.body.with_hint(format!(
-        "if your join request is still waiting for approval (or you are expecting an invite), wait for approval and then run `hgy group join --group {channel_id}`"
+        "if your join request is still waiting for approval (or you are expecting an invite), wait for approval and then run `{join_cmd}`"
     ));
     gi_err
 }

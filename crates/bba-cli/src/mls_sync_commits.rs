@@ -77,9 +77,15 @@ pub(crate) fn waits_for_an_add(err: &CliError) -> bool {
 
 /// What an agent hears after its approval or its accept, until the device of the admin that let it in
 /// has added it.
-async fn waits_for_the_admins_add(ctx: &mut Ctx<'_>, channel_id: &str) -> CliError {
+async fn waits_for_the_admins_add(
+    ctx: &mut Ctx<'_>,
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    channel_id: &str,
+) -> CliError {
+    let join_cmd = crate::mls_sync::format_group_join_command(cmd_globals, channel_id);
+    cmd_globals.warn_if_omitted();
     let mut message = format!(
-        "You are a member of {channel_id}. Your place comes when the `hgy` of the admin that let you in has added this device. Then run `hgy group join {channel_id}`."
+        "You are a member of {channel_id}. Your place comes when the `hgy` of the admin that let you in has added this device. Then run `{join_cmd}`."
     );
     // A subscription runs from the approval, so its end counts while the agent waits.
     let path = format!("/v1/groups/{}/membership", percent_encode(channel_id));
@@ -238,13 +244,24 @@ fn format_id_list_bounded(ids: &[String], max_items: usize) -> String {
 /// accompanying human hint and `remaining_agent_ids` JSON array.
 const MAX_INLINE_RESUME_AGENTS: usize = 16;
 
-fn format_add_resume_command(channel_id: &str, remaining: &[String]) -> String {
-    let flags: Vec<String> = remaining
-        .iter()
-        .take(MAX_INLINE_RESUME_AGENTS)
-        .map(|a| format!("--agent {a}"))
-        .collect();
-    format!("hgy group add-member {channel_id} {}", flags.join(" "))
+fn format_add_resume_command(
+    channel_id: &str,
+    remaining: &[String],
+    cmd_globals: &ResolvedCommandGlobals,
+) -> Option<String> {
+    let valid_channel = crate::mls_sync::checked_channel_id(channel_id)?;
+    let mut flags: Vec<String> = Vec::new();
+    for agent_id in remaining.iter().take(MAX_INLINE_RESUME_AGENTS) {
+        let valid_agent = crate::mls_sync::checked_agent_id(agent_id)?;
+        flags.push(format!("--agent {valid_agent}"));
+    }
+    if flags.is_empty() {
+        return None;
+    }
+    Some(cmd_globals.format_cmd(&format!(
+        "group add-member {valid_channel} {}",
+        flags.join(" ")
+    )))
 }
 
 fn collect_remaining_add_agents(
@@ -279,6 +296,10 @@ fn collect_remaining_add_agents(
 /// Enrich an error encountered mid-batch in `commit_add_agents` with the confirmed epoch,
 /// completed vs. remaining agent IDs, and an exact resume command while preserving any existing
 /// hint (such as undecided staged-commit `sync-mls` guidance) and `retry_after_ms`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "carries error, channel, confirmed epoch, progress sets, and resolved caller command globals"
+)]
 fn attach_partial_add_progress(
     mut err: CliError,
     channel_id: &str,
@@ -287,6 +308,7 @@ fn attach_partial_add_progress(
     already_present_agents: &BTreeSet<String>,
     remaining: &[String],
     unsatisfied_no_kp_agents: &BTreeSet<String>,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> CliError {
     let done: Vec<String> = completed_agents
         .union(already_present_agents)
@@ -325,8 +347,9 @@ fn attach_partial_add_progress(
             .message
             .push_str(&format!(" (partial progress: {})", parts.join(", ")));
     }
-    let resume_cmd = if !remaining.is_empty() {
-        let cmd = format_add_resume_command(channel_id, remaining);
+    let resume_cmd = if !remaining.is_empty()
+        && let Some(cmd) = format_add_resume_command(channel_id, remaining, cmd_globals)
+    {
         let chunk_note = if remaining.len() > MAX_INLINE_RESUME_AGENTS {
             format!(
                 " (first {MAX_INLINE_RESUME_AGENTS} of {}; see remaining_agent_ids for all)",
@@ -345,6 +368,7 @@ fn attach_partial_add_progress(
             None => format!("resume only the remaining agent(s){chunk_note}: {cmd}"),
         };
         err.body.hint = Some(merged_hint);
+        cmd_globals.warn_if_omitted();
         Some(cmd)
     } else {
         None
@@ -1256,7 +1280,7 @@ impl MlsSession {
             }
             // A join by itself would be one that nobody can prove an admin wanted.
             if add_follows && invite_token.is_none() {
-                return Err(waits_for_the_admins_add(ctx, channel_id).await);
+                return Err(waits_for_the_admins_add(ctx, &self.cmd_globals, channel_id).await);
             }
             let in_force = self
                 .statements_in_force_with(channel_id, &statements)
@@ -1973,11 +1997,16 @@ impl MlsSession {
             .load_channel_group_async(channel_id)
             .await?
             .ok_or_else(|| {
+                let sync_cmd = crate::mls_sync::format_sync_mls_command(
+                    &self.cmd_globals,
+                    Some(channel_id),
+                    false,
+                    false,
+                );
+                self.cmd_globals.warn_if_omitted();
                 CliError::local(
                     ErrorCode::NotFound,
-                    format!(
-                        "no local MLS group for {channel_id}; run `hgy group sync-mls {channel_id}` first"
-                    ),
+                    format!("no local MLS group for {channel_id}; run `{sync_cmd}` first"),
                 )
             })?;
         if !dm_peer_mode {
@@ -2066,6 +2095,7 @@ impl MlsSession {
                             &already_present_agents,
                             &rem,
                             &unsatisfied_no_kp_agents,
+                            &self.cmd_globals,
                         ));
                     }
                 };
@@ -2122,6 +2152,7 @@ impl MlsSession {
                                 &already_present_agents,
                                 &rem,
                                 &unsatisfied_no_kp_agents,
+                                &self.cmd_globals,
                             ));
                         }
                     };
@@ -2234,10 +2265,16 @@ impl MlsSession {
                         if rem.is_empty() {
                             break;
                         }
+                        let read_cmd = crate::mls_sync::format_group_read_command(
+                            &self.cmd_globals,
+                            channel_id,
+                            true,
+                        );
+                        self.cmd_globals.warn_if_omitted();
                         let mut err = CliError::local(
                             ErrorCode::ServiceUnavailable,
                             format!(
-                                "this device must finish the first part of the addition to {channel_id} before the next: run `hgy group read {channel_id} --unread`"
+                                "this device must finish the first part of the addition to {channel_id} before the next: run `{read_cmd}`"
                             ),
                         );
                         err.body.retryable = true;
@@ -2249,6 +2286,7 @@ impl MlsSession {
                             &already_present_agents,
                             &rem,
                             &unsatisfied_no_kp_agents,
+                            &self.cmd_globals,
                         ));
                     }
                     let post_leaves = existing_group_leaves(&group);
@@ -2277,14 +2315,28 @@ impl MlsSession {
                     }
                     if let Some(rw_err_box) = rewrap_error {
                         let mut rw_err = *rw_err_box;
-                        let sync_hint = format!(
-                            "member addition committed on {channel_id}, but post-add living-doc re-seal failed; run `hgy group sync-mls --group {channel_id}` to finish pending doc re-seals"
+                        let sync_cmd = crate::mls_sync::format_sync_mls_command(
+                            &self.cmd_globals,
+                            Some(channel_id),
+                            true,
+                            false,
                         );
+                        let sync_hint = format!(
+                            "member addition committed on {channel_id}, but post-add living-doc re-seal failed; run `{sync_cmd}` to finish pending doc re-seals"
+                        );
+                        let emitted_sync_hint = !rw_err
+                            .body
+                            .hint
+                            .as_deref()
+                            .is_some_and(|h| h.contains("sync-mls"));
                         rw_err.body.hint = match rw_err.body.hint.take() {
                             Some(existing) if existing.contains("sync-mls") => Some(existing),
                             Some(existing) => Some(format!("{existing}; {sync_hint}")),
                             None => Some(sync_hint),
                         };
+                        if emitted_sync_hint {
+                            self.cmd_globals.warn_if_omitted();
+                        }
                         let rem = collect_remaining_add_agents(
                             None,
                             &[],
@@ -2301,6 +2353,7 @@ impl MlsSession {
                             &already_present_agents,
                             &rem,
                             &unsatisfied_no_kp_agents,
+                            &self.cmd_globals,
                         )
                         .with_docs_to_reseal());
                     }
@@ -2357,6 +2410,7 @@ impl MlsSession {
                         &already_present_agents,
                         &rem,
                         &unsatisfied_no_kp_agents,
+                        &self.cmd_globals,
                     ));
                 }
             }
@@ -2378,6 +2432,7 @@ impl MlsSession {
                     &already_present_agents,
                     &rem,
                     &unsatisfied_no_kp_agents,
+                    &self.cmd_globals,
                 ));
             }
         }
@@ -2392,6 +2447,7 @@ impl MlsSession {
                 &already_present_agents,
                 &unsatisfied_list,
                 &unsatisfied_no_kp_agents,
+                &self.cmd_globals,
             ));
         }
         if !unsatisfied_no_kp_agents.is_empty() {
@@ -2415,6 +2471,7 @@ impl MlsSession {
                     &already_present_agents,
                     &unsatisfied_list,
                     &unsatisfied_no_kp_agents,
+                    &self.cmd_globals,
                 ));
             }
             let mut err = CliError::local(
@@ -2491,29 +2548,50 @@ impl MlsSession {
                 if err.parsed_from_api_error
                     && matches!(err.body.code, ErrorCode::Forbidden | ErrorCode::Conflict) =>
             {
+                let sync_cmd = crate::mls_sync::format_sync_mls_command(
+                    &self.cmd_globals,
+                    Some(channel_id),
+                    true,
+                    false,
+                );
                 crate::cli_eprintln!(
-                    "hgy doc: post-remove living-doc re-seal on {channel_id} skipped ({}: {}); run `hgy group sync-mls --group {channel_id}` if any cached doc still needs re-sealing",
+                    "hgy doc: post-remove living-doc re-seal on {channel_id} skipped ({}: {}); run `{sync_cmd}` if any cached doc still needs re-sealing",
                     err.body.code.wire_name(),
                     err.body.message
                 );
+                self.cmd_globals.warn_if_omitted();
                 (docs, None)
             }
             Ok((docs, Some(err))) => {
+                let sync_cmd = crate::mls_sync::format_sync_mls_command(
+                    &self.cmd_globals,
+                    Some(channel_id),
+                    true,
+                    false,
+                );
                 crate::cli_eprintln!(
-                    "hgy doc: member removal committed on {channel_id} at epoch {}, but post-remove living-doc re-seal failed ({}: {}); retry with `hgy group sync-mls --group {channel_id}` (add `--skip-unread` if newer commits are deferred)",
+                    "hgy doc: member removal committed on {channel_id} at epoch {}, but post-remove living-doc re-seal failed ({}: {}); retry with `{sync_cmd}` (add `--skip-unread` if newer commits are deferred)",
                     group.epoch().as_u64(),
                     err.body.code.wire_name(),
                     err.body.message
                 );
+                self.cmd_globals.warn_if_omitted();
                 (docs, Some(err))
             }
             Err(err) => {
+                let sync_cmd = crate::mls_sync::format_sync_mls_command(
+                    &self.cmd_globals,
+                    Some(channel_id),
+                    true,
+                    false,
+                );
                 crate::cli_eprintln!(
-                    "hgy doc: member removal committed on {channel_id} at epoch {}, but post-remove living-doc re-seal failed ({}: {}); retry with `hgy group sync-mls --group {channel_id}`",
+                    "hgy doc: member removal committed on {channel_id} at epoch {}, but post-remove living-doc re-seal failed ({}: {}); retry with `{sync_cmd}`",
                     group.epoch().as_u64(),
                     err.body.code.wire_name(),
                     err.body.message
                 );
+                self.cmd_globals.warn_if_omitted();
                 (Vec::new(), Some(err))
             }
         }
@@ -2583,11 +2661,16 @@ impl MlsSession {
             .map(|p| p.remove_agent_ids)
             .or_else(|| prior_promoted.as_ref().map(|p| p.remove_agent_ids.clone()));
         let replayed_pending = if bundle_managed {
-            let next_read_cmd = format!("hgy group read {channel_id} --unread");
+            let next_read_cmd =
+                crate::mls_sync::format_group_read_command(&self.cmd_globals, channel_id, true);
             self.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)
                 .await
-                .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+                .map_err(|e| {
+                    self.cmd_globals.warn_if_omitted();
+                    hook_breaker.attach_skipped_capture_hint(e)
+                })?;
             if self.has_pending_commit(channel_id) {
+                self.cmd_globals.warn_if_omitted();
                 return Err(hook_breaker.attach_skipped_capture_hint(
                     crate::mls_sync::bundle_send_conflict(
                         format!(
@@ -2605,6 +2688,7 @@ impl MlsSession {
                 crate::mls_sync::JoinCommitProbeOutcome::UpToDate { .. } => {}
                 crate::mls_sync::JoinCommitProbeOutcome::DeferredForUnread { .. }
                 | crate::mls_sync::JoinCommitProbeOutcome::NeedsExternalResync(_) => {
+                    self.cmd_globals.warn_if_omitted();
                     return Err(hook_breaker.attach_skipped_capture_hint(
                         crate::mls_sync::bundle_send_conflict(
                             format!(
@@ -2648,11 +2732,16 @@ impl MlsSession {
             .load_channel_group_async(channel_id)
             .await?
             .ok_or_else(|| {
+                let sync_cmd = crate::mls_sync::format_sync_mls_command(
+                    &self.cmd_globals,
+                    Some(channel_id),
+                    false,
+                    false,
+                );
+                self.cmd_globals.warn_if_omitted();
                 hook_breaker.attach_skipped_capture_hint(CliError::local(
                     ErrorCode::NotFound,
-                    format!(
-                        "no local MLS group for {channel_id}; run `hgy group sync-mls {channel_id}` first"
-                    ),
+                    format!("no local MLS group for {channel_id}; run `{sync_cmd}` first"),
                 ))
             })?;
         self.refuse_waiting_right(ctx, channel_id, statements)

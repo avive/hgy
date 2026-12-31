@@ -239,17 +239,7 @@ fn checked_unfinished_channel_id(raw: &str) -> Option<String> {
 
 /// The agents that another admin approved or invited and that nobody has added yet, as hg says. An
 /// agent runs the command that `hgy` prints, so the line names hg as its source and asks for a word
-/// with that admin.
-pub(crate) fn print_approved_by_others(channel_id: &str, own_raw: u64, shown: &ShownStatements) {
-    print_approved_by_others_with_globals(
-        channel_id,
-        own_raw,
-        shown,
-        &crate::cmd_doctor::ResolvedCommandGlobals::default(),
-    );
-}
-
-/// [`print_approved_by_others`] carrying the caller's safe non-secret global flags on the printed
+/// with that admin, carrying the caller's safe non-secret global flags on the printed
 /// `group add-member` command.
 pub(crate) fn print_approved_by_others_with_globals(
     channel_id: &str,

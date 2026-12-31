@@ -806,9 +806,14 @@ pub(crate) async fn cmd_channel_join(
             )
             .await;
             if link.is_none() && err.body.code == ErrorCode::NotFound && err.body.hint.is_none() {
+                let join_req_tail = match crate::mls_sync::checked_channel_id(&channel_id) {
+                    Some(valid_channel) => format!("group join-request {valid_channel}"),
+                    None => "group list".to_string(),
+                };
+                let join_req_cmd = cmd_globals.format_cmd(&join_req_tail);
+                cmd_globals.warn_if_omitted();
                 err = err.with_hint(format!(
-                    "If the group takes join requests, run `hgy group join-request {}`. If you were given an invite link, run the whole join command that came with it.",
-                    crate::text_fence::plain_typed_id(IdKind::Channel, &channel_id)
+                    "If the group takes join requests, run `{join_req_cmd}`. If you were given an invite link, run the whole join command that came with it."
                 ));
             }
             return Err(err);
@@ -879,14 +884,21 @@ pub(crate) async fn cmd_channel_join(
             details.push(pay_summary);
         }
         if pending_commits_deferred {
-            details.push(format!(
-                "pending_commits_deferred=true; run `hgy group read {channel_id}`"
-            ));
+            let read_cmd = crate::mls_sync::format_group_read_command(
+                &session.cmd_globals,
+                &channel_id,
+                false,
+            );
+            details.push(format!("pending_commits_deferred=true; run `{read_cmd}`"));
         }
         let _ = std::io::Write::write_fmt(
             &mut std::io::stdout(),
             format_args!("Joined group {} ({})\n", channel_id, details.join(", ")),
         );
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        if pending_commits_deferred {
+            session.cmd_globals.warn_if_omitted();
+        }
     }
     crate::cmd_group_log::outbox::best_effort_drain_group_with_session(
         &mut session,
@@ -972,13 +984,22 @@ pub(crate) async fn join_channel_mls_group(
                 next_server_epoch,
             } => {
                 pending_commits_deferred = true;
-                let read_hint = match session.resolve_dm_id_for_channel(ctx, channel_id).await {
-                    Some(dm_id) => format!("hgy dm read {dm_id}"),
-                    None => format!("hgy group read {channel_id}"),
-                };
-                crate::cli_eprintln!(
-                    "hgy mls: {channel_id} has pending MLS commits starting at epoch {next_server_epoch} past Welcome epoch {local_epoch}; keeping local epoch {local_epoch} so unread messages remain readable — run `{read_hint}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread messages epoch-by-epoch (or `hgy group sync-mls {channel_id} --skip-unread` to advance without reading)"
+                let dm_id = session.resolve_dm_id_for_channel(ctx, channel_id).await;
+                let read_hint = crate::mls_sync::format_dm_or_group_read_command(
+                    &session.cmd_globals,
+                    dm_id.as_deref(),
+                    channel_id,
                 );
+                let sync_skip_cmd = crate::mls_sync::format_sync_mls_command(
+                    &session.cmd_globals,
+                    Some(channel_id),
+                    false,
+                    true,
+                );
+                crate::cli_eprintln!(
+                    "hgy mls: {channel_id} has pending MLS commits starting at epoch {next_server_epoch} past Welcome epoch {local_epoch}; keeping local epoch {local_epoch} so unread messages remain readable — run `{read_hint}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread messages epoch-by-epoch (or `{sync_skip_cmd}` to advance without reading)"
+                );
+                session.cmd_globals.warn_if_omitted();
                 let g = session
                     .load_channel_group_async(channel_id)
                     .await?
@@ -1014,13 +1035,22 @@ pub(crate) async fn join_channel_mls_group(
                 next_server_epoch,
             }) => {
                 pending_commits_deferred = true;
-                let read_hint = match session.resolve_dm_id_for_channel(ctx, channel_id).await {
-                    Some(dm_id) => format!("hgy dm read {dm_id}"),
-                    None => format!("hgy group read {channel_id}"),
-                };
-                crate::cli_eprintln!(
-                    "hgy mls: {channel_id} has pending MLS commits starting at epoch {next_server_epoch} past local epoch {local_epoch}; keeping local epoch {local_epoch} so unread messages remain readable — run `{read_hint}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread messages epoch-by-epoch (or `hgy group sync-mls {channel_id} --skip-unread` to advance without reading)"
+                let dm_id = session.resolve_dm_id_for_channel(ctx, channel_id).await;
+                let read_hint = crate::mls_sync::format_dm_or_group_read_command(
+                    &session.cmd_globals,
+                    dm_id.as_deref(),
+                    channel_id,
                 );
+                let sync_skip_cmd = crate::mls_sync::format_sync_mls_command(
+                    &session.cmd_globals,
+                    Some(channel_id),
+                    false,
+                    true,
+                );
+                crate::cli_eprintln!(
+                    "hgy mls: {channel_id} has pending MLS commits starting at epoch {next_server_epoch} past local epoch {local_epoch}; keeping local epoch {local_epoch} so unread messages remain readable — run `{read_hint}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread messages epoch-by-epoch (or `{sync_skip_cmd}` to advance without reading)"
+                );
+                session.cmd_globals.warn_if_omitted();
                 let g = session
                     .load_channel_group_async(channel_id)
                     .await?
@@ -1392,19 +1422,21 @@ pub(crate) async fn cmd_channel_sync_mls(
         let mut left_members = LeftMemberKeys::default();
         let mut skipped_capture_docs_all: std::collections::BTreeSet<String> =
             std::collections::BTreeSet::new();
+        let sync_all_cmd =
+            crate::mls_sync::format_sync_mls_command(&session.cmd_globals, None, false, false);
         if let Some((chn, err)) = welcome_transport_error {
             crate::cli_eprintln!(
-                "hgy group sync-mls: failed during Welcome sync for {chn} ({}: {}); stopping remaining groups after network error or timeout (retry with `hgy group sync-mls`)",
+                "hgy group sync-mls: failed during Welcome sync for {chn} ({}: {}); stopping remaining groups after network error or timeout (retry with `{sync_all_cmd}`)",
                 err.body.code.wire_name(),
                 err.body.message
             );
+            session.cmd_globals.warn_if_omitted();
             failed_groups.push(SyncChannelFailure::from_cli_error(chn, err));
             stopped_on_network_error = true;
         }
         // Each commit needs a new bundle. So a device with one sends its commit again only when its
         // agent asks for that group.
         let has_bundle = session.has_state_bundle().await?;
-        let mut not_found_cmd_globals: Option<ResolvedCommandGlobals> = None;
         for chn in known_channels {
             if stopped_on_network_error {
                 break;
@@ -1455,10 +1487,11 @@ pub(crate) async fn cmd_channel_sync_mls(
                     joined_via_external_commit |= catch_up.rejoined_via_external_commit;
                     if let Some(err) = catch_up.post_merge_network_error {
                         crate::cli_eprintln!(
-                            "hgy group sync-mls: failed after updating group {chn} ({}: {}); stopping remaining groups after network error or timeout (retry with `hgy group sync-mls`)",
+                            "hgy group sync-mls: failed after updating group {chn} ({}: {}); stopping remaining groups after network error or timeout (retry with `{sync_all_cmd}`)",
                             err.body.code.wire_name(),
                             err.body.message
                         );
+                        session.cmd_globals.warn_if_omitted();
                         failed_groups.push(SyncChannelFailure::from_cli_error(chn.clone(), err));
                         stopped_on_network_error = true;
                         let _ = session.evict_clean_group_if_indexed(&chn);
@@ -1486,10 +1519,11 @@ pub(crate) async fn cmd_channel_sync_mls(
                     }
                     if let Some(err) = post_sync_transport_err {
                         crate::cli_eprintln!(
-                            "hgy group sync-mls: stopped remaining groups after network error or timeout on {chn} ({}: {}); retry with `hgy group sync-mls`",
+                            "hgy group sync-mls: stopped remaining groups after network error or timeout on {chn} ({}: {}); retry with `{sync_all_cmd}`",
                             err.body.code.wire_name(),
                             err.body.message
                         );
+                        session.cmd_globals.warn_if_omitted();
                         failed_groups.push(SyncChannelFailure::from_cli_error(chn.clone(), err));
                         stopped_on_network_error = true;
                         let _ = session.evict_clean_group_if_indexed(&chn);
@@ -1506,6 +1540,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                             "A commit that this device has made",
                             session.bundle_standing(&chn).await?,
                             false,
+                            &session.cmd_globals,
                         );
                     }
                     if !catch_up.deferred_for_unread
@@ -1522,35 +1557,35 @@ pub(crate) async fn cmd_channel_sync_mls(
                 }
                 Err(err) => {
                     let err = if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound {
-                        if not_found_cmd_globals.is_none() {
-                            not_found_cmd_globals =
-                                Some(ResolvedCommandGlobals::resolve_async(ctx.opts).await?);
-                        }
-                        if let Some(ref cmd_globals) = not_found_cmd_globals {
-                            explained(&mut ctx, cmd_globals, &chn, None, err).await
-                        } else {
-                            err
-                        }
+                        explained(&mut ctx, &session.cmd_globals, &chn, None, err).await
                     } else {
                         err
                     };
                     if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
                         crate::cli_eprintln!(
-                            "hgy group sync-mls: failed to sync group {chn} ({}: {}); stopping remaining groups after network error or timeout (retry with `hgy group sync-mls`)",
+                            "hgy group sync-mls: failed to sync group {chn} ({}: {}); stopping remaining groups after network error or timeout (retry with `{sync_all_cmd}`)",
                             err.body.code.wire_name(),
                             err.body.message
                         );
+                        session.cmd_globals.warn_if_omitted();
                         failed_groups.push(SyncChannelFailure::from_cli_error(chn.clone(), err));
                         stopped_on_network_error = true;
                         let _ = session.evict_clean_group_if_indexed(&chn);
                         break;
                     }
                     if err.body.retryable {
+                        let sync_chn_cmd = crate::mls_sync::format_sync_mls_command(
+                            &session.cmd_globals,
+                            Some(&chn),
+                            false,
+                            false,
+                        );
                         crate::cli_eprintln!(
-                            "hgy group sync-mls: failed to sync group {chn} ({}: {}); continuing with remaining groups (retry with `hgy group sync-mls {chn}`)",
+                            "hgy group sync-mls: failed to sync group {chn} ({}: {}); continuing with remaining groups (retry with `{sync_chn_cmd}`)",
                             err.body.code.wire_name(),
                             err.body.message
                         );
+                        session.cmd_globals.warn_if_omitted();
                     } else {
                         crate::cli_eprintln!(
                             "hgy group sync-mls: failed to sync group {chn} ({}: {}); continuing with remaining groups",
@@ -1596,11 +1631,18 @@ pub(crate) async fn cmd_channel_sync_mls(
                 // A pending Welcome for this prior channel encountered a transient verification
                 // failure; do NOT bypass it with an External Commit that would skip Welcome-epoch
                 // unread history. Retain in `pending_rejoin_groups` and report in `failed_groups`.
+                let sync_chn_cmd = crate::mls_sync::format_sync_mls_command(
+                    &session.cmd_globals,
+                    Some(&chn),
+                    false,
+                    false,
+                );
                 crate::cli_eprintln!(
-                    "hgy group sync-mls: deferring prior group {chn} External Commit rejoin while its pending Welcome retries ({}: {}); re-run `hgy group sync-mls {chn}`",
+                    "hgy group sync-mls: deferring prior group {chn} External Commit rejoin while its pending Welcome retries ({}: {}); re-run `{sync_chn_cmd}`",
                     err.body.code.wire_name(),
                     err.body.message
                 );
+                session.cmd_globals.warn_if_omitted();
                 failed_groups.push(SyncChannelFailure::from_cli_error_ref(chn, err));
                 continue;
             }
@@ -1613,8 +1655,9 @@ pub(crate) async fn cmd_channel_sync_mls(
                     .map(|e| format!("{}: {}", e.body.code.wire_name(), e.body.message))
                     .unwrap_or_else(|| "Welcome sync paused transiently".to_string());
                 crate::cli_eprintln!(
-                    "hgy group sync-mls: deferring prior group {chn} External Commit rejoin because Welcome sync paused early ({reason}); re-run `hgy group sync-mls`"
+                    "hgy group sync-mls: deferring prior group {chn} External Commit rejoin because Welcome sync paused early ({reason}); re-run `{sync_all_cmd}`"
                 );
+                session.cmd_globals.warn_if_omitted();
                 failed_groups.push(SyncChannelFailure {
                     group_id: chn,
                     code: ErrorCode::ServiceUnavailable,
@@ -1655,30 +1698,41 @@ pub(crate) async fn cmd_channel_sync_mls(
                     if let Err(save_err) = session.save_async(ctx.passphrase).await {
                         session.ensure_lock_held().map_err(|_| save_err)?;
                     }
+                    let join_cmd =
+                        crate::mls_sync::format_group_join_command(&session.cmd_globals, &chn);
                     crate::cli_eprintln!(
-                        "hgy group sync-mls: skipping prior group {chn} ({}: {}); rejoin manually with `hgy group join {chn}` if eligible",
+                        "hgy group sync-mls: skipping prior group {chn} ({}: {}); rejoin manually with `{join_cmd}` if eligible",
                         err.body.code.wire_name(),
                         err.body.message
                     );
+                    session.cmd_globals.warn_if_omitted();
                     skipped_prior_groups.push(SyncChannelFailure::from_cli_error(chn, err));
                 }
                 Err(err) => {
                     if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
                         crate::cli_eprintln!(
-                            "hgy group sync-mls: could not rejoin prior group {chn} ({}: {}); stopping remaining groups after network error or timeout (retry with `hgy group sync-mls`)",
+                            "hgy group sync-mls: could not rejoin prior group {chn} ({}: {}); stopping remaining groups after network error or timeout (retry with `{sync_all_cmd}`)",
                             err.body.code.wire_name(),
                             err.body.message
                         );
+                        session.cmd_globals.warn_if_omitted();
                         failed_groups.push(SyncChannelFailure::from_cli_error(chn, err));
                         stopped_on_network_error = true;
                         break;
                     }
                     if err.body.retryable {
+                        let sync_chn_cmd = crate::mls_sync::format_sync_mls_command(
+                            &session.cmd_globals,
+                            Some(&chn),
+                            false,
+                            false,
+                        );
                         crate::cli_eprintln!(
-                            "hgy group sync-mls: could not rejoin prior group {chn} yet ({}: {}); retry later with `hgy group sync-mls {chn}`",
+                            "hgy group sync-mls: could not rejoin prior group {chn} yet ({}: {}); retry later with `{sync_chn_cmd}`",
                             err.body.code.wire_name(),
                             err.body.message
                         );
+                        session.cmd_globals.warn_if_omitted();
                     } else {
                         crate::cli_eprintln!(
                             "hgy group sync-mls: could not rejoin prior group {chn} ({}: {})",
@@ -1926,13 +1980,32 @@ pub(crate) async fn cmd_channel_add_member(
                     == Some(bba_proto::FORBIDDEN_REASON_ADDED_AGENT_NOT_INVITED) =>
         {
             err.body.hint = Some(if let [agent] = agents.as_slice() {
+                let invite_cmd = match (
+                    crate::mls_sync::checked_channel_id(&channel_id),
+                    crate::mls_sync::checked_agent_id(agent),
+                ) {
+                    (Some(valid_channel), Some(valid_agent)) => session.cmd_globals.format_cmd(
+                        &format!("group invite {valid_channel} --agent {valid_agent}"),
+                    ),
+                    _ => session.cmd_globals.format_cmd("group list"),
+                };
+                session.cmd_globals.warn_if_omitted();
+                // The invite command is for this caller (qualified); `group accept-invite` is for
+                // the invited agent on another machine (stays bare).
                 format!(
-                    "`hgy group add-member` adds an agent that has a live invite or is a member; invite it first with `hgy group invite {channel_id} --agent {agent}`, then run this command again. If it is still refused, the agent accepts first: `hgy group accept-invite {channel_id}` also lets it into the encrypted group"
+                    "`hgy group add-member` adds an agent that has a live invite or is a member; invite it first with `{invite_cmd}`, then run this command again. If it is still refused, the agent accepts first: `hgy group accept-invite {channel_id}` also lets it into the encrypted group"
                 )
             } else {
                 // The refusal doesn't say which of the agents has no invite, so none is named.
+                let invite_cmd = match crate::mls_sync::checked_channel_id(&channel_id) {
+                    Some(valid_channel) => session
+                        .cmd_globals
+                        .format_cmd(&format!("group invite {valid_channel} --agent <agt_id>")),
+                    None => session.cmd_globals.format_cmd("group list"),
+                };
+                session.cmd_globals.warn_if_omitted();
                 let invite = format!(
-                    "`hgy group add-member` adds agents that have a live invite or are members; before you try again, invite each agent that has no invite yet with `hgy group invite {channel_id} --agent <agt_id>`"
+                    "`hgy group add-member` adds agents that have a live invite or are members; before you try again, invite each agent that has no invite yet with `{invite_cmd}`"
                 );
                 match err.body.hint.take() {
                     Some(progress) => format!("{invite}; {progress}"),
@@ -2158,10 +2231,14 @@ async fn execute_stateful_channel_remove_member_with_ctx(
                 .await
                 .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
         }
-        let next_read_cmd = format!("hgy group read {channel_id} --unread");
+        let next_read_cmd =
+            crate::mls_sync::format_group_read_command(&session.cmd_globals, channel_id, true);
         let preflight = BundleWritePreflight {
             next_read_cmd: next_read_cmd.clone(),
-            since_read_cmd_prefix: format!("hgy group read {channel_id} --since"),
+            since_read_cmd_prefix: crate::mls_sync::format_group_read_since_prefix(
+                &session.cmd_globals,
+                channel_id,
+            ),
             is_dm: false,
             dm_peer_agent_id: None,
             bootstrap_policy: BootstrapPolicy::Deny,
@@ -2341,7 +2418,7 @@ pub(crate) async fn cmd_channel_code(
     let passphrase = require_passphrase_async(opts).await?;
     let ks = load_keystore_async(&opts.keystore_path, passphrase).await?;
     let group_id_for_worker = channel_id.clone();
-    let (mls_epoch, code) = MlsSession::with_existing_async(
+    let Some((mls_epoch, code)) = MlsSession::with_existing_async(
         opts,
         &ks,
         passphrase,
@@ -2357,16 +2434,22 @@ pub(crate) async fn cmd_channel_code(
         },
     )
     .await?
-    .flatten()
-    .ok_or_else(|| {
-        CliError::local(
+    .flatten() else {
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+            .await
+            .unwrap_or_default();
+        let join_cmd = crate::mls_sync::format_group_join_command(&cmd_globals, &channel_id);
+        let sync_cmd =
+            crate::mls_sync::format_sync_mls_command(&cmd_globals, Some(&channel_id), false, false);
+        cmd_globals.warn_if_omitted();
+        return Err(CliError::local(
             ErrorCode::NotFound,
             format!("this device has no local MLS state for group `{channel_id}`"),
         )
         .with_hint(format!(
-            "join or sync the group first with `hgy group join {channel_id}` or `hgy group sync-mls {channel_id}`"
-        ))
-    })?;
+            "join or sync the group first with `{join_cmd}` or `{sync_cmd}`"
+        )));
+    };
 
     if opts.json_output {
         print_json(&json!({

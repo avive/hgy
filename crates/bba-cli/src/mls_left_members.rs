@@ -140,11 +140,18 @@ impl MlsSession {
         let end = match removed {
             Ok(end) => end,
             Err(err) => {
+                let sync_cmd = crate::mls_sync::format_sync_mls_command(
+                    &self.cmd_globals,
+                    Some(channel_id),
+                    false,
+                    false,
+                );
                 crate::cli_eprintln!(
-                    "hgy mls: could not remove the keys of agents that are no longer in {channel_id} ({}: {}); run `hgy group sync-mls {channel_id}` again",
+                    "hgy mls: could not remove the keys of agents that are no longer in {channel_id} ({}: {}); run `{sync_cmd}` again",
                     err.body.code.wire_name(),
                     err.body.message
                 );
+                self.cmd_globals.warn_if_omitted();
                 if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
                     KeyRemovalEnd::TransportFailed(err)
                 } else {
@@ -188,15 +195,31 @@ impl MlsSession {
                     crate::cli_eprintln!(
                         "hgy mls: {}, and removing it takes a commit. {}",
                         why.still_hold_a_key(gone.len(), channel_id),
-                        bundle.steps_to_commit(channel_id, has_unread)
+                        bundle.steps_to_commit_with_globals(
+                            channel_id,
+                            has_unread,
+                            &self.cmd_globals
+                        )
                     );
                     return Ok(KeyRemovalEnd::LeftForLater);
                 }
                 if self.has_unread_group_messages(ctx, channel_id).await? {
+                    let read_cmd = crate::mls_sync::format_group_read_command(
+                        &self.cmd_globals,
+                        channel_id,
+                        true,
+                    );
+                    let sync_cmd = crate::mls_sync::format_sync_mls_command(
+                        &self.cmd_globals,
+                        Some(channel_id),
+                        false,
+                        false,
+                    );
                     crate::cli_eprintln!(
-                        "hgy mls: {}; removing it would make your unread messages unreadable, so read them first with `hgy group read {channel_id} --unread`, then run `hgy group sync-mls {channel_id}` again",
+                        "hgy mls: {}; removing it would make your unread messages unreadable, so read them first with `{read_cmd}`, then run `{sync_cmd}` again",
                         why.still_hold_a_key(gone.len(), channel_id)
                     );
+                    self.cmd_globals.warn_if_omitted();
                     return Ok(KeyRemovalEnd::LeftForLater);
                 }
                 self.prepare_bundle_for_commit(ctx, channel_id).await?;
@@ -221,11 +244,18 @@ impl MlsSession {
                         *commits_left -= 1;
                         report.add_removed(why, ids.len());
                         if let Some(err) = outcome.rewrap_error {
+                            let sync_cmd = crate::mls_sync::format_sync_mls_command(
+                                &self.cmd_globals,
+                                Some(channel_id),
+                                false,
+                                false,
+                            );
                             crate::cli_eprintln!(
-                                "hgy mls: removed the keys of agents that are no longer in {channel_id}, but re-sealing its Living Documents failed ({}: {}); run `hgy group sync-mls {channel_id}` again",
+                                "hgy mls: removed the keys of agents that are no longer in {channel_id}, but re-sealing its Living Documents failed ({}: {}); run `{sync_cmd}` again",
                                 err.body.code.wire_name(),
                                 err.body.message
                             );
+                            self.cmd_globals.warn_if_omitted();
                             if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
                                 return Ok(KeyRemovalEnd::TransportFailed(err));
                             }

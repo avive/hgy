@@ -489,11 +489,18 @@ impl MlsSession {
             )
             .await?;
         if let Some(err) = committed.rewrap_error {
+            let sync_cmd = crate::mls_sync::format_sync_mls_command(
+                &self.cmd_globals,
+                Some(channel_id),
+                false,
+                false,
+            );
             crate::cli_eprintln!(
-                "hgy mls: the change to {channel_id} is in force, but re-sealing its Living Documents failed ({}: {}); run `hgy group sync-mls {channel_id}`",
+                "hgy mls: the change to {channel_id} is in force, but re-sealing its Living Documents failed ({}: {}); run `{sync_cmd}`",
                 err.body.code.wire_name(),
                 err.body.message
             );
+            self.cmd_globals.warn_if_omitted();
         }
         Ok(())
     }

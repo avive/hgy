@@ -36,7 +36,7 @@ use crate::mls_sync::{
     now_unix_ms,
 };
 use crate::stderr_out::{StderrLevel, emit_structured};
-use crate::unfinished_adds::{OwedAdds, print_approved_by_others};
+use crate::unfinished_adds::{OwedAdds, print_approved_by_others_with_globals};
 use bba_crypto::{AgentIdentity, CommunityRuleAdmits, GroupJoinRule, GroupRoles, MlsParts};
 use bba_proto::{
     ErrorCode, GroupAccessDto, GroupAdminRightsResponseDto, GroupKeyKind, IdKind,
@@ -226,12 +226,19 @@ impl MlsSession {
             {
                 Ok(ended) => ended,
                 Err(err) => {
+                    let sync_cmd = crate::mls_sync::format_sync_mls_command(
+                        &self.cmd_globals,
+                        Some(channel_id),
+                        false,
+                        false,
+                    );
                     let line = format!(
-                        "hgy could not finish what waits for {channel_id} ({}: {}). It tries again after a later command, or now with `hgy group sync-mls {channel_id}`.",
+                        "hgy could not finish what waits for {channel_id} ({}: {}). It tries again after a later command, or now with `{sync_cmd}`.",
                         err.body.code.wire_name(),
                         err.body.message
                     );
                     warn("group_upkeep_failed", &line);
+                    self.cmd_globals.warn_if_omitted();
                     if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
                         transport_err = Some(err);
                     }
@@ -264,7 +271,9 @@ impl MlsSession {
                 Ok(BundleStanding::NoBundle) if !has_unread => {
                     "hgy tries again after each command for this group.".to_owned()
                 }
-                Ok(bundle) => bundle.steps_to_commit(channel_id, has_unread),
+                Ok(bundle) => {
+                    bundle.steps_to_commit_with_globals(channel_id, has_unread, &self.cmd_globals)
+                }
                 Err(err) => err.body.message,
             };
             print_change_waits(channel_id, &next);
@@ -446,7 +455,12 @@ impl MlsSession {
             Some(until_ms) => RunEnd::FinishedUntil(until_ms),
             None => RunEnd::Finished,
         };
-        print_approved_by_others(channel_id, self.self_agent_raw, &group.shown);
+        print_approved_by_others_with_globals(
+            channel_id,
+            self.self_agent_raw,
+            &group.shown,
+            &self.cmd_globals,
+        );
         let owed = self
             .owed_adds(ctx.passphrase, channel_id, &group.shown)
             .await?;
@@ -629,7 +643,7 @@ impl MlsSession {
     ) -> Result<(), CliError> {
         let has_unread = self.has_unread_group_messages(ctx, channel_id).await?;
         let bundle = self.bundle_standing(channel_id).await?;
-        print_commit_waits(channel_id, what, bundle, has_unread);
+        print_commit_waits(channel_id, what, bundle, has_unread, &self.cmd_globals);
         Ok(())
     }
 }
@@ -640,8 +654,9 @@ pub(crate) fn print_commit_waits(
     what: &str,
     bundle: BundleStanding,
     has_unread: bool,
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
 ) {
-    let steps = bundle.steps_to_commit(channel_id, has_unread);
+    let steps = bundle.steps_to_commit_with_globals(channel_id, has_unread, cmd_globals);
     let line = format!(
         "{what} of {channel_id} waits for a commit. This device keeps its state in a state bundle. {steps}"
     );
@@ -672,11 +687,17 @@ pub(crate) async fn keep_up_after(
         }
     };
     if let Err(err) = kept_up.await {
+        let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(ctx.opts)
+            .await
+            .unwrap_or_default();
+        let sync_cmd =
+            crate::mls_sync::format_sync_mls_command(&cmd_globals, Some(channel_id), false, false);
         crate::cli_eprintln!(
-            "warning: {done}, but {channel_id} could not be brought up to date ({}: {}); run `hgy group sync-mls {channel_id}`",
+            "warning: {done}, but {channel_id} could not be brought up to date ({}: {}); run `{sync_cmd}`",
             err.body.code.wire_name(),
             err.body.message
         );
+        cmd_globals.warn_if_omitted();
     }
 }
 

@@ -158,10 +158,14 @@ impl MlsSession {
         ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) -> Result<MlsGroup, CliError> {
-        let next_read_cmd = format!("hgy group read {channel_id} --unread");
+        let next_read_cmd =
+            crate::mls_sync::format_group_read_command(&self.cmd_globals, channel_id, true);
         let preflight = BundleWritePreflight {
             next_read_cmd: next_read_cmd.clone(),
-            since_read_cmd_prefix: format!("hgy group read {channel_id} --since"),
+            since_read_cmd_prefix: crate::mls_sync::format_group_read_since_prefix(
+                &self.cmd_globals,
+                channel_id,
+            ),
             is_dm: false,
             dm_peer_agent_id: None,
             bootstrap_policy: BootstrapPolicy::OwnerOnly,
@@ -171,10 +175,16 @@ impl MlsSession {
         };
         let (group, bundle_managed) = self
             .prepare_channel_group_for_write(ctx, channel_id, &preflight, None)
-            .await?;
+            .await
+            .inspect_err(|_| {
+                self.cmd_globals.warn_if_omitted();
+            })?;
         if bundle_managed {
             self.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)
-                .await?;
+                .await
+                .inspect_err(|_| {
+                    self.cmd_globals.warn_if_omitted();
+                })?;
         }
         Ok(group)
     }
@@ -202,9 +212,15 @@ impl MlsSession {
                     .ok_or(err)
             }
             Err(mut err) if err.body.code == ErrorCode::GroupCapacityExceeded => {
+                let sync_cmd = crate::mls_sync::format_sync_mls_command(
+                    &self.cmd_globals,
+                    Some(channel_id),
+                    false,
+                    false,
+                );
+                self.cmd_globals.warn_if_omitted();
                 err.body = err.body.with_hint(format!(
-                    "the group is full; `hgy group sync-mls {}` removes the keys of members that left, which can free places",
-                    channel_id
+                    "the group is full; `{sync_cmd}` removes the keys of members that left, which can free places"
                 ));
                 Err(err)
             }
