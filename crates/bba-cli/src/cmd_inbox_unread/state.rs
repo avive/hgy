@@ -2614,7 +2614,7 @@ fn map_state_io_error(msg: String) -> CliError {
 const MAX_MLS_COMMITS_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// The commits check may take this long in all when it runs under `.bba-mls-state.lock`, where
-/// another `hgy` waits at most 10 seconds.
+/// another `hgy` waits at most `MLS_STATE_LOCK_TIMEOUT`.
 const COMMITS_CHECK_UNDER_LOCK_LIMIT: Duration = Duration::from_secs(3);
 
 /// How an `--unread` read finds the message it starts after, from the acknowledged message and
