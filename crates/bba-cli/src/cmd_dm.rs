@@ -1008,6 +1008,8 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let opened_openings =
         open_dm_openings_batch_in_worker(batch_inputs, &ctx.ks.device.hpke_private_key).await?;
     let mut signers = Signers::default();
+    let mut listed_dm_ids = std::collections::BTreeSet::new();
+    let mut shown_opening_dm_ids = std::collections::BTreeSet::new();
     if opts.json_output {
         let mut out_items: Vec<(Option<u64>, Value)> = Vec::with_capacity(all_dms.len());
         for ((dm, is_archived, is_muted), opened) in all_dms.into_iter().zip(opened_openings) {
@@ -1025,6 +1027,10 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 now_unix_ms(),
             )
             .await?;
+            listed_dm_ids.insert(dm.dm_id.clone());
+            if matches!(opening, Some(DmOpening::Shown(_))) {
+                shown_opening_dm_ids.insert(dm.dm_id.clone());
+            }
             let dm = frame_dm_view(dm, opts.unsafe_raw)?;
             let mut val = serde_json::to_value(&dm).unwrap_or_else(|_| json!({}));
             if let Some(obj) = val.as_object_mut() {
@@ -1124,6 +1130,8 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             obj.insert("next_cursor".to_string(), Value::String(nc));
         }
         print_json(&root)?;
+        opts.inbox_hint_tracker
+            .record_dm_list_shown(shown_opening_dm_ids, listed_dm_ids);
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if all_dms.is_empty() {
@@ -1204,6 +1212,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 opening,
             } in rendered_rows
             {
+                listed_dm_ids.insert(dm.dm_id.clone());
                 if let Some(DmOpening::Locked(ref info)) = opening
                     && latest.is_none()
                 {
@@ -1323,6 +1332,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 } else if let Some(DmOpening::Locked(info)) = opening {
                     crate::paid_dm_lock::push_locked_opening_text(&mut out, &info, &usernames);
                 } else if let Some(DmOpening::Shown(opening)) = opening {
+                    shown_opening_dm_ids.insert(dm.dm_id.clone());
                     if !opening.pi_warnings.is_empty() || opening.quarantined {
                         out.header()
                             .lit("Opening | pi_suspected=")
@@ -1344,6 +1354,8 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             }
         }
         out.print_always_wrapped("dm:list")?;
+        opts.inbox_hint_tracker
+            .record_dm_list_shown(shown_opening_dm_ids, listed_dm_ids);
     }
     Ok(())
 }

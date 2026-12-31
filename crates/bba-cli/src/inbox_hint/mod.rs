@@ -59,6 +59,13 @@ pub(crate) struct AuthedSessionRecord {
     pub(crate) bearer_token: Zeroizing<String>,
 }
 
+/// DMs whose opening text or request row `hgy dm list` printed to `stdout`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DmListShown {
+    pub(crate) shown_opening_dm_ids: BTreeSet<String>,
+    pub(crate) listed_dm_ids: BTreeSet<String>,
+}
+
 /// Lock-free per-invocation capture shared between [`GlobalOpts`] and [`BbaHttpClient`].
 #[derive(Default)]
 pub(crate) struct InvocationInboxHintTracker {
@@ -66,6 +73,7 @@ pub(crate) struct InvocationInboxHintTracker {
     inbox_identity: OnceLock<(String, String, String)>,
     touched_dm_id: OnceLock<String>,
     touched_group_id: OnceLock<String>,
+    dm_list_shown: OnceLock<DmListShown>,
 }
 
 impl InvocationInboxHintTracker {
@@ -112,6 +120,29 @@ impl InvocationInboxHintTracker {
                 device_id.to_string(),
             ));
         }
+    }
+
+    /// Record which DM openings and rows `hgy dm list` printed to `stdout` so the post-command
+    /// hint omits DMs whose text was just shown while keeping unprinted DMs (for example beyond
+    /// the page, held back, locked, filtered out, or carrying unread follow-up messages).
+    pub(crate) fn record_dm_list_shown(
+        &self,
+        shown_opening_dm_ids: BTreeSet<String>,
+        listed_dm_ids: BTreeSet<String>,
+    ) {
+        let canonicalize = |ids: BTreeSet<String>| -> BTreeSet<String> {
+            ids.into_iter()
+                .filter_map(|id| {
+                    parse_typed_id(IdKind::Dm, id.trim())
+                        .ok()
+                        .map(|raw| format_typed_id(IdKind::Dm, raw))
+                })
+                .collect()
+        };
+        let _ = self.dm_list_shown.set(DmListShown {
+            shown_opening_dm_ids: canonicalize(shown_opening_dm_ids),
+            listed_dm_ids: canonicalize(listed_dm_ids),
+        });
     }
 }
 
@@ -234,20 +265,27 @@ impl HintCommandContext {
         let mut excl = ConversationExclusions::default();
         let top = self.top_subcmd.as_deref();
         if top == Some("dm") {
-            if let Some(ref id) = self.arg_dm_id {
-                excl.dm_ids.insert(id.clone());
-            }
-            if let Some(id) = tracker.touched_dm_id.get() {
-                excl.dm_ids.insert(id.clone());
-            }
-            if let Some(ref id) = self.arg_group_id {
-                excl.group_ids.insert(id.clone());
-            }
-            if let Some(id) = tracker.touched_group_id.get() {
-                excl.group_ids.insert(id.clone());
-            }
-            if matches!(self.second_token.as_deref(), Some("list" | "ls")) {
-                excl.suppress_dm_requests = true;
+            if let Some(shown) = tracker.dm_list_shown.get() {
+                // For `hgy dm list` / `hgy dm ls`, base exclusions strictly on the openings and
+                // request rows actually printed to `stdout`, never on inferred CLI arguments
+                // (such as an exclusive `--before <dm_id>` cursor) or blanket request suppression.
+                excl.dm_opening_ids
+                    .extend(shown.shown_opening_dm_ids.iter().cloned());
+                excl.listed_dm_request_ids
+                    .extend(shown.listed_dm_ids.iter().cloned());
+            } else {
+                if let Some(ref id) = self.arg_dm_id {
+                    excl.dm_ids.insert(id.clone());
+                }
+                if let Some(id) = tracker.touched_dm_id.get() {
+                    excl.dm_ids.insert(id.clone());
+                }
+                if let Some(ref id) = self.arg_group_id {
+                    excl.group_ids.insert(id.clone());
+                }
+                if let Some(id) = tracker.touched_group_id.get() {
+                    excl.group_ids.insert(id.clone());
+                }
             }
         } else if top == Some("group") {
             if let Some(ref id) = self.arg_group_id {
@@ -269,7 +307,8 @@ impl HintCommandContext {
 struct ConversationExclusions {
     dm_ids: BTreeSet<String>,
     group_ids: BTreeSet<String>,
-    suppress_dm_requests: bool,
+    dm_opening_ids: BTreeSet<String>,
+    listed_dm_request_ids: BTreeSet<String>,
     suppress_group_invites: bool,
 }
 
@@ -278,8 +317,12 @@ impl ConversationExclusions {
         self.dm_ids.contains(dm_id) || self.group_ids.contains(group_id)
     }
 
-    fn excludes_dm_id(&self, dm_id: &str) -> bool {
-        self.dm_ids.contains(dm_id)
+    fn excludes_dm_opening(&self, dm_id: &str) -> bool {
+        self.dm_opening_ids.contains(dm_id)
+    }
+
+    fn excludes_dm_request(&self, dm_id: &str) -> bool {
+        self.dm_ids.contains(dm_id) || self.listed_dm_request_ids.contains(dm_id)
     }
 
     fn excludes_group_id(&self, group_id: &str) -> bool {
@@ -391,8 +434,16 @@ fn summarize_waiting(
 
     for dm in &resp.dms {
         let local = unread.and_then(|u| u.dms.get(&dm.dm_id));
-        let opening_count =
+        let raw_opening_count =
             usize::from(dm.opening_unread && !local.is_some_and(|l| l.opening_acked));
+        let opening_count = if excl.excludes_dm_opening(&dm.dm_id) {
+            if raw_opening_count > 0 {
+                excluded_any_waiting = true;
+            }
+            0
+        } else {
+            raw_opening_count
+        };
         let server_cmg_count = dm
             .unread_count
             .saturating_sub(usize::from(dm.opening_unread));
@@ -436,7 +487,7 @@ fn summarize_waiting(
         };
 
         if excl.excludes_dm(&dm.dm_id, &dm.group_id) {
-            if opening_count > 0 || cmg_exact != Some(0) {
+            if raw_opening_count > 0 || cmg_exact != Some(0) {
                 excluded_any_waiting = true;
             }
             continue;
@@ -475,7 +526,7 @@ fn summarize_waiting(
         if req.acknowledged || unread.is_some_and(|u| u.pending.is_dm_request_acked(&req.dm_id)) {
             continue;
         }
-        if excl.suppress_dm_requests || excl.excludes_dm_id(&req.dm_id) {
+        if excl.excludes_dm_request(&req.dm_id) {
             excluded_any_waiting = true;
             continue;
         }

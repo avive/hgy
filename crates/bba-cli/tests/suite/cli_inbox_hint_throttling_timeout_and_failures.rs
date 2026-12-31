@@ -25,20 +25,24 @@ use crate::common::certified_keystore::certify_own_device;
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
+use crate::common::sender_statements::{sender_keystore, sign_dm_opening};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::inbox_hint::{
     INBOX_HINT_FILE_VERSION, INBOX_HINT_SCHEMA, InboxHintOutcome, InboxHintRecord,
     resolve_inbox_hint_path, wipe_inbox_hint_if_owned,
 };
-use bba_cli::keystore::update_keystore;
+use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_cli::last_error::resolve_last_error_path;
 use bba_cli::mls_state::LocalFileWipeOutcome;
+use bba_crypto::seal_dm_request;
 use bba_proto::{
-    DmStatus, IdKind, WhatsNewDmSummaryDto, WhatsNewPendingDmRequestDto,
-    WhatsNewPendingGroupInviteDto, WhatsNewPendingSectionDto, WhatsNewResponseDto,
-    WhatsNewScanMetaDto, format_typed_id,
+    AttachedPaymentTermsDto, DmListResponseDto, DmStatus, DmViewDto, IdKind, WhatsNewDmSummaryDto,
+    WhatsNewPendingDmRequestDto, WhatsNewPendingGroupInviteDto, WhatsNewPendingSectionDto,
+    WhatsNewResponseDto, WhatsNewScanMetaDto, b64_encode, format_typed_id, parse_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -89,6 +93,11 @@ enum MockCmd {
         reply: oneshot::Sender<MockResp>,
     },
     SetWhatsNew(MockResp),
+    SetDmList(DmListResponseDto),
+    SetAgentKeys {
+        agent_id: String,
+        body: Value,
+    },
     ArmWhatsNewGate {
         arrived: oneshot::Sender<()>,
         release: oneshot::Receiver<()>,
@@ -112,6 +121,20 @@ async fn set_whats_new(cmd_tx: &mpsc::Sender<MockCmd>, resp: MockResp) {
         .expect("send set_whats_new");
 }
 
+async fn set_dm_list(cmd_tx: &mpsc::Sender<MockCmd>, resp: DmListResponseDto) {
+    cmd_tx
+        .send(MockCmd::SetDmList(resp))
+        .await
+        .expect("send set_dm_list");
+}
+
+async fn set_agent_keys(cmd_tx: &mpsc::Sender<MockCmd>, agent_id: String, body: Value) {
+    cmd_tx
+        .send(MockCmd::SetAgentKeys { agent_id, body })
+        .await
+        .expect("send set_agent_keys");
+}
+
 async fn spawn_mock_server(
     tasks: &mut JoinSet<()>,
     initial_whats_new: MockResp,
@@ -120,6 +143,11 @@ async fn spawn_mock_server(
     tasks.spawn(async move {
         let mut seen: Vec<RecordedReq> = Vec::new();
         let mut whats_new_resp = initial_whats_new;
+        let mut dm_list_resp = DmListResponseDto {
+            dms: Vec::new(),
+            next_cursor: None,
+        };
+        let mut agent_keys: BTreeMap<String, Value> = BTreeMap::new();
         let mut whats_new_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)> = None;
         let mut gate_tasks = JoinSet::new();
         while let Some(cmd) = cmd_rx.recv().await {
@@ -130,6 +158,12 @@ async fn spawn_mock_server(
                 MockCmd::SetWhatsNew(resp) => {
                     whats_new_resp = resp;
                 }
+                MockCmd::SetDmList(resp) => {
+                    dm_list_resp = resp;
+                }
+                MockCmd::SetAgentKeys { agent_id, body } => {
+                    agent_keys.insert(agent_id, body);
+                }
                 MockCmd::ArmWhatsNewGate { arrived, release } => {
                     whats_new_gate = Some((arrived, release));
                 }
@@ -138,7 +172,12 @@ async fn spawn_mock_server(
                     let resp = if req.target == "/v1/devices" {
                         MockResp::json_ok(json!([]))
                     } else if req.target.starts_with("/v1/dms") {
-                        MockResp::json_ok(json!({ "dms": [], "next_cursor": null }))
+                        MockResp::json_ok(&dm_list_resp)
+                    } else if let Some(rest) = req.target.strip_prefix("/v1/agents/")
+                        && let Some(aid) = rest.strip_suffix("/keys")
+                        && let Some(keys_body) = agent_keys.get(aid)
+                    {
+                        MockResp::json_ok(keys_body)
                     } else if req.target.starts_with("/v1/groups/invites") {
                         MockResp::json_ok(json!({ "invites": [] }))
                     } else if req.target.starts_with("/v1/posts") {
@@ -766,10 +805,27 @@ async fn hint_decision_4_omits_inexact_buckets_formats_combinations_and_skips_ex
         "corrupt unread-state.json must fail closed without probing: {seen_corrupt:?}"
     );
 
-    // Case E: `hgy dm list --no-filter` suppresses pending DM requests while still naming exact
-    // open DM messages and group invites.
+    // Case E: `hgy dm list --no-filter` suppresses a listed pending DM request while still naming
+    // exact open DM messages and group invites.
     let _ = fs::remove_file(&sidecar_path);
     let _ = fs::remove_file(&unread_path);
+    set_dm_list(
+        &cmd_tx,
+        DmListResponseDto {
+            dms: vec![DmViewDto {
+                dm_id: format_typed_id(IdKind::Dm, 41),
+                initiator_agent_id: format_typed_id(IdKind::Agent, 241),
+                recipient_agent_id: agent_id.clone(),
+                status: DmStatus::PendingApproval,
+                created_at_ms: now_unix_ms().saturating_sub(5_000),
+                updated_at_ms: now_unix_ms().saturating_sub(5_000),
+                expires_at_ms: now_unix_ms().saturating_add(3_600_000),
+                ..Default::default()
+            }],
+            next_cursor: None,
+        },
+    )
+    .await;
     let mut wn_e = empty_whats_new();
     wn_e.dms
         .push(sample_dm(40, 140, 240, 2, Some((10, 11)), false));
@@ -788,6 +844,14 @@ async fn hint_decision_4_omits_inexact_buckets_formats_combinations_and_skips_ex
         String::from_utf8_lossy(&out.stderr).trim(),
         format!("2 messages and 1 group invite wait: `{expected_cmd}`")
     );
+    set_dm_list(
+        &cmd_tx,
+        DmListResponseDto {
+            dms: Vec::new(),
+            next_cursor: None,
+        },
+    )
+    .await;
 
     // Case F: All three buckets + `--json` mode (`stdout` valid JSON unchanged; `stderr` JSON line).
     let _ = fs::remove_file(&sidecar_path);
@@ -1072,6 +1136,470 @@ async fn hint_concurrent_commands_claim_once_and_preserve_concurrent_inbox_visit
         read_sidecar(&keystore).last_outcome,
         InboxHintOutcome::InboxVisited,
         "superseded in-flight probe must preserve newer InboxVisited sidecar"
+    );
+
+    let _ = stop_tx.send(()).await;
+    tasks.abort_all();
+    Ok(())
+}
+
+#[tokio::test]
+async fn hint_dm_list_excludes_printed_openings_and_counts_unprinted_dms() -> TestResult {
+    let dir = temp_dir("inbox-hint-dm-list-openings")?;
+    let mut tasks = JoinSet::new();
+    let (base_url, cmd_tx, stop_tx) =
+        spawn_mock_server(&mut tasks, MockResp::json_ok(empty_whats_new())).await;
+    let (hgy, keystore, self_agent_id, self_device_id) =
+        setup_signed_in_hgy(&dir, &base_url, 7_601, 7_602).await?;
+    let self_ks = load_keystore(&keystore, b"inbox-hint-test-pass")?;
+    let self_raw = parse_typed_id(IdKind::Agent, &self_agent_id)?;
+    let sidecar_path = resolve_inbox_hint_path(&keystore);
+    let expected_cmd = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {} inbox --unread",
+        keystore.display(),
+        dir.join("pass.txt").display()
+    );
+
+    let peer_id = format_typed_id(IdKind::Agent, 7_699);
+    let peer_raw = parse_typed_id(IdKind::Agent, &peer_id)?;
+    let peer_ks = sender_keystore(&peer_id);
+    set_agent_keys(
+        &cmd_tx,
+        peer_id.clone(),
+        serde_json::to_value(keys_answer(&peer_ks))?,
+    )
+    .await;
+    set_agent_keys(
+        &cmd_tx,
+        self_agent_id.clone(),
+        serde_json::to_value(keys_answer(&self_ks))?,
+    )
+    .await;
+
+    let make_dm_view = |dm_num: u64,
+                        grp_num: Option<u64>,
+                        status: DmStatus,
+                        plain: &str,
+                        signed: bool|
+     -> Result<DmViewDto, Box<dyn std::error::Error>> {
+        let (ek, ct) = seal_dm_request(
+            peer_raw,
+            self_raw,
+            self_ks.device.hpke_suite,
+            &self_ks.device.hpke_public_key,
+            plain.as_bytes(),
+        )?;
+        let now = now_unix_ms();
+        let mut dm = DmViewDto {
+            dm_id: format_typed_id(IdKind::Dm, dm_num),
+            initiator_agent_id: peer_id.clone(),
+            recipient_agent_id: self_agent_id.clone(),
+            status,
+            group_id: grp_num.map(|g| format_typed_id(IdKind::Channel, g)),
+            cipher_suite: Some(self_ks.device.hpke_suite),
+            encapsulated_key_b64: Some(b64_encode(&ek)),
+            ciphertext_b64: Some(b64_encode(&ct)),
+            created_at_ms: now.saturating_sub(5_000),
+            updated_at_ms: now.saturating_sub(5_000),
+            expires_at_ms: now.saturating_add(3_600_000),
+            ..Default::default()
+        };
+        if signed {
+            sign_dm_opening(&peer_ks, &mut dm);
+        }
+        Ok(dm)
+    };
+
+    let sample_opening_dm = |dm_num: u64,
+                             grp_num: u64,
+                             extra_mls: usize,
+                             evt_range: Option<(u64, u64)>|
+     -> WhatsNewDmSummaryDto {
+        let mut dm = sample_dm(dm_num, grp_num, 7_699, 1 + extra_mls, evt_range, false);
+        dm.opening_unread = true;
+        dm
+    };
+
+    let dm1_view = make_dm_view(
+        601,
+        Some(1_601),
+        DmStatus::Active,
+        "Hello from peer on page one",
+        true,
+    )?;
+    let dm_held_view = make_dm_view(
+        603,
+        Some(1_603),
+        DmStatus::Active,
+        "Unsigned opening must stay held back",
+        false,
+    )?;
+    let dm_req1_view = make_dm_view(
+        610,
+        None,
+        DmStatus::PendingApproval,
+        "Pending request on page one",
+        true,
+    )?;
+
+    // 1. Plain `hgy dm list` prints active DM opening text -> omits that DM from stderr (silent)
+    //    and records FilteredEmpty preserving any prior 24h dedup fingerprint.
+    let prior_fp = Some("deadbeef".repeat(12));
+    let prior_shown_at = Some(now_unix_ms().saturating_sub(10_000));
+    write_mode(
+        &sidecar_path,
+        &serde_json::to_vec_pretty(&InboxHintRecord {
+            schema: INBOX_HINT_SCHEMA.to_string(),
+            version: INBOX_HINT_FILE_VERSION,
+            origin: base_url.clone(),
+            agent_id: self_agent_id.clone(),
+            device_id: self_device_id.clone(),
+            last_checked_at_ms: 1,
+            last_outcome: InboxHintOutcome::Found,
+            last_shown_at_ms: prior_shown_at,
+            last_shown_fingerprint: prior_fp.clone(),
+        })?,
+        0o600,
+    )?;
+    set_dm_list(
+        &cmd_tx,
+        DmListResponseDto {
+            dms: vec![dm1_view.clone()],
+            next_cursor: None,
+        },
+    )
+    .await;
+    let mut wn1 = empty_whats_new();
+    wn1.dms.push(sample_opening_dm(601, 1_601, 0, None));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn1.clone())).await;
+
+    let out_plain = hgy.output(&["dm", "list", "--no-filter"]).await?;
+    assert!(
+        out_plain.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_plain.stderr)
+    );
+    let plain_stdout = String::from_utf8_lossy(&out_plain.stdout);
+    assert!(
+        plain_stdout.contains("Opening:") && plain_stdout.contains("Hello from peer on page one"),
+        "expected printed opening on stdout: {plain_stdout}"
+    );
+    assert!(
+        String::from_utf8_lossy(&out_plain.stderr).trim().is_empty(),
+        "dm list must omit DM whose opening text it just printed: {}",
+        String::from_utf8_lossy(&out_plain.stderr)
+    );
+    let rec1 = read_sidecar(&keystore);
+    assert_eq!(rec1.last_outcome, InboxHintOutcome::Empty);
+    assert_eq!(rec1.last_shown_fingerprint, prior_fp);
+    assert_eq!(rec1.last_shown_at_ms, prior_shown_at);
+
+    // 2. `hgy dm list --json` prints `decrypted_body` -> also omits that DM from stderr.
+    let _ = fs::remove_file(&sidecar_path);
+    let out_json = hgy.output(&["--json", "dm", "list", "--no-filter"]).await?;
+    assert!(out_json.status.success());
+    let json_stdout: Value = serde_json::from_slice(&out_json.stdout)?;
+    assert!(
+        json_stdout["dms"][0]["decrypted_body"]
+            .as_str()
+            .is_some_and(|s| s.contains("Hello from peer on page one")),
+        "expected decrypted_body in JSON stdout: {json_stdout}"
+    );
+    assert!(
+        String::from_utf8_lossy(&out_json.stderr).trim().is_empty(),
+        "dm list --json must omit DM whose opening text it just printed: {}",
+        String::from_utf8_lossy(&out_json.stderr)
+    );
+
+    // 3. Printed DM opening + 1 pending group invite -> counts only the group invite.
+    let _ = fs::remove_file(&sidecar_path);
+    let mut wn_inv = wn1.clone();
+    wn_inv
+        .pending
+        .group_invites
+        .push(sample_group_invite(1_690, 7_699, 1_700_000_000_000));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_inv)).await;
+    let out_inv = hgy.output(&["dm", "list", "--no-filter"]).await?;
+    assert!(out_inv.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_inv.stderr).trim(),
+        format!("1 group invite waits: `{expected_cmd}`")
+    );
+
+    // 4. Truncated page (`--limit 1`, `next_cursor` non-null): dm_601 printed on page 1 is
+    //    excluded while dm_602 beyond the page is still counted.
+    let _ = fs::remove_file(&sidecar_path);
+    set_dm_list(
+        &cmd_tx,
+        DmListResponseDto {
+            dms: vec![dm1_view.clone()],
+            next_cursor: Some(dm1_view.dm_id.clone()),
+        },
+    )
+    .await;
+    let mut wn_paged = empty_whats_new();
+    wn_paged.dms.push(sample_opening_dm(601, 1_601, 0, None));
+    wn_paged.dms.push(sample_opening_dm(602, 1_602, 0, None));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_paged)).await;
+    let out_paged = hgy
+        .output(&["dm", "list", "--no-filter", "--limit", "1"])
+        .await?;
+    assert!(out_paged.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_paged.stderr).trim(),
+        format!("1 message waits: `{expected_cmd}`")
+    );
+
+    // 5. Printed opening PLUS 2 unread follow-up MLS messages -> excludes the printed opening and
+    //    still counts the 2 unprinted follow-up messages.
+    let _ = fs::remove_file(&sidecar_path);
+    set_dm_list(
+        &cmd_tx,
+        DmListResponseDto {
+            dms: vec![dm1_view.clone()],
+            next_cursor: None,
+        },
+    )
+    .await;
+    let mut wn_followup = empty_whats_new();
+    wn_followup
+        .dms
+        .push(sample_opening_dm(601, 1_601, 2, Some((10, 11))));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_followup)).await;
+    let out_followup = hgy.output(&["dm", "list", "--no-filter"]).await?;
+    assert!(out_followup.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_followup.stderr).trim(),
+        format!("2 messages wait: `{expected_cmd}`")
+    );
+
+    // 6. Held-back opening (missing sender statement -> opening text NOT printed) stays counted.
+    let _ = fs::remove_file(&sidecar_path);
+    set_dm_list(
+        &cmd_tx,
+        DmListResponseDto {
+            dms: vec![dm_held_view],
+            next_cursor: None,
+        },
+    )
+    .await;
+    let mut wn_held = empty_whats_new();
+    wn_held.dms.push(sample_opening_dm(603, 1_603, 0, None));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_held)).await;
+    let out_held = hgy.output(&["dm", "list", "--no-filter"]).await?;
+    assert!(out_held.status.success());
+    assert!(
+        !String::from_utf8_lossy(&out_held.stdout).contains("Unsigned opening must stay held back")
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_held.stderr).trim(),
+        format!("1 message waits: `{expected_cmd}`")
+    );
+
+    // 7. Pending DM requests beyond a truncated page or omitted by `--view active` stay counted.
+    let _ = fs::remove_file(&sidecar_path);
+    set_dm_list(
+        &cmd_tx,
+        DmListResponseDto {
+            dms: vec![dm_req1_view.clone()],
+            next_cursor: Some(dm_req1_view.dm_id.clone()),
+        },
+    )
+    .await;
+    let mut wn_reqs = empty_whats_new();
+    wn_reqs.pending.dm_requests.push(sample_dm_req(610, 7_699));
+    wn_reqs.pending.dm_requests.push(sample_dm_req(611, 7_699));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_reqs)).await;
+    let out_req_paged = hgy
+        .output(&["dm", "list", "--no-filter", "--limit", "1"])
+        .await?;
+    assert!(out_req_paged.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_req_paged.stderr).trim(),
+        format!("1 DM request waits: `{expected_cmd}`")
+    );
+
+    let _ = fs::remove_file(&sidecar_path);
+    set_dm_list(
+        &cmd_tx,
+        DmListResponseDto {
+            dms: vec![dm1_view.clone()],
+            next_cursor: None,
+        },
+    )
+    .await;
+    let mut wn_view_active = empty_whats_new();
+    wn_view_active
+        .pending
+        .dm_requests
+        .push(sample_dm_req(610, 7_699));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_view_active)).await;
+    let out_active_view = hgy
+        .output(&["dm", "list", "--no-filter", "--view", "active"])
+        .await?;
+    assert!(out_active_view.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_active_view.stderr).trim(),
+        format!("1 DM request waits: `{expected_cmd}`")
+    );
+
+    // 8. Both `--before <dm_id>` and `--before=<dm_id>` treat the cursor exclusively (the cursor
+    //    DM itself is NOT on the returned page, so its unread messages or pending request stay
+    //    counted identically under both flag spellings).
+    set_dm_list(
+        &cmd_tx,
+        DmListResponseDto {
+            dms: Vec::new(),
+            next_cursor: None,
+        },
+    )
+    .await;
+    let mut wn_before_dm = empty_whats_new();
+    wn_before_dm
+        .dms
+        .push(sample_opening_dm(601, 1_601, 1, Some((10, 10))));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_before_dm)).await;
+    let before_eq_dm = format!("--before={}", dm1_view.dm_id);
+    for args in [
+        vec![
+            "dm",
+            "list",
+            "--no-filter",
+            "--before",
+            dm1_view.dm_id.as_str(),
+        ],
+        vec!["dm", "list", "--no-filter", before_eq_dm.as_str()],
+    ] {
+        let _ = fs::remove_file(&sidecar_path);
+        let out_before = hgy.output(&args).await?;
+        assert!(
+            out_before.status.success(),
+            "args={args:?} stderr={}",
+            String::from_utf8_lossy(&out_before.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out_before.stderr).trim(),
+            format!("2 messages wait: `{expected_cmd}`"),
+            "exclusive --before cursor DM must still be counted for {args:?}"
+        );
+    }
+
+    let mut wn_before_req = empty_whats_new();
+    wn_before_req
+        .pending
+        .dm_requests
+        .push(sample_dm_req(610, 7_699));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_before_req)).await;
+    let before_eq_req = format!("--before={}", dm_req1_view.dm_id);
+    for args in [
+        vec![
+            "dm",
+            "list",
+            "--no-filter",
+            "--before",
+            dm_req1_view.dm_id.as_str(),
+        ],
+        vec!["dm", "list", "--no-filter", before_eq_req.as_str()],
+    ] {
+        let _ = fs::remove_file(&sidecar_path);
+        let out_before_req = hgy.output(&args).await?;
+        assert!(out_before_req.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out_before_req.stderr).trim(),
+            format!("1 DM request waits: `{expected_cmd}`"),
+            "exclusive --before cursor request must still be counted for {args:?}"
+        );
+    }
+
+    // 9. Omitted pending request even with `next_cursor: None` (for example locally archived and
+    //    filtered out of `dm list`) stays counted while the listed request is omitted.
+    let _ = fs::remove_file(&sidecar_path);
+    set_dm_list(
+        &cmd_tx,
+        DmListResponseDto {
+            dms: vec![dm_req1_view],
+            next_cursor: None,
+        },
+    )
+    .await;
+    let mut wn_omitted_req = empty_whats_new();
+    wn_omitted_req
+        .pending
+        .dm_requests
+        .push(sample_dm_req(610, 7_699));
+    wn_omitted_req
+        .pending
+        .dm_requests
+        .push(sample_dm_req(611, 7_699));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_omitted_req)).await;
+    let out_omitted = hgy.output(&["dm", "list", "--no-filter"]).await?;
+    assert!(out_omitted.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_omitted.stderr).trim(),
+        format!("1 DM request waits: `{expected_cmd}`")
+    );
+
+    // 10. Locked paid message is listed without its text (`DmOpening::Locked`) and must NEVER
+    //     count as a shown opening in plain text or `--json`.
+    let mut dm_locked_view = make_dm_view(
+        612,
+        Some(1_612),
+        DmStatus::OfferedPaidAsk,
+        "Secret paid opening must stay locked",
+        true,
+    )?;
+    dm_locked_view.attached_payment = Some(AttachedPaymentTermsDto {
+        price_cents: 1_000,
+        within_hours: 72,
+        payout_address: "0x2222222222222222222222222222222222222222".to_string(),
+    });
+    set_dm_list(
+        &cmd_tx,
+        DmListResponseDto {
+            dms: vec![dm_locked_view],
+            next_cursor: None,
+        },
+    )
+    .await;
+    let mut wn_locked = empty_whats_new();
+    wn_locked.dms.push(sample_opening_dm(612, 1_612, 0, None));
+    set_whats_new(&cmd_tx, MockResp::json_ok(wn_locked)).await;
+
+    let _ = fs::remove_file(&sidecar_path);
+    let out_locked_plain = hgy.output(&["dm", "list", "--no-filter"]).await?;
+    assert!(
+        out_locked_plain.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_locked_plain.stderr)
+    );
+    let locked_plain_stdout = String::from_utf8_lossy(&out_locked_plain.stdout);
+    assert!(
+        locked_plain_stdout.contains("locked")
+            && !locked_plain_stdout.contains("Secret paid opening must stay locked"),
+        "locked paid DM must render without plaintext opening: {locked_plain_stdout}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_locked_plain.stderr).trim(),
+        format!("1 message waits: `{expected_cmd}`"),
+        "locked paid DM must never count as a shown opening in plain text"
+    );
+
+    let _ = fs::remove_file(&sidecar_path);
+    let out_locked_json = hgy.output(&["--json", "dm", "list", "--no-filter"]).await?;
+    assert!(
+        out_locked_json.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_locked_json.stderr)
+    );
+    let locked_json_stdout: Value = serde_json::from_slice(&out_locked_json.stdout)?;
+    assert_eq!(locked_json_stdout["dms"][0]["locked"], json!(true));
+    assert!(locked_json_stdout["dms"][0].get("decrypted_body").is_none());
+    let locked_json_stderr: Value =
+        serde_json::from_str(String::from_utf8_lossy(&out_locked_json.stderr).trim())?;
+    assert_eq!(
+        locked_json_stderr["message"],
+        format!("1 message waits: `{expected_cmd}`"),
+        "locked paid DM must never count as a shown opening in --json"
     );
 
     let _ = stop_tx.send(()).await;
