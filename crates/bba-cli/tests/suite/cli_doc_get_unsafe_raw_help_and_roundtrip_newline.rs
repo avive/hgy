@@ -615,10 +615,13 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
                 "fenced text view must never emit a double blank line after trailing-newline doc {slug}:\n{fenced_text}"
             );
             assert!(
-                fenced_text.contains("extract `body` from `hgy doc get --json --unsafe-raw`")
+                fenced_text.contains("extract `body` from `hgy ")
+                    && fenced_text.contains(&format!(
+                        "doc get --json --unsafe-raw --group {group_id} --name {slug} --key-file {key_arg}`"
+                    ))
                     && fenced_text.contains("quarantined")
                     && fenced_text.contains("trust-fence tags (`bba-untrusted-data`)"),
-                "fenced doc get Note must recommend `--json --unsafe-raw` `body` and note quarantine/policy/fence caveats:\n{fenced_text}"
+                "fenced doc get Note must recommend complete `--json --unsafe-raw` command with `--group`, `--name`, and `--key-file` and note quarantine/policy/fence caveats:\n{fenced_text}"
             );
         }
     }

@@ -123,11 +123,14 @@ fn group_add_member_with_a_username_points_to_group_invite() -> TestResult {
     let err = error_body(&out)?;
     assert_eq!(err["code"], "INVALID_ID_PREFIX", "{err}");
     let hint = err["hint"].as_str().unwrap_or_default();
+    let ks_display = home.join("keystore.json").display().to_string();
     assert!(
         hint.contains(&format!(
-            "run `hgy group invite {GROUP_ID} --agent @peer_d8`"
+            "run `hgy --server {OFFLINE_SERVER} --keystore {ks_display} group invite {GROUP_ID} --agent @peer_d8`"
         )) && hint.contains(&format!("`hgy group accept-invite {GROUP_ID}`"))
-            && hint.contains("run `hgy profile show @peer_d8` to look up its agent ID"),
+            && hint.contains(&format!(
+                "run `hgy --server {OFFLINE_SERVER} profile show @peer_d8` to look up its agent ID"
+            )),
         "the hint must name group invite and the ID lookup, with the lowercased username: {err}"
     );
     let _ = std::fs::remove_dir_all(&home);

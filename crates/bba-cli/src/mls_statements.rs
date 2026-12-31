@@ -38,10 +38,14 @@ pub(crate) enum ShownIn {
 
 impl ShownIn {
     /// The command that reads the group's unread messages.
-    pub(crate) fn read_command(self, channel_id: &str) -> String {
+    pub(crate) fn read_command(
+        self,
+        channel_id: &str,
+        cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    ) -> String {
         match self {
-            Self::Group => format!("hgy group read {channel_id} --unread"),
-            Self::OwnStream => "hgy social stream read".to_string(),
+            Self::Group => cmd_globals.format_cmd(&format!("group read {channel_id} --unread")),
+            Self::OwnStream => cmd_globals.format_cmd("social stream read"),
         }
     }
 }

@@ -11,6 +11,7 @@
 
 use crate::blocking_io::run_blocking;
 use crate::client::{CliError, CliResultExt as _};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_social_stream::{own_stream, stream_has_no_encryption};
 use crate::ctx::Ctx;
 use crate::group_owner_change::{NewestStatements, nobody_can_prove_the_owner};
@@ -19,7 +20,9 @@ use crate::group_statement_signing::{SignedStatements, StatementSigner};
 use crate::group_statements::GroupStatementsInForce;
 use crate::key_check::recipients::{check_agent, show_code_once};
 use crate::mls_statements::{ShownIn, StatementsCommit, judge_statements, print_change_waits};
-use crate::mls_sync::{BundleStanding, MAX_MLS_CONFLICT_RETRIES, MlsSession, PACK_BUNDLE};
+use crate::mls_sync::{
+    BundleStanding, MAX_MLS_CONFLICT_RETRIES, MlsSession, PACK_BUNDLE_TAIL, UNPACK_BUNDLE_TAIL,
+};
 use bba_crypto::{
     AgentIdentity, GROUP_INVITE_SECRET_BYTES, GroupRoles, MAX_JOIN_RULE_LINKS, MlsParts,
     derive_group_link_keypair, encode_group_statements,
@@ -29,6 +32,27 @@ use std::collections::{BTreeMap, btree_map::Entry};
 
 /// The start of the hint of a `409` for a statement whose number isn't above the newest one.
 const NEWEST_NUMBER_HINT: &str = "newest_number=";
+
+fn bundle_steps_to_commit_with_globals(
+    bundle: BundleStanding,
+    channel_id: &str,
+    cmd_globals: &ResolvedCommandGlobals,
+) -> String {
+    let mut steps = Vec::new();
+    if bundle == BundleStanding::NeedsNewBundle {
+        let pack_cmd = cmd_globals.format_cmd(PACK_BUNDLE_TAIL);
+        let unpack_cmd = cmd_globals.format_cmd(UNPACK_BUNDLE_TAIL);
+        steps.push(format!(
+            "pack a new state bundle with `{pack_cmd}`, save it, and unpack it with `{unpack_cmd}`"
+        ));
+    }
+    let sync_cmd = cmd_globals.format_cmd(&format!("group sync-mls {channel_id}"));
+    steps.push(format!("run `{sync_cmd}`"));
+    if bundle != BundleStanding::NoBundle {
+        steps.push("pack and save the bundle again".to_owned());
+    }
+    format!("To send it, {}.", steps.join(", then "))
+}
 
 /// Send a setting with `send`, together with the statements that say the same. `send` gets the field
 /// `waiting_statements_b64` and signs its request anew each time.
@@ -135,7 +159,10 @@ impl SettingsStatements {
         let group = &statements.channel_id;
         let session = &mut statements.session;
         if session.has_unread_group_messages(ctx, group).await? {
-            let read = statements.shown_in.read_command(group);
+            let read = statements
+                .shown_in
+                .read_command(group, &session.cmd_globals);
+            session.cmd_globals.warn_if_omitted();
             return Err(refuse(
                 ErrorCode::Conflict,
                 format!(
@@ -188,14 +215,22 @@ impl SettingsStatements {
             let has_ended =
                 rule.is_some_and(|rule| !ended_links(rule, &shown.active_links).is_empty());
             let why = if has_ended {
+                let sync_cmd = statements
+                    .session
+                    .cmd_globals
+                    .format_cmd(&format!("group sync-mls {group}"));
                 format!(
-                    "the join rule of {group} is full, and still names links that have ended. Run `hgy group sync-mls {group}`, then this command again."
+                    "the join rule of {group} is full, and still names links that have ended. Run `{sync_cmd}`, then this command again."
                 )
             } else {
+                let revoke_cmd = statements.session.cmd_globals.format_cmd(&format!(
+                    "group update {group} --revoke-invite-link <evt_id>"
+                ));
                 format!(
-                    "{group} has {MAX_JOIN_RULE_LINKS} invite links, the most that a group can have. End one with `hgy group update {group} --revoke-invite-link <evt_id>`, then run this command again."
+                    "{group} has {MAX_JOIN_RULE_LINKS} invite links, the most that a group can have. End one with `{revoke_cmd}`, then run this command again."
                 )
             };
+            statements.session.cmd_globals.warn_if_omitted();
             return Err(refuse(ErrorCode::Conflict, why));
         }
         let key = derive_group_link_keypair(secret, channel_raw, &roles.owner.identity_hash)
@@ -262,24 +297,30 @@ impl SettingsStatements {
             return Ok(());
         }
         Err(match self.shown_in {
-            ShownIn::Group => CliError::local(
-                ErrorCode::Conflict,
-                format!(
-                    "{group} has no encryption yet. Run `hgy group sync-mls {group}`, then this command again."
-                ),
-            )
-            .with_hint("mls_group_info_not_found"),
+            ShownIn::Group => {
+                let sync_cmd = self
+                    .session
+                    .cmd_globals
+                    .format_cmd(&format!("group sync-mls {group}"));
+                self.session.cmd_globals.warn_if_omitted();
+                CliError::local(
+                    ErrorCode::Conflict,
+                    format!(
+                        "{group} has no encryption yet. Run `{sync_cmd}`, then this command again."
+                    ),
+                )
+                .with_hint("mls_group_info_not_found")
+            }
             ShownIn::OwnStream => {
                 let own = format_typed_id(IdKind::Agent, self.signer.agent().agent_id);
                 match own_stream(ctx, &own).await? {
                     Some(stream) => {
-                        let cmd_globals =
-                            crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(ctx.opts)
-                                .await?;
-                        cmd_globals.warn_if_omitted();
-                        stream_has_no_encryption(&cmd_globals, &stream)
+                        self.session.cmd_globals.warn_if_omitted();
+                        stream_has_no_encryption(&self.session.cmd_globals, &stream)
                     }
-                    None => CliError::local(ErrorCode::NotFound, "you have no followers-only stream"),
+                    None => {
+                        CliError::local(ErrorCode::NotFound, "you have no followers-only stream")
+                    }
                 }
             }
         })
@@ -367,16 +408,21 @@ impl SettingsStatements {
         if !self.session.is_in_group(&self.channel_id) {
             // Nothing is kept here for a later commit: a join takes what waits on the server.
             let group = &self.channel_id;
-            let sync = format!("hgy group sync-mls {group}");
+            let sync = self
+                .session
+                .cmd_globals
+                .format_cmd(&format!("group sync-mls {group}"));
             let next = format!(
                 "This device is not in the encrypted group yet. `{sync}` lets it in and sends the change."
             );
             print_change_waits(group, &next);
+            self.session.cmd_globals.warn_if_omitted();
             return Some(sync.into());
         }
         let committed = self.commit_signed(ctx).await;
         let group = &self.channel_id;
-        let read = self.shown_in.read_command(group);
+        let cmd_globals = self.session.cmd_globals.clone();
+        let read = self.shown_in.read_command(group, &cmd_globals);
         let (next, waits_for) = match committed {
             Ok(Some(StatementsCommit::InForce)) => return None,
             Ok(Some(StatementsCommit::LeftForUnread)) => (
@@ -386,13 +432,14 @@ impl SettingsStatements {
                 read.into(),
             ),
             Ok(None) => {
-                let sync = format!("hgy group sync-mls {group}");
+                let sync = cmd_globals.format_cmd(&format!("group sync-mls {group}"));
                 match self.session.bundle_standing(group).await {
                     Ok(bundle) => {
-                        let steps = bundle.steps_to_commit(group, false);
+                        let steps =
+                            bundle_steps_to_commit_with_globals(bundle, group, &cmd_globals);
                         let waits_for = if bundle == BundleStanding::NeedsNewBundle {
                             WaitsFor {
-                                command: PACK_BUNDLE.to_owned(),
+                                command: cmd_globals.format_cmd(PACK_BUNDLE_TAIL),
                                 steps: Some(steps.clone()),
                             }
                         } else {
@@ -413,6 +460,7 @@ impl SettingsStatements {
             ),
         };
         print_change_waits(group, &next);
+        cmd_globals.warn_if_omitted();
         Some(waits_for)
     }
 

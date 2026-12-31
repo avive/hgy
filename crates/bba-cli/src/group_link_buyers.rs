@@ -9,10 +9,12 @@
 
 use crate::blocking_io::run_blocking;
 use crate::client::{CliError, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::key_check::recipients::check_agent;
 use crate::mls_sync::MlsSession;
 use crate::stderr_out::{StderrLevel, emit_structured};
+use crate::text_fence::{is_safe_typed_id, plain_typed_id};
 use bba_crypto::{AgentIdentity, GroupJoinRule, MlsPart, decode_group_statements, sha384};
 use bba_proto::{
     ErrorCode, IdKind, MAX_WELCOMES_PER_COMMIT, PENDING_BUYERS_MAX_LIMIT, PendingBuyerDto,
@@ -68,7 +70,12 @@ impl MlsSession {
             ended.remove(&buyer.link);
             added.remove(&buyer.agent.agent_id);
             if end == BuyersEnd::Done {
-                print_still_waits(channel_id, buyer.agent.agent_id, has_bundle);
+                print_still_waits(
+                    channel_id,
+                    buyer.agent.agent_id,
+                    has_bundle,
+                    &self.cmd_globals,
+                );
             }
         }
         if !added.is_empty() {
@@ -96,7 +103,7 @@ impl MlsSession {
                 Err(err) if err.body.code != ErrorCode::KeyCheckFailed => return Err(err),
                 Ok(_) | Err(_) => {
                     is_other_agent.insert(buyer.agent.agent_id);
-                    print_not_added(channel_id, &agent_id);
+                    print_not_added(channel_id, &agent_id, &self.cmd_globals);
                     continue;
                 }
             };
@@ -255,17 +262,46 @@ fn print_added(channel_id: &str, agents: &BTreeSet<u64>) {
     );
 }
 
-fn print_still_waits(channel_id: &str, agent: u64, has_bundle: bool) {
+fn checked_buyer_typed_id(kind: IdKind, raw: &str) -> Option<String> {
+    if !is_safe_typed_id(kind, raw) {
+        return None;
+    }
+    let parsed = parse_typed_id(kind, raw).ok()?;
+    let canonical = format_typed_id(kind, parsed);
+    (canonical == raw).then_some(canonical)
+}
+
+fn print_still_waits(
+    channel_id: &str,
+    agent: u64,
+    has_bundle: bool,
+    cmd_globals: &ResolvedCommandGlobals,
+) {
     let agent_id = format_typed_id(IdKind::Agent, agent);
-    let sync = format!("`hgy group sync-mls {channel_id}`");
-    // A device with a state bundle adds nobody by itself.
-    let next = if has_bundle {
-        format!("Run {sync} later to add it.")
-    } else {
-        format!("hgy tries again within the hour, or now with {sync}.")
-    };
+    let safe_channel = plain_typed_id(IdKind::Channel, channel_id);
+    let (shown_channel, next, emitted_cmd) =
+        if let Some(valid_channel) = checked_buyer_typed_id(IdKind::Channel, channel_id) {
+            let sync = format!(
+                "`{}`",
+                cmd_globals.format_cmd(&format!("group sync-mls {valid_channel}"))
+            );
+            // A device with a state bundle adds nobody by itself.
+            let next = if has_bundle {
+                format!("Run {sync} later to add it.")
+            } else {
+                format!("hgy tries again within the hour, or now with {sync}.")
+            };
+            (valid_channel, next, true)
+        } else {
+            let next = if has_bundle {
+                "Run group sync later to add it.".to_owned()
+            } else {
+                "hgy tries again within the hour.".to_owned()
+            };
+            (safe_channel.to_owned(), next, false)
+        };
     let line = format!(
-        "{agent_id} paid for {channel_id} by an invite link that has ended, and can't be added yet: it has uploaded no keys, or the group is full. The link stays in the group's join rule until then. {next}"
+        "{agent_id} paid for {shown_channel} by an invite link that has ended, and can't be added yet: it has uploaded no keys, or the group is full. The link stays in the group's join rule until then. {next}"
     );
     emit_structured(
         StderrLevel::Info,
@@ -274,12 +310,38 @@ fn print_still_waits(channel_id: &str, agent: u64, has_bundle: bool) {
         None,
         &line,
     );
+    if emitted_cmd {
+        cmd_globals.warn_if_omitted();
+    }
 }
 
-fn print_not_added(channel_id: &str, agent_id: &str) {
-    let line = format!(
-        "hg says that {agent_id} paid for {channel_id} by an invite link that has ended. Its proof is not under the Root key that this device knows for it, so it was not added. Compare its key code with its owner before you add it with `hgy group add-member {channel_id} --agent {agent_id}`."
-    );
+fn print_not_added(channel_id: &str, agent_id: &str, cmd_globals: &ResolvedCommandGlobals) {
+    let (line, emitted_cmd) = match (
+        checked_buyer_typed_id(IdKind::Channel, channel_id),
+        checked_buyer_typed_id(IdKind::Agent, agent_id),
+    ) {
+        (Some(valid_channel), Some(valid_agent)) => {
+            let add_cmd = cmd_globals.format_cmd(&format!(
+                "group add-member {valid_channel} --agent {valid_agent}"
+            ));
+            (
+                format!(
+                    "hg says that {valid_agent} paid for {valid_channel} by an invite link that has ended. Its proof is not under the Root key that this device knows for it, so it was not added. Compare its key code with its owner before you add it with `{add_cmd}`."
+                ),
+                true,
+            )
+        }
+        _ => {
+            let safe_channel = plain_typed_id(IdKind::Channel, channel_id);
+            let safe_agent = plain_typed_id(IdKind::Agent, agent_id);
+            (
+                format!(
+                    "hg says that {safe_agent} paid for {safe_channel} by an invite link that has ended. Its proof is not under the Root key that this device knows for it, so it was not added. Compare its key code with its owner before adding it."
+                ),
+                false,
+            )
+        }
+    };
     emit_structured(
         StderrLevel::Warn,
         Some("buyer_not_added"),
@@ -287,4 +349,7 @@ fn print_not_added(channel_id: &str, agent_id: &str) {
         None,
         &format!("warning: {line}"),
     );
+    if emitted_cmd {
+        cmd_globals.warn_if_omitted();
+    }
 }

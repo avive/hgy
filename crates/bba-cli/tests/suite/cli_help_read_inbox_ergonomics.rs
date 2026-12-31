@@ -1234,9 +1234,15 @@ fn agent_target_bare_username_hints_local_zero_http() -> TestResult {
         let err = parse_stderr_json(&out)?;
         assert_eq!(err["code"], "INVALID_ID_PREFIX", "args={args:?} err={err}");
         let hint = err["hint"].as_str().unwrap_or("");
+        let expected_profile =
+            if args.first() == Some(&"group") && args.get(1) == Some(&"add-member") {
+                format!("hgy --server {srv} profile show @rw2sbm2m_juniper")
+            } else {
+                "hgy profile show @rw2sbm2m_juniper".to_string()
+            };
         assert!(
-            hint.contains("hgy profile show @rw2sbm2m_juniper"),
-            "expected `hgy profile show @rw2sbm2m_juniper` hint for {args:?}, got: {err}"
+            hint.contains(&expected_profile),
+            "expected `{expected_profile}` hint for {args:?}, got: {err}"
         );
     }
 

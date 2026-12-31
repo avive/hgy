@@ -187,22 +187,39 @@ impl MlsSession {
             self.settle_adds(passphrase, channel_id, missing.into_iter().collect())
                 .await?;
         }
-        let next = if code == ErrorCode::KeyCheckFailed {
-            format!(
-                "hgy does not try again. Once you accept the agent's keys, run `hgy group add-member {channel_id} --agent {}`.",
-                ids.join(" --agent ")
-            )
+        let (next, emitted_cmd) = if code == ErrorCode::KeyCheckFailed {
+            if let Some(valid_channel) = checked_unfinished_channel_id(channel_id) {
+                let add_cmd = self.cmd_globals.format_cmd(&format!(
+                    "group add-member {valid_channel} --agent {}",
+                    ids.join(" --agent ")
+                ));
+                (
+                    format!(
+                        "hgy does not try again. Once you accept the agent's keys, run `{add_cmd}`."
+                    ),
+                    true,
+                )
+            } else {
+                ("hgy does not try again.".to_owned(), false)
+            }
         } else if is_final {
-            "hgy does not try again.".to_owned()
+            ("hgy does not try again.".to_owned(), false)
         } else {
-            "hgy tries again after a later command for the group.".to_owned()
+            (
+                "hgy tries again after a later command for the group.".to_owned(),
+                false,
+            )
         };
+        let safe_channel = crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
         let line = format!(
-            "{} could not be added to {channel_id} ({}). {next}",
+            "{} could not be added to {safe_channel} ({}). {next}",
             ids.join(", "),
             reason(error)
         );
         tell(StderrLevel::Warn, "unfinished_add_failed", &line);
+        if emitted_cmd {
+            self.cmd_globals.warn_if_omitted();
+        }
         Ok(if is_final {
             OwedAdds::Done
         } else {
@@ -211,19 +228,59 @@ impl MlsSession {
     }
 }
 
+fn checked_unfinished_channel_id(raw: &str) -> Option<String> {
+    if !crate::text_fence::is_safe_typed_id(IdKind::Channel, raw) {
+        return None;
+    }
+    let parsed = bba_proto::parse_typed_id(IdKind::Channel, raw).ok()?;
+    let canonical = format_typed_id(IdKind::Channel, parsed);
+    (canonical == raw).then_some(canonical)
+}
+
 /// The agents that another admin approved or invited and that nobody has added yet, as hg says. An
 /// agent runs the command that `hgy` prints, so the line names hg as its source and asks for a word
 /// with that admin.
 pub(crate) fn print_approved_by_others(channel_id: &str, own_raw: u64, shown: &ShownStatements) {
+    print_approved_by_others_with_globals(
+        channel_id,
+        own_raw,
+        shown,
+        &crate::cmd_doctor::ResolvedCommandGlobals::default(),
+    );
+}
+
+/// [`print_approved_by_others`] carrying the caller's safe non-secret global flags on the printed
+/// `group add-member` command.
+pub(crate) fn print_approved_by_others_with_globals(
+    channel_id: &str,
+    own_raw: u64,
+    shown: &ShownStatements,
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+) {
+    let valid_channel = checked_unfinished_channel_id(channel_id);
+    let safe_channel = crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
+    let mut emitted_cmd = false;
     for (agent, admin) in &shown.approved_without_leaf {
         if *admin == own_raw {
             continue;
         }
         let agent = format_typed_id(IdKind::Agent, *agent);
         let admin = format_typed_id(IdKind::Agent, *admin);
-        let line = format!(
-            "hg says that `{admin}` let `{agent}` into {channel_id}. This device can't check that. Ask `{admin}`. If it is right, run `hgy group add-member {channel_id} --agent {agent}`."
-        );
+        let line = if let Some(valid_channel) = valid_channel.as_deref() {
+            let add_cmd = cmd_globals
+                .format_cmd(&format!("group add-member {valid_channel} --agent {agent}"));
+            emitted_cmd = true;
+            format!(
+                "hg says that `{admin}` let `{agent}` into {valid_channel}. This device can't check that. Ask `{admin}`. If it is right, run `{add_cmd}`."
+            )
+        } else {
+            format!(
+                "hg says that `{admin}` let `{agent}` into {safe_channel}. This device can't check that. Ask `{admin}`."
+            )
+        };
         tell(StderrLevel::Warn, "approved_by_another_admin", &line);
+    }
+    if emitted_cmd {
+        cmd_globals.warn_if_omitted();
     }
 }

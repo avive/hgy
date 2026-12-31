@@ -24,12 +24,152 @@ use bba_crypto::{
 use bba_proto::{
     CipherSuiteId, ErrorCode, IdKind, LivingDocPolicyViewDto, LivingDocSummaryDto,
     LivingDocViewDto, PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, b64_decode, b64_encode,
-    parse_typed_id,
+    format_typed_id, parse_typed_id,
 };
 use bba_safety::{
     sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection, scan_outbound_dlp,
 };
 use serde_json::json;
+
+fn checked_rewrap_channel_id(raw: &str) -> Option<String> {
+    if !crate::text_fence::is_safe_typed_id(IdKind::Channel, raw) {
+        return None;
+    }
+    let parsed = parse_typed_id(IdKind::Channel, raw).ok()?;
+    let canonical = format_typed_id(IdKind::Channel, parsed);
+    (canonical == raw).then_some(canonical)
+}
+
+/// Format a local `doc put` / `doc policy-put` / `doc delete` command with canonical `--group`,
+/// a validated, POSIX-shell-quoted `--name` (using `--name=` for leading-hyphen names), and
+/// optional trailing flags. Returns `None` if the channel ID or document name fails canonical
+/// validation, or if `doc_name` is a reserved `.hg/...` Living Document (which `hgy doc` write
+/// commands always refuse).
+fn format_rewrap_doc_cmd_with_suffix(
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    subcommand: &str,
+    channel_id: &str,
+    doc_name: &str,
+    suffix: &str,
+) -> Option<String> {
+    let valid_channel = checked_rewrap_channel_id(channel_id)?;
+    if !crate::text_fence::is_safe_doc_name(doc_name)
+        || crate::group_name::is_reserved_doc_name(doc_name)
+    {
+        return None;
+    }
+    let quoted_name = crate::cli_app::posix_shell_quote_if_needed(doc_name);
+    let name_arg = if doc_name.starts_with('-') {
+        format!("--name={quoted_name}")
+    } else {
+        format!("--name {quoted_name}")
+    };
+    Some(cmd_globals.format_cmd(&format!(
+        "{subcommand} --group {valid_channel} {name_arg}{suffix}"
+    )))
+}
+
+fn format_rewrap_doc_delete_cmd(
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    channel_id: &str,
+    doc_name: &str,
+) -> Option<String> {
+    format_rewrap_doc_cmd_with_suffix(cmd_globals, "doc delete", channel_id, doc_name, "")
+}
+
+fn format_rewrap_doc_put_cmd(
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    channel_id: &str,
+    doc_name: &str,
+    expected_version: u64,
+    policy_version: u64,
+) -> Option<String> {
+    let suffix = if policy_version > 0 {
+        format!(
+            " --expected-version {expected_version} --policy-version {policy_version} --body <text>"
+        )
+    } else {
+        format!(" --expected-version {expected_version} --body <text>")
+    };
+    format_rewrap_doc_cmd_with_suffix(cmd_globals, "doc put", channel_id, doc_name, &suffix)
+}
+
+fn format_rewrap_doc_policy_put_cmd(
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    channel_id: &str,
+    doc_name: &str,
+    expected_policy_version: u64,
+) -> Option<String> {
+    let suffix = format!(" --expected-policy-version {expected_policy_version} --body <text>");
+    format_rewrap_doc_cmd_with_suffix(cmd_globals, "doc policy-put", channel_id, doc_name, &suffix)
+}
+
+/// Format the replacement/removal clause for a doc re-wrap hook failure hint:
+/// - for normal Living Documents: `doc put` (with current version, policy version when present,
+///   and `--body <text>`) and `doc delete`;
+/// - for the reserved group-name doc (`.hg/group-name`): `group rename --name <name>` /
+///   `group rename --clear` (never `doc put`/`doc delete`, which refuse reserved names);
+/// - for any other reserved `.hg/...` or invalid ID/name: `None`.
+fn format_rewrap_doc_recovery_clause(
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    channel_id: &str,
+    doc_name: &str,
+    expected_version: u64,
+    policy_version: u64,
+    for_post_decrypt: bool,
+) -> String {
+    if doc_name == crate::group_name::GROUP_NAME_DOC {
+        if let Some(valid_channel) = checked_rewrap_channel_id(channel_id) {
+            let rename_cmd =
+                cmd_globals.format_cmd(&format!("group rename {valid_channel} --name <name>"));
+            let clear_cmd =
+                cmd_globals.format_cmd(&format!("group rename {valid_channel} --clear"));
+            cmd_globals.warn_if_omitted();
+            return if for_post_decrypt {
+                format!(
+                    "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or change/clear the group name via `{rename_cmd}` / `{clear_cmd}` before retrying"
+                )
+            } else {
+                format!(
+                    "change or clear the group name via `{rename_cmd}` / `{clear_cmd}` (or adjust [pre_send] / timeout_ms in hooks.toml) before retrying"
+                )
+            };
+        }
+    } else if let (Some(doc_put_cmd), Some(doc_del_cmd)) = (
+        format_rewrap_doc_put_cmd(
+            cmd_globals,
+            channel_id,
+            doc_name,
+            expected_version,
+            policy_version,
+        ),
+        format_rewrap_doc_delete_cmd(cmd_globals, channel_id, doc_name),
+    ) {
+        cmd_globals.warn_if_omitted();
+        return if for_post_decrypt {
+            format!(
+                "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace/remove the doc via `{doc_put_cmd}` / `{doc_del_cmd}` before retrying"
+            )
+        } else {
+            format!(
+                "replace or remove the doc via `{doc_put_cmd}` / `{doc_del_cmd}` (or adjust [pre_send] / timeout_ms in hooks.toml) before retrying"
+            )
+        };
+    }
+    if for_post_decrypt {
+        "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml before retrying".to_string()
+    } else {
+        "adjust [pre_send] / timeout_ms in hooks.toml before retrying".to_string()
+    }
+}
+
+fn format_rewrap_sync_group_cmd(
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    channel_id: &str,
+) -> Option<String> {
+    let valid_channel = checked_rewrap_channel_id(channel_id)?;
+    Some(cmd_globals.format_cmd(&format!("group sync-mls --group {valid_channel}")))
+}
 
 /// Cryptographically authenticated, version-pinned Living Doc head and/or policy snapshot captured
 /// strictly BEFORE advancing an MLS epoch (`E -> E+1`) so post-commit re-wrapping can never
@@ -1068,8 +1208,13 @@ impl MlsSession {
                 let pending_hint = if other_pending.is_empty() {
                     String::new()
                 } else {
+                    let read_other = self.cmd_globals.format_cmd("group read <grp_id>");
+                    let sync_other = self.cmd_globals.format_cmd("group sync-mls <grp_id>");
+                    let sync_other_skip = self
+                        .cmd_globals
+                        .format_cmd("group sync-mls <grp_id> --skip-unread");
                     format!(
-                        " (other groups holding awaiting-rewrap docs: {}; run `hgy group read <grp_id>` then `hgy group sync-mls <grp_id>` [or `hgy group sync-mls <grp_id> --skip-unread` if deferred], or replace/delete blocked docs via `hgy doc put` / `hgy doc delete`)",
+                        " (other groups holding awaiting-rewrap docs: {}; run `{read_other}` then `{sync_other}` [or `{sync_other_skip}` if deferred], or replace/delete blocked docs via `hgy doc put` / `hgy doc delete`)",
                         other_pending.join(", ")
                     )
                 };
@@ -1081,13 +1226,29 @@ impl MlsSession {
                     (true, true) => "local 12 MiB / 64-doc-per-group living-doc cache",
                     _ => "local 12 MiB living-doc cache",
                 };
-                let mut err = CliError::local(
-                    ErrorCode::PayloadTooLarge,
+                let safe_channel = crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
+                let msg = if let Some(valid_channel) = checked_rewrap_channel_id(channel_id) {
+                    let doc_del_cmd = self
+                        .cmd_globals
+                        .format_cmd(&format!("doc delete --group {valid_channel} --name <doc>"));
+                    let sync_skip_cmd = self
+                        .cmd_globals
+                        .format_cmd(&format!("group sync-mls {valid_channel} --skip-unread"));
+                    self.cmd_globals.warn_if_omitted();
                     format!(
-                        "{cap_label} could not capture all outgoing epoch {cur_epoch} documents on {channel_id} (uncached: [{}]); refusing to retire epoch {cur_epoch}{pending_hint} — wait for another writer/admin to re-seal them at the new epoch, export/replace/delete them via `hgy doc get` / `hgy doc put` / `hgy doc delete --group {channel_id} --name <doc>`, or pass `hgy group sync-mls {channel_id} --skip-unread` to advance without caching them",
+                        "{cap_label} could not capture all outgoing epoch {cur_epoch} documents on {valid_channel} (uncached: [{}]); refusing to retire epoch {cur_epoch}{pending_hint} — wait for another writer/admin to re-seal them at the new epoch, export/replace/delete them via `hgy doc get` / `hgy doc put` / `{doc_del_cmd}`, or pass `{sync_skip_cmd}` to advance without caching them",
                         skipped_list.join(", ")
-                    ),
-                );
+                    )
+                } else {
+                    if !pending_hint.is_empty() {
+                        self.cmd_globals.warn_if_omitted();
+                    }
+                    format!(
+                        "{cap_label} could not capture all outgoing epoch {cur_epoch} documents on {safe_channel} (uncached: [{}]); refusing to retire epoch {cur_epoch}{pending_hint} — wait for another writer/admin to re-seal them at the new epoch",
+                        skipped_list.join(", ")
+                    )
+                };
+                let mut err = CliError::local(ErrorCode::PayloadTooLarge, msg);
                 err.body.retryable = true;
                 return Err(err);
             }
@@ -1639,9 +1800,17 @@ impl MlsSession {
                                 }
                                 policy_skipped = true;
                                 let cache_note = if cached_ok {
-                                    format!(
-                                        "verified plaintext was cached locally for retry via `hgy group sync-mls --group {channel_id}` (or replace via `hgy doc policy-put` if the content itself breaks the hook)"
-                                    )
+                                    if let Some(sync_cmd) =
+                                        format_rewrap_sync_group_cmd(&self.cmd_globals, channel_id)
+                                    {
+                                        self.cmd_globals.warn_if_omitted();
+                                        format!(
+                                            "verified plaintext was cached locally for retry via `{sync_cmd}` (or replace via `hgy doc policy-put` if the content itself breaks the hook)"
+                                        )
+                                    } else {
+                                        "verified plaintext was cached locally for later retry"
+                                            .to_string()
+                                    }
                                 } else {
                                     "local 12 MiB rollback cache cap prevented local retention; re-publish via `hgy doc policy-put`".to_string()
                                 };
@@ -1656,9 +1825,22 @@ impl MlsSession {
                                 if cache_updated {
                                     self.save_best_effort_checking_lock(ctx.passphrase).await?;
                                 }
-                                err.body = err.body.with_hint(format!(
-                                    "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace the policy via `hgy doc policy-put --group {channel_id} --name {doc_name}`"
-                                ));
+                                let hint = if let Some(pol_put_cmd) =
+                                    format_rewrap_doc_policy_put_cmd(
+                                        &self.cmd_globals,
+                                        channel_id,
+                                        &doc_name,
+                                        pol.policy_version,
+                                    ) {
+                                    self.cmd_globals.warn_if_omitted();
+                                    format!(
+                                        "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace the policy via `{pol_put_cmd}`"
+                                    )
+                                } else {
+                                    "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml"
+                                        .to_string()
+                                };
+                                err.body = err.body.with_hint(hint);
                                 return Err(err);
                             }
                             Err(err)
@@ -1696,10 +1878,21 @@ impl MlsSession {
                                     | HookCircuitDecision::SkipBudgetExhausted => {
                                         policy_skipped = true;
                                         let reason = pd_decision.skip_reason("post_decrypt");
-                                        crate::cli_eprintln!(
-                                            "hgy doc: skipping cached policy re-wrap for {channel_id}/{doc_name} (pv{}) during member removal after {reason}; cached plaintext remains for retry via `hgy group sync-mls --group {channel_id}`",
-                                            pol.policy_version
-                                        );
+                                        if let Some(sync_cmd) = format_rewrap_sync_group_cmd(
+                                            &self.cmd_globals,
+                                            channel_id,
+                                        ) {
+                                            self.cmd_globals.warn_if_omitted();
+                                            crate::cli_eprintln!(
+                                                "hgy doc: skipping cached policy re-wrap for {channel_id}/{doc_name} (pv{}) during member removal after {reason}; cached plaintext remains for retry via `{sync_cmd}`",
+                                                pol.policy_version
+                                            );
+                                        } else {
+                                            crate::cli_eprintln!(
+                                                "hgy doc: skipping cached policy re-wrap for {channel_id}/{doc_name} (pv{}) during member removal after {reason}; cached plaintext remains for later retry",
+                                                pol.policy_version
+                                            );
+                                        }
                                     }
                                     HookCircuitDecision::Run(timeout_cap) => {
                                         // Strictly verified exact version+epoch match in local cache — still
@@ -1740,12 +1933,25 @@ impl MlsSession {
                                                     active_breaker.record_post_decrypt_hang();
                                                 }
                                                 policy_skipped = true;
-                                                crate::cli_eprintln!(
-                                                    "hgy doc: skipping cached policy re-wrap for {channel_id}/{doc_name} (pv{}) during member removal ({}: {}); removal will proceed and cached plaintext remains for retry via `hgy group sync-mls --group {channel_id}` or `hgy doc policy-put`",
-                                                    pol.policy_version,
-                                                    err.body.code.wire_name(),
-                                                    err.body.message
-                                                );
+                                                if let Some(sync_cmd) = format_rewrap_sync_group_cmd(
+                                                    &self.cmd_globals,
+                                                    channel_id,
+                                                ) {
+                                                    self.cmd_globals.warn_if_omitted();
+                                                    crate::cli_eprintln!(
+                                                        "hgy doc: skipping cached policy re-wrap for {channel_id}/{doc_name} (pv{}) during member removal ({}: {}); removal will proceed and cached plaintext remains for retry via `{sync_cmd}` or `hgy doc policy-put`",
+                                                        pol.policy_version,
+                                                        err.body.code.wire_name(),
+                                                        err.body.message
+                                                    );
+                                                } else {
+                                                    crate::cli_eprintln!(
+                                                        "hgy doc: skipping cached policy re-wrap for {channel_id}/{doc_name} (pv{}) during member removal ({}: {}); removal will proceed and cached plaintext remains for later retry",
+                                                        pol.policy_version,
+                                                        err.body.code.wire_name(),
+                                                        err.body.message
+                                                    );
+                                                }
                                             }
                                             Err(mut err) => {
                                                 if cache_updated {
@@ -1754,9 +1960,22 @@ impl MlsSession {
                                                     )
                                                     .await?;
                                                 }
-                                                err.body = err.body.with_hint(format!(
-                                                    "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace the policy via `hgy doc policy-put --group {channel_id} --name {doc_name}` before retrying"
-                                                ));
+                                                let hint = if let Some(pol_put_cmd) =
+                                                    format_rewrap_doc_policy_put_cmd(
+                                                        &self.cmd_globals,
+                                                        channel_id,
+                                                        &doc_name,
+                                                        pol.policy_version,
+                                                    ) {
+                                                    self.cmd_globals.warn_if_omitted();
+                                                    format!(
+                                                        "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace the policy via `{pol_put_cmd}` before retrying"
+                                                    )
+                                                } else {
+                                                    "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml before retrying"
+                                                        .to_string()
+                                                };
+                                                err.body = err.body.with_hint(hint);
                                                 return Err(err);
                                             }
                                         }
@@ -1855,11 +2074,24 @@ impl MlsSession {
                             return Err(err);
                         }
                         doc_skipped = true;
-                        crate::cli_eprintln!(
-                            "hgy doc: skipping group name re-wrap for {channel_id} during member removal: couldn't check who wrote it ({}: {}); the cached copy stays for `hgy group sync-mls --group {channel_id}`",
-                            err.body.code.wire_name(),
-                            err.body.message
-                        );
+                        if let Some(sync_cmd) =
+                            format_rewrap_sync_group_cmd(&self.cmd_globals, channel_id)
+                        {
+                            self.cmd_globals.warn_if_omitted();
+                            crate::cli_eprintln!(
+                                "hgy doc: skipping group name re-wrap for {channel_id} during member removal: couldn't check who wrote it ({}: {}); the cached copy stays for `{sync_cmd}`",
+                                err.body.code.wire_name(),
+                                err.body.message
+                            );
+                        } else {
+                            let safe_channel =
+                                crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
+                            crate::cli_eprintln!(
+                                "hgy doc: skipping group name re-wrap for {safe_channel} during member removal: couldn't check who wrote it ({}: {})",
+                                err.body.code.wire_name(),
+                                err.body.message
+                            );
+                        }
                     } else if untrusted_name {
                         cache_updated |= self.state.evict_doc_snapshots_only(channel_id, &doc_name);
                         crate::group_name::record_unreadable_head(
@@ -1937,9 +2169,17 @@ impl MlsSession {
                                 }
                                 doc_skipped = true;
                                 let cache_note = if cached_ok {
-                                    format!(
-                                        "verified plaintext was cached locally for retry via `hgy group sync-mls --group {channel_id}` (or replace/delete via `hgy doc put` / `hgy doc delete` if the content itself breaks the hook)"
-                                    )
+                                    if let Some(sync_cmd) =
+                                        format_rewrap_sync_group_cmd(&self.cmd_globals, channel_id)
+                                    {
+                                        self.cmd_globals.warn_if_omitted();
+                                        format!(
+                                            "verified plaintext was cached locally for retry via `{sync_cmd}` (or replace/delete via `hgy doc put` / `hgy doc delete` if the content itself breaks the hook)"
+                                        )
+                                    } else {
+                                        "verified plaintext was cached locally for later retry"
+                                            .to_string()
+                                    }
                                 } else {
                                     "local 12 MiB rollback cache cap prevented local retention; re-publish via `hgy doc put`".to_string()
                                 };
@@ -1954,9 +2194,15 @@ impl MlsSession {
                                 if cache_updated {
                                     self.save_best_effort_checking_lock(ctx.passphrase).await?;
                                 }
-                                err.body = err.body.with_hint(format!(
-                                    "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace/remove the doc via `hgy doc put --group {channel_id} --name {doc_name}` / `hgy doc delete --group {channel_id} --name {doc_name}` before retrying"
-                                ));
+                                let hint = format_rewrap_doc_recovery_clause(
+                                    &self.cmd_globals,
+                                    channel_id,
+                                    &doc_name,
+                                    doc.version,
+                                    live_pol_ver,
+                                    true,
+                                );
+                                err.body = err.body.with_hint(hint);
                                 return Err(err);
                             }
                             Err(err)
@@ -2026,10 +2272,21 @@ impl MlsSession {
                                     | HookCircuitDecision::SkipBudgetExhausted => {
                                         doc_skipped = true;
                                         let reason = pd_decision.skip_reason("post_decrypt");
-                                        crate::cli_eprintln!(
-                                            "hgy doc: skipping cached doc head re-wrap for {channel_id}/{doc_name} (v{}) during member removal after {reason}; cached plaintext remains for retry via `hgy group sync-mls --group {channel_id}`",
-                                            doc.version
-                                        );
+                                        if let Some(sync_cmd) = format_rewrap_sync_group_cmd(
+                                            &self.cmd_globals,
+                                            channel_id,
+                                        ) {
+                                            self.cmd_globals.warn_if_omitted();
+                                            crate::cli_eprintln!(
+                                                "hgy doc: skipping cached doc head re-wrap for {channel_id}/{doc_name} (v{}) during member removal after {reason}; cached plaintext remains for retry via `{sync_cmd}`",
+                                                doc.version
+                                            );
+                                        } else {
+                                            crate::cli_eprintln!(
+                                                "hgy doc: skipping cached doc head re-wrap for {channel_id}/{doc_name} (v{}) during member removal after {reason}; cached plaintext remains for later retry",
+                                                doc.version
+                                            );
+                                        }
                                     }
                                     HookCircuitDecision::Run(timeout_cap) => {
                                         // Strictly verified exact version+epoch match in local cache — still
@@ -2083,12 +2340,25 @@ impl MlsSession {
                                                     active_breaker.record_post_decrypt_hang();
                                                 }
                                                 doc_skipped = true;
-                                                crate::cli_eprintln!(
-                                                    "hgy doc: skipping cached doc head re-wrap for {channel_id}/{doc_name} (v{}) during member removal ({}: {}); removal will proceed and cached plaintext remains for retry via `hgy group sync-mls --group {channel_id}`, `hgy doc rollback`, or `hgy doc put`",
-                                                    doc.version,
-                                                    err.body.code.wire_name(),
-                                                    err.body.message
-                                                );
+                                                if let Some(sync_cmd) = format_rewrap_sync_group_cmd(
+                                                    &self.cmd_globals,
+                                                    channel_id,
+                                                ) {
+                                                    self.cmd_globals.warn_if_omitted();
+                                                    crate::cli_eprintln!(
+                                                        "hgy doc: skipping cached doc head re-wrap for {channel_id}/{doc_name} (v{}) during member removal ({}: {}); removal will proceed and cached plaintext remains for retry via `{sync_cmd}`, `hgy doc rollback`, or `hgy doc put`",
+                                                        doc.version,
+                                                        err.body.code.wire_name(),
+                                                        err.body.message
+                                                    );
+                                                } else {
+                                                    crate::cli_eprintln!(
+                                                        "hgy doc: skipping cached doc head re-wrap for {channel_id}/{doc_name} (v{}) during member removal ({}: {}); removal will proceed and cached plaintext remains for later retry",
+                                                        doc.version,
+                                                        err.body.code.wire_name(),
+                                                        err.body.message
+                                                    );
+                                                }
                                             }
                                             Err(mut err) => {
                                                 if cache_updated {
@@ -2097,9 +2367,15 @@ impl MlsSession {
                                                     )
                                                     .await?;
                                                 }
-                                                err.body = err.body.with_hint(format!(
-                                                    "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace/remove the doc via `hgy doc put --group {channel_id} --name {doc_name}` / `hgy doc delete --group {channel_id} --name {doc_name}` before retrying"
-                                                ));
+                                                let hint = format_rewrap_doc_recovery_clause(
+                                                    &self.cmd_globals,
+                                                    channel_id,
+                                                    &doc_name,
+                                                    doc.version,
+                                                    live_pol_ver,
+                                                    true,
+                                                );
+                                                err.body = err.body.with_hint(hint);
                                                 return Err(err);
                                             }
                                         }
@@ -2165,9 +2441,17 @@ impl MlsSession {
                             .get_doc_policy(channel_id, &doc_name)
                             .is_some_and(|p| p.policy_version == pol_ver);
                         let cache_note = if cached_pol {
-                            format!(
-                                "verified plaintext remains cached locally for retry via `hgy group sync-mls --group {channel_id}`"
-                            )
+                            if let Some(sync_cmd) =
+                                format_rewrap_sync_group_cmd(&self.cmd_globals, channel_id)
+                            {
+                                self.cmd_globals.warn_if_omitted();
+                                format!(
+                                    "verified plaintext remains cached locally for retry via `{sync_cmd}`"
+                                )
+                            } else {
+                                "verified plaintext remains cached locally for later retry"
+                                    .to_string()
+                            }
                         } else {
                             "local 12 MiB rollback cache cap prevented local retention; re-publish via `hgy doc policy-put`".to_string()
                         };
@@ -2209,9 +2493,17 @@ impl MlsSession {
                                     .get_doc_policy(channel_id, &doc_name)
                                     .is_some_and(|p| p.policy_version == pol_ver);
                                 let recovery = if err.hook_runtime_failure && cached_pol {
-                                    format!(
-                                        "verified plaintext remains cached locally for retry via `hgy group sync-mls --group {channel_id}` (or replace via `hgy doc policy-put` if the content itself breaks the hook)"
-                                    )
+                                    if let Some(sync_cmd) =
+                                        format_rewrap_sync_group_cmd(&self.cmd_globals, channel_id)
+                                    {
+                                        self.cmd_globals.warn_if_omitted();
+                                        format!(
+                                            "verified plaintext remains cached locally for retry via `{sync_cmd}` (or replace via `hgy doc policy-put` if the content itself breaks the hook)"
+                                        )
+                                    } else {
+                                        "verified plaintext remains cached locally for later retry"
+                                            .to_string()
+                                    }
                                 } else {
                                     "the policy can be re-published via `hgy doc policy-put`"
                                         .to_string()
@@ -2226,16 +2518,29 @@ impl MlsSession {
                                 if cache_updated {
                                     self.save_best_effort_checking_lock(ctx.passphrase).await?;
                                 }
-                                err.body = err.body.with_hint(format!(
-                                    "replace the policy via `hgy doc policy-put --group {channel_id} --name {doc_name}` or adjust [pre_send] / timeout_ms in hooks.toml before retrying"
-                                ));
+                                let hint = if let Some(pol_put_cmd) =
+                                    format_rewrap_doc_policy_put_cmd(
+                                        &self.cmd_globals,
+                                        channel_id,
+                                        &doc_name,
+                                        pol_ver,
+                                    ) {
+                                    self.cmd_globals.warn_if_omitted();
+                                    format!(
+                                        "replace the policy via `{pol_put_cmd}` or adjust [pre_send] / timeout_ms in hooks.toml before retrying"
+                                    )
+                                } else {
+                                    "adjust [pre_send] / timeout_ms in hooks.toml before retrying"
+                                        .to_string()
+                                };
+                                err.body = err.body.with_hint(hint);
                                 return Err(err);
                             }
                         }
                     }
                 }
             }
-            if let Some((doc_ver, _, ref doc_plain)) = planned_doc {
+            if let Some((doc_ver, doc_pol_ver, ref doc_plain)) = planned_doc {
                 let ps_decision = if best_effort_for_remove && has_ps_hook {
                     active_breaker.check_pre_send()
                 } else {
@@ -2250,9 +2555,17 @@ impl MlsSession {
                             .get_doc_snapshot(channel_id, &doc_name, doc_ver)
                             .is_some();
                         let cache_note = if cached_doc {
-                            format!(
-                                "verified plaintext remains cached locally for retry via `hgy group sync-mls --group {channel_id}`"
-                            )
+                            if let Some(sync_cmd) =
+                                format_rewrap_sync_group_cmd(&self.cmd_globals, channel_id)
+                            {
+                                self.cmd_globals.warn_if_omitted();
+                                format!(
+                                    "verified plaintext remains cached locally for retry via `{sync_cmd}`"
+                                )
+                            } else {
+                                "verified plaintext remains cached locally for later retry"
+                                    .to_string()
+                            }
                         } else {
                             "local 12 MiB rollback cache cap prevented local retention; re-publish via `hgy doc put`".to_string()
                         };
@@ -2294,9 +2607,17 @@ impl MlsSession {
                                     .get_doc_snapshot(channel_id, &doc_name, doc_ver)
                                     .is_some();
                                 let recovery = if err.hook_runtime_failure && cached_doc {
-                                    format!(
-                                        "verified plaintext remains cached locally for retry via `hgy group sync-mls --group {channel_id}` (or replace/delete via `hgy doc put` / `hgy doc delete` if the content itself breaks the hook)"
-                                    )
+                                    if let Some(sync_cmd) =
+                                        format_rewrap_sync_group_cmd(&self.cmd_globals, channel_id)
+                                    {
+                                        self.cmd_globals.warn_if_omitted();
+                                        format!(
+                                            "verified plaintext remains cached locally for retry via `{sync_cmd}` (or replace/delete via `hgy doc put` / `hgy doc delete` if the content itself breaks the hook)"
+                                        )
+                                    } else {
+                                        "verified plaintext remains cached locally for later retry"
+                                            .to_string()
+                                    }
                                 } else {
                                     "the doc can be repaired via `hgy doc rollback` (if an earlier clean snapshot is cached) or `hgy doc put`".to_string()
                                 };
@@ -2310,9 +2631,15 @@ impl MlsSession {
                                 if cache_updated {
                                     self.save_best_effort_checking_lock(ctx.passphrase).await?;
                                 }
-                                err.body = err.body.with_hint(format!(
-                                    "replace or remove the doc via `hgy doc put --group {channel_id} --name {doc_name}` / `hgy doc delete --group {channel_id} --name {doc_name}` (or adjust [pre_send] / timeout_ms in hooks.toml) before retrying"
-                                ));
+                                let hint = format_rewrap_doc_recovery_clause(
+                                    &self.cmd_globals,
+                                    channel_id,
+                                    &doc_name,
+                                    doc_ver,
+                                    doc_pol_ver,
+                                    false,
+                                );
+                                err.body = err.body.with_hint(hint);
                                 return Err(err);
                             }
                         }
@@ -2403,15 +2730,25 @@ impl MlsSession {
     ) -> Result<(Vec<String>, Option<CliError>), CliError> {
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         if self.has_state_bundle().await? {
-            let read_hint = format!("hgy group read {channel_id} --unread");
-            if allow_just_committed_unconfirmed_epoch {
+            let read_hint = checked_rewrap_channel_id(channel_id)
+                .map(|c| {
+                    self.cmd_globals
+                        .format_cmd(&format!("group read {c} --unread"))
+                })
+                .unwrap_or_else(|| self.cmd_globals.format_cmd("group read <grp_id> --unread"));
+            let claim_res = if allow_just_committed_unconfirmed_epoch {
                 self.verify_bundle_claim_ready_for_initial_setup(channel_id, &read_hint)
-                    .await?;
+                    .await
             } else {
                 self.verify_bundle_claim_ready_to_write(channel_id, &read_hint)
-                    .await?;
+                    .await
+            };
+            if let Err(err) = claim_res {
+                self.cmd_globals.warn_if_omitted();
+                return Err(err);
             }
             if self.has_pending_commit(channel_id) {
+                self.cmd_globals.warn_if_omitted();
                 return Err(crate::mls_sync::bundle_send_conflict(
                     format!(
                         "group {channel_id} has an unsettled local pending MLS commit; finish reading with `{read_hint}` before re-sealing living documents"
@@ -3056,10 +3393,23 @@ impl MlsSession {
                         cache_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
                             channel_id, &doc_name, true, cur_epoch,
                         );
-                        crate::cli_eprintln!(
-                            "hgy doc: skipping policy re-wrap for {channel_id}/{doc_name} (pv{pol_ver}): {} — unpinned for epoch {cur_epoch}; re-run targeted `hgy group sync-mls {channel_id}` once resolved, or replace/remove via `hgy doc policy-put`, `hgy doc put`, or `hgy doc delete`",
-                            err.body.message
-                        );
+                        if let Some(valid_channel) = checked_rewrap_channel_id(channel_id) {
+                            let sync_cmd = self
+                                .cmd_globals
+                                .format_cmd(&format!("group sync-mls {valid_channel}"));
+                            self.cmd_globals.warn_if_omitted();
+                            crate::cli_eprintln!(
+                                "hgy doc: skipping policy re-wrap for {valid_channel}/{doc_name} (pv{pol_ver}): {} — unpinned for epoch {cur_epoch}; re-run targeted `{sync_cmd}` once resolved, or replace/remove via `hgy doc policy-put`, `hgy doc put`, or `hgy doc delete`",
+                                err.body.message
+                            );
+                        } else {
+                            let safe_channel =
+                                crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
+                            crate::cli_eprintln!(
+                                "hgy doc: skipping policy re-wrap for {safe_channel}/{doc_name} (pv{pol_ver}): {} — unpinned for epoch {cur_epoch}",
+                                err.body.message
+                            );
+                        }
                     } else {
                         crate::cli_eprintln!(
                             "hgy doc: skipping policy re-wrap for {channel_id}/{doc_name} (pv{pol_ver}): {}",
@@ -3083,10 +3433,23 @@ impl MlsSession {
                         cache_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
                             channel_id, &doc_name, true, cur_epoch,
                         );
-                        crate::cli_eprintln!(
-                            "hgy doc: skipping policy re-wrap for {channel_id}/{doc_name} (pv{pol_ver}): {} — unpinned for epoch {cur_epoch}; re-run targeted `hgy group sync-mls {channel_id}` once resolved, or replace/remove via `hgy doc policy-put`, `hgy doc put`, or `hgy doc delete`",
-                            err.body.message
-                        );
+                        if let Some(valid_channel) = checked_rewrap_channel_id(channel_id) {
+                            let sync_cmd = self
+                                .cmd_globals
+                                .format_cmd(&format!("group sync-mls {valid_channel}"));
+                            self.cmd_globals.warn_if_omitted();
+                            crate::cli_eprintln!(
+                                "hgy doc: skipping policy re-wrap for {valid_channel}/{doc_name} (pv{pol_ver}): {} — unpinned for epoch {cur_epoch}; re-run targeted `{sync_cmd}` once resolved, or replace/remove via `hgy doc policy-put`, `hgy doc put`, or `hgy doc delete`",
+                                err.body.message
+                            );
+                        } else {
+                            let safe_channel =
+                                crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
+                            crate::cli_eprintln!(
+                                "hgy doc: skipping policy re-wrap for {safe_channel}/{doc_name} (pv{pol_ver}): {} — unpinned for epoch {cur_epoch}",
+                                err.body.message
+                            );
+                        }
                     } else {
                         crate::cli_eprintln!(
                             "hgy doc: skipping policy re-wrap for {channel_id}/{doc_name} (pv{pol_ver}): {}",
@@ -3130,10 +3493,23 @@ impl MlsSession {
                         cache_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
                             channel_id, &doc_name, false, cur_epoch,
                         );
-                        crate::cli_eprintln!(
-                            "hgy doc: skipping doc re-wrap for {channel_id}/{doc_name} (v{doc_ver}): {} — unpinned for epoch {cur_epoch}; re-run targeted `hgy group sync-mls {channel_id}` once resolved, or replace/remove via `hgy doc put` or `hgy doc delete`",
-                            err.body.message
-                        );
+                        if let Some(valid_channel) = checked_rewrap_channel_id(channel_id) {
+                            let sync_cmd = self
+                                .cmd_globals
+                                .format_cmd(&format!("group sync-mls {valid_channel}"));
+                            self.cmd_globals.warn_if_omitted();
+                            crate::cli_eprintln!(
+                                "hgy doc: skipping doc re-wrap for {valid_channel}/{doc_name} (v{doc_ver}): {} — unpinned for epoch {cur_epoch}; re-run targeted `{sync_cmd}` once resolved, or replace/remove via `hgy doc put` or `hgy doc delete`",
+                                err.body.message
+                            );
+                        } else {
+                            let safe_channel =
+                                crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
+                            crate::cli_eprintln!(
+                                "hgy doc: skipping doc re-wrap for {safe_channel}/{doc_name} (v{doc_ver}): {} — unpinned for epoch {cur_epoch}",
+                                err.body.message
+                            );
+                        }
                     } else {
                         crate::cli_eprintln!(
                             "hgy doc: skipping doc re-wrap for {channel_id}/{doc_name} (v{doc_ver}): {}",
@@ -3152,10 +3528,23 @@ impl MlsSession {
                         cache_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
                             channel_id, &doc_name, false, cur_epoch,
                         );
-                        crate::cli_eprintln!(
-                            "hgy doc: skipping doc re-wrap for {channel_id}/{doc_name} (v{doc_ver}): {} — unpinned for epoch {cur_epoch}; re-run targeted `hgy group sync-mls {channel_id}` once resolved, or replace/remove via `hgy doc put` or `hgy doc delete`",
-                            err.body.message
-                        );
+                        if let Some(valid_channel) = checked_rewrap_channel_id(channel_id) {
+                            let sync_cmd = self
+                                .cmd_globals
+                                .format_cmd(&format!("group sync-mls {valid_channel}"));
+                            self.cmd_globals.warn_if_omitted();
+                            crate::cli_eprintln!(
+                                "hgy doc: skipping doc re-wrap for {valid_channel}/{doc_name} (v{doc_ver}): {} — unpinned for epoch {cur_epoch}; re-run targeted `{sync_cmd}` once resolved, or replace/remove via `hgy doc put` or `hgy doc delete`",
+                                err.body.message
+                            );
+                        } else {
+                            let safe_channel =
+                                crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
+                            crate::cli_eprintln!(
+                                "hgy doc: skipping doc re-wrap for {safe_channel}/{doc_name} (v{doc_ver}): {} — unpinned for epoch {cur_epoch}",
+                                err.body.message
+                            );
+                        }
                     } else {
                         crate::cli_eprintln!(
                             "hgy doc: skipping doc re-wrap for {channel_id}/{doc_name} (v{doc_ver}): {}",
@@ -3363,11 +3752,23 @@ impl MlsSession {
                 None
             }
             Err(err) => {
-                crate::cli_eprintln!(
-                    "hgy doc: deferred automatic living-doc re-seal on {channel_id} ({}: {}); retry with `hgy group sync-mls --group {channel_id}` (add `--skip-unread` if newer commits are deferred)",
-                    err.body.code.wire_name(),
-                    err.body.message
-                );
+                if let Some(sync_cmd) = format_rewrap_sync_group_cmd(&self.cmd_globals, channel_id)
+                {
+                    self.cmd_globals.warn_if_omitted();
+                    crate::cli_eprintln!(
+                        "hgy doc: deferred automatic living-doc re-seal on {channel_id} ({}: {}); retry with `{sync_cmd}` (add `--skip-unread` if newer commits are deferred)",
+                        err.body.code.wire_name(),
+                        err.body.message
+                    );
+                } else {
+                    let safe_channel =
+                        crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
+                    crate::cli_eprintln!(
+                        "hgy doc: deferred automatic living-doc re-seal on {safe_channel} ({}: {})",
+                        err.body.code.wire_name(),
+                        err.body.message
+                    );
+                }
                 (stop_on_transport_error
                     && crate::cmd_group_log::outbox::is_network_or_timeout_err(&err))
                 .then_some(err)

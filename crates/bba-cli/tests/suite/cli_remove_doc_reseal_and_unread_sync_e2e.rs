@@ -2571,8 +2571,11 @@ async fn remove_member_captures_and_reseals_unread_living_doc_and_preserves_roll
         "add-member over a hook-failing removal-cached doc must fail closed (exit 4): {blocked_add_stderr}"
     );
     assert!(
-        blocked_add_stderr.contains("hgy doc delete"),
-        "add-member failure hint must direct operator to hgy doc delete: {blocked_add_stderr}"
+        blocked_add_stderr.contains(&format!("`hgy --server {server_url}"))
+            && blocked_add_stderr.contains(&format!(
+                "doc delete --group {chn_str} --name dlp-poison.md`"
+            )),
+        "add-member failure hint must direct operator to qualified doc delete: {blocked_add_stderr}"
     );
     let failing_retry = run_bba(
         &alice.dir,

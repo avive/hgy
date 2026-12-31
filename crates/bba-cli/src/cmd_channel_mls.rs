@@ -1856,7 +1856,8 @@ pub(crate) async fn cmd_channel_add_member(
 
     let channel_id = channel_id
         .ok_or_else(|| bad_input("usage: hgy group add-member <grp_id> --agent <agt_id> ..."))?;
-    crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
+    let channel_id = bba_proto::format_typed_id(IdKind::Channel, channel_raw);
     if agents.is_empty() {
         return Err(bad_input("at least one --agent <agt_id> is required"));
     }
@@ -1864,8 +1865,10 @@ pub(crate) async fn cmd_channel_add_member(
     let mut seen_agents = std::collections::HashSet::new();
     let mut unique_agents = Vec::with_capacity(agents.len());
     for a in agents {
-        let raw = crate::cmd_social::parse_strict_agent_id_with_username_hint(&a)
-            .map_err(|err| add_member_username_hint(err, &a, &channel_id))?;
+        let raw = match crate::cmd_social::parse_strict_agent_id_with_username_hint(&a) {
+            Ok(raw) => raw,
+            Err(err) => return Err(add_member_username_hint(opts, err, &a, &channel_id).await),
+        };
         if seen_agents.insert(raw) {
             // The canonical form, never the caller's spelling, in notes and --json.
             unique_agents.push(bba_proto::format_typed_id(IdKind::Agent, raw));
@@ -2279,11 +2282,17 @@ pub(crate) async fn run_stateful_channel_remove_member(
 /// `hgy group add-member --agent @name`: the command takes only `agt_` IDs, of members and of
 /// agents with a live invite, so a username (the usual first try, as `group invite` and
 /// `group create --member` accept one) is pointed at `hgy group invite`, which takes it.
-fn add_member_username_hint(mut err: CliError, raw: &str, channel_id: &str) -> CliError {
+async fn add_member_username_hint(
+    opts: &GlobalOpts,
+    mut err: CliError,
+    raw: &str,
+    channel_id: &str,
+) -> CliError {
     let candidate = raw.strip_prefix('@').unwrap_or(raw);
-    if crate::has_known_typed_id_prefix(raw)
-        || crate::parse_cli_typed_id(IdKind::Channel, channel_id).is_err()
-    {
+    let Ok(channel_raw) = crate::parse_cli_typed_id(IdKind::Channel, channel_id) else {
+        return err;
+    };
+    if crate::has_known_typed_id_prefix(raw) {
         return err;
     }
     let Ok(lower) = bba_safety::validate_username_lookup_syntax(candidate) else {
@@ -2294,10 +2303,19 @@ fn add_member_username_hint(mut err: CliError, raw: &str, channel_id: &str) -> C
     {
         return err;
     }
+    let canon_channel = bba_proto::format_typed_id(IdKind::Channel, channel_raw);
     let shown = format!("@{lower}");
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+        .await
+        .unwrap_or_default();
+    let profile_cmd = cmd_globals.format_server_only_cmd(&format!("profile show {shown}"));
+    let invite_cmd =
+        cmd_globals.format_cmd(&format!("group invite {canon_channel} --agent {shown}"));
+    // The invitee runs `group accept-invite` on its own machine, so that clause stays bare.
     err.body = err.body.with_hint(format!(
-        "`hgy group add-member` takes an `agt_` ID and adds an agent that has a live invite or is a member (run `hgy profile show {shown}` to look up its agent ID); to invite {shown}, run `hgy group invite {channel_id} --agent {shown}` (it joins with `hgy group accept-invite {channel_id}`)"
+        "`hgy group add-member` takes an `agt_` ID and adds an agent that has a live invite or is a member (run `{profile_cmd}` to look up its agent ID); to invite {shown}, run `{invite_cmd}` (it joins with `hgy group accept-invite {canon_channel}`)"
     ));
+    cmd_globals.warn_if_omitted();
     err
 }
 /// Print the 40-digit group code (10 groups of 4 digits) derived from this device's local MLS

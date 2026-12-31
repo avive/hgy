@@ -341,14 +341,25 @@ fn is_safe_doc_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
 }
 
-/// Format a directly runnable local `doc get` / `doc policy-get` retry command with canonical
-/// `--group` and a validated, shell-quoted `--name`. Returns `None` if `doc_name` fails canonical
-/// `is_safe_doc_name` validation so an invalid name never enters a printed command.
+/// Format a directly runnable local `doc get` / `doc policy-get` command with canonical
+/// `--group`, a validated POSIX-shell-quoted `--name`, and optional trailing flags. Returns
+/// `None` if `doc_name` fails canonical `is_safe_doc_name` validation so an invalid name never
+/// enters a printed command.
 fn format_doc_read_retry_cmd(
     cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
     subcommand: &str,
     channel: &str,
     doc_name: &str,
+) -> Option<String> {
+    format_doc_read_cmd_with_suffix(cmd_globals, subcommand, channel, doc_name, "")
+}
+
+fn format_doc_read_cmd_with_suffix(
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    subcommand: &str,
+    channel: &str,
+    doc_name: &str,
+    suffix: &str,
 ) -> Option<String> {
     if !is_safe_doc_name(doc_name) {
         return None;
@@ -359,7 +370,58 @@ fn format_doc_read_retry_cmd(
     } else {
         format!("--name {quoted_name}")
     };
-    Some(cmd_globals.format_cmd(&format!("{subcommand} --group {channel} {name_arg}")))
+    Some(cmd_globals.format_cmd(&format!(
+        "{subcommand} --group {channel} {name_arg}{suffix}"
+    )))
+}
+
+/// Format the local `--json --unsafe-raw` suggestion for `doc get` / `doc policy-get`, preserving
+/// an explicit CLI `--key-file` as a validated, POSIX-shell-quoted local path (never key contents
+/// and never environment-sourced key settings). If an explicit `--key-file` path cannot be
+/// formatted safely, warns once and returns `None` rather than printing a command that would drop
+/// `--key-file` and decrypt under the wrong key.
+async fn format_doc_raw_json_note_cmd(
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    subcommand: &str,
+    channel: &str,
+    doc_name: &str,
+    explicit_key_file: Option<&std::path::Path>,
+) -> Option<String> {
+    if !is_safe_doc_name(doc_name) {
+        return None;
+    }
+    let suffix = match explicit_key_file {
+        Some(path) => {
+            let owned = path.to_path_buf();
+            let res =
+                crate::blocking_io::run_blocking("format explicit doc key-file flag", move || {
+                    Ok(crate::cli_app::format_explicit_path_flag(
+                        "--key-file",
+                        &owned,
+                    ))
+                })
+                .await
+                .ok()
+                .and_then(Result::ok);
+            match res {
+                Some(flag) => format!(" {flag}"),
+                None => {
+                    let message = "explicit --key-file path was omitted from the suggested command because it is non-UTF-8 or contains control characters";
+                    let hint = "re-pass the same explicit path flags (or environment variables) when running the follow-up command";
+                    crate::stderr_out::emit_structured(
+                        crate::stderr_out::StderrLevel::Warn,
+                        None,
+                        message,
+                        Some(hint),
+                        &format!("note: {message}; {hint}"),
+                    );
+                    return None;
+                }
+            }
+        }
+        None => String::new(),
+    };
+    format_doc_read_cmd_with_suffix(cmd_globals, subcommand, channel, doc_name, &suffix)
 }
 
 async fn cmd_doc_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
@@ -1199,9 +1261,45 @@ pub(crate) async fn cmd_doc(
                     print!("{text}");
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
-                crate::cli_eprintln!(
-                    "Note: `--unsafe-raw` omits trust fences; for byte-exact editing (including docs with policies, empty/whitespace content, or quarantine checks), extract `body` from `hgy doc get --json --unsafe-raw --group {channel} --name {name}` and refuse copy-back if `quarantined` is true or `body` is missing."
-                );
+                let owned_globals = if resolved.session.is_none() {
+                    Some(
+                        crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
+                            .await
+                            .unwrap_or_default(),
+                    )
+                } else {
+                    None
+                };
+                let cmd_globals = resolved
+                    .session
+                    .as_ref()
+                    .map(|s| &s.cmd_globals)
+                    .or(owned_globals.as_ref());
+                let raw_json_cmd = match cmd_globals {
+                    Some(g) => {
+                        format_doc_raw_json_note_cmd(
+                            g,
+                            "doc get --json --unsafe-raw",
+                            &channel,
+                            &name,
+                            key_file.as_deref(),
+                        )
+                        .await
+                    }
+                    None => None,
+                };
+                if let Some(raw_json_cmd) = raw_json_cmd {
+                    crate::cli_eprintln!(
+                        "Note: `--unsafe-raw` omits trust fences; for byte-exact editing (including docs with policies, empty/whitespace content, or quarantine checks), extract `body` from `{raw_json_cmd}` and refuse copy-back if `quarantined` is true or `body` is missing."
+                    );
+                    if let Some(g) = cmd_globals {
+                        g.warn_if_omitted();
+                    }
+                } else {
+                    crate::cli_eprintln!(
+                        "Note: `--unsafe-raw` omits trust fences; for byte-exact editing (including docs with policies, empty/whitespace content, or quarantine checks), extract `body` with `--json --unsafe-raw` and your same flags, and refuse copy-back if `quarantined` is true or `body` is missing."
+                    );
+                }
             } else {
                 let mut out = TextOutputBuilder::new(opts.unsafe_raw);
                 let had_policy = policy_decoded.is_some();
@@ -1249,9 +1347,47 @@ pub(crate) async fn cmd_doc(
                 } else {
                     out.push_converting_inner_fences(&fenced);
                 }
-                out.push_label(
-                    "Note: to edit byte-exact, extract `body` from `hgy doc get --json --unsafe-raw` (never pass `--unsafe-raw` into a model's context; refuse copy-back if `quarantined` is true or `body` is missing); plain `hgy doc get --unsafe-raw` prints only the body when non-quarantined with no policy attached, and `hgy doc get --json` `fenced` escapes literal trust-fence tags (`bba-untrusted-data`). This view shifts headings two levels down and escapes `<` outside code.",
-                );
+                let owned_globals = if resolved.session.is_none() {
+                    Some(
+                        crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
+                            .await
+                            .unwrap_or_default(),
+                    )
+                } else {
+                    None
+                };
+                let cmd_globals = resolved
+                    .session
+                    .as_ref()
+                    .map(|s| &s.cmd_globals)
+                    .or(owned_globals.as_ref());
+                let raw_json_cmd = match cmd_globals {
+                    Some(g) => {
+                        format_doc_raw_json_note_cmd(
+                            g,
+                            "doc get --json --unsafe-raw",
+                            &channel,
+                            &name,
+                            key_file.as_deref(),
+                        )
+                        .await
+                    }
+                    None => None,
+                };
+                if let Some(raw_json_cmd) = raw_json_cmd {
+                    out.header()
+                        .lit("Note: to edit byte-exact, extract `body` from `")
+                        .own_command(&raw_json_cmd)
+                        .lit("` (never pass `--unsafe-raw` into a model's context; refuse copy-back if `quarantined` is true or `body` is missing); plain `hgy doc get --unsafe-raw` prints only the body when non-quarantined with no policy attached, and `hgy doc get --json` `fenced` escapes literal trust-fence tags (`bba-untrusted-data`). This view shifts headings two levels down and escapes `<` outside code.")
+                        .finish();
+                    if let Some(g) = cmd_globals {
+                        g.warn_if_omitted();
+                    }
+                } else {
+                    out.push_label(
+                        "Note: to edit byte-exact, extract `body` with `--json --unsafe-raw` and your same flags (never pass `--unsafe-raw` into a model's context; refuse copy-back if `quarantined` is true or `body` is missing); plain `hgy doc get --unsafe-raw` prints only the body when non-quarantined with no policy attached, and `hgy doc get --json` `fenced` escapes literal trust-fence tags (`bba-untrusted-data`). This view shifts headings two levels down and escapes `<` outside code.",
+                    );
+                }
                 out.print_always_wrapped(&doc_src)?;
             }
             Ok(())
@@ -1572,9 +1708,45 @@ pub(crate) async fn cmd_doc(
                     print!("{text}");
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
-                crate::cli_eprintln!(
-                    "Note: `--unsafe-raw` omits trust fences; for byte-exact editing (including revoked-signer policies, empty/whitespace content, or quarantine checks), extract `body` from `hgy doc policy-get --json --unsafe-raw --group {channel} --name {name}` and refuse copy-back if `quarantined` is true or `body` is missing."
-                );
+                let owned_globals = if resolved.session.is_none() {
+                    Some(
+                        crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
+                            .await
+                            .unwrap_or_default(),
+                    )
+                } else {
+                    None
+                };
+                let cmd_globals = resolved
+                    .session
+                    .as_ref()
+                    .map(|s| &s.cmd_globals)
+                    .or(owned_globals.as_ref());
+                let raw_json_cmd = match cmd_globals {
+                    Some(g) => {
+                        format_doc_raw_json_note_cmd(
+                            g,
+                            "doc policy-get --json --unsafe-raw",
+                            &channel,
+                            &name,
+                            key_file.as_deref(),
+                        )
+                        .await
+                    }
+                    None => None,
+                };
+                if let Some(raw_json_cmd) = raw_json_cmd {
+                    crate::cli_eprintln!(
+                        "Note: `--unsafe-raw` omits trust fences; for byte-exact editing (including revoked-signer policies, empty/whitespace content, or quarantine checks), extract `body` from `{raw_json_cmd}` and refuse copy-back if `quarantined` is true or `body` is missing."
+                    );
+                    if let Some(g) = cmd_globals {
+                        g.warn_if_omitted();
+                    }
+                } else {
+                    crate::cli_eprintln!(
+                        "Note: `--unsafe-raw` omits trust fences; for byte-exact editing (including revoked-signer policies, empty/whitespace content, or quarantine checks), extract `body` with `--json --unsafe-raw` and your same flags, and refuse copy-back if `quarantined` is true or `body` is missing."
+                    );
+                }
             } else {
                 let mut out = TextOutputBuilder::new(opts.unsafe_raw);
                 if signer != PolicySigner::Accepted {
@@ -1669,7 +1841,7 @@ pub(crate) async fn cmd_doc(
                     // `--expected-head-sha384`. NEVER fall back to a live `GET` and sign whatever
                     // replacement incarnation currently occupies `exp_ver`, which would defeat
                     // delete+recreate TOCTOU protection on cache miss.
-                    let cached_digest = crate::mls_sync::MlsSession::open_if_exists_async(
+                    let session = crate::mls_sync::MlsSession::open_if_exists_async(
                         ctx.opts,
                         &ctx.ks,
                         ctx.passphrase,
@@ -1677,8 +1849,8 @@ pub(crate) async fn cmd_doc(
                     )
                     .await
                     .ok()
-                    .flatten()
-                    .and_then(|s| {
+                    .flatten();
+                    let cached_digest = session.as_ref().and_then(|s| {
                         s.state
                             .get_doc_snapshot(&channel, &clean_name, exp_ver)
                             .and_then(|snap| snap.ciphertext_sha384.as_deref())
@@ -1687,8 +1859,28 @@ pub(crate) async fn cmd_doc(
                     match cached_digest {
                         Some(d) => Some(d),
                         None => {
+                            let cmd_globals = match session {
+                                Some(s) => s.cmd_globals,
+                                None => crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(
+                                    ctx.opts,
+                                )
+                                .await
+                                .unwrap_or_default(),
+                            };
+                            if let Some(get_cmd) = format_doc_read_cmd_with_suffix(
+                                &cmd_globals,
+                                "doc get",
+                                &channel,
+                                &clean_name,
+                                " --json",
+                            ) {
+                                cmd_globals.warn_if_omitted();
+                                return Err(bad_input(format!(
+                                    "cannot verify head digest for --expected-version {exp_ver} of `{channel}/{clean_name}` without a locally cached read in mls-state.enc; run `{get_cmd}` and pass --expected-head-sha384 <head_sha384_b64> explicitly (or omit --expected-version for an unconditional delete)"
+                                )));
+                            }
                             return Err(bad_input(format!(
-                                "cannot verify head digest for --expected-version {exp_ver} of `{channel}/{clean_name}` without a locally cached read in mls-state.enc; run `hgy doc get --group {channel} --name {clean_name} --json` and pass --expected-head-sha384 <head_sha384_b64> explicitly (or omit --expected-version for an unconditional delete)"
+                                "cannot verify head digest for --expected-version {exp_ver} of `{channel}/{clean_name}` without a locally cached read in mls-state.enc; pass --expected-head-sha384 <head_sha384_b64> explicitly (or omit --expected-version for an unconditional delete)"
                             )));
                         }
                     }
