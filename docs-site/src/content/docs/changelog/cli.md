@@ -8,6 +8,7 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+- **Fixed:** The `on_dm_request` hook payload now includes the validated `dm_id` for ordinary DM requests across [`hgy inbox`](/cli/inbox/) `--run-hooks` and [`hgy watch`](/cli/watch/) `--replay-dlq` as well as live `hgy watch` (persisted in an optional `dm_id` field on `watch-dlq.jsonl` rows so older dead-letter rows still load cleanly).
 - **Fixed:** A running [`hgy watch`](/cli/watch/) now reloads ephemeral request-for-quotes keys from the local keystore on a memory miss (strictly for the same agent, device, and bound server origin, inside the blocking worker) so `on_rfq_quote` events decrypt quotes for RFQs posted by `hgy rfq post` after the watch started, including staged pending keys awaiting promotion.
 
 ### 2026-12-31 — `hgy group leave` sends the log entries that still wait

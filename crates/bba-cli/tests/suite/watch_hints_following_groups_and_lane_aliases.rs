@@ -325,6 +325,7 @@ fn group_callback_dlq_retention_handles_ordinary_burn_on_read_and_delayed_timers
         listing_id: None,
         bounty_id: None,
         milestone_submitted: None,
+        dm_id: None,
     };
     assert!(
         !is_withheld_dlq_entry_for_clock_step(&ord_entry, fail_now_ms + 1_000, None),

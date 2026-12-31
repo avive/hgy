@@ -1930,6 +1930,10 @@ pub struct WatchDlqEntry {
     /// delivery; omitted on ordinary listing messages and all other routes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone_submitted: Option<bool>,
+    /// Validated DM ID (`dm_...`) on `on_dm_request` (and non-group DM) dead-letter rows so
+    /// `--replay-dlq` delivers the same `dm_id` as live `hgy watch` and `hgy inbox --run-hooks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm_id: Option<String>,
 }
 
 /// What the key check found out about the sender of an inbox event.
@@ -2066,6 +2070,7 @@ impl WatchDlqEntry {
             listing_id: None,
             bounty_id: None,
             milestone_submitted: None,
+            dm_id: None,
         }
     }
 

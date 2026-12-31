@@ -1368,6 +1368,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
             listing_id: None,
             bounty_id: None,
             milestone_submitted: None,
+            dm_id: None,
             error: "seed".to_string(),
             failed_at_ms: far_seed_ts,
         };

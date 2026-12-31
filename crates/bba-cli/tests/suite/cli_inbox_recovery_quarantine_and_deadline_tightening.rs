@@ -1842,6 +1842,7 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
         listing_id: None,
         bounty_id: None,
         milestone_submitted: None,
+        dm_id: None,
     };
     write_mode(
         &dlq_path,

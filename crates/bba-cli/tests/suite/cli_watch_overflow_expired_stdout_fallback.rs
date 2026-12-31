@@ -438,6 +438,7 @@ async fn watch_sse_rate_limit_overflow_expired_delivers_once_on_stdout_without_d
         listing_id: None,
         bounty_id: None,
         milestone_submitted: None,
+        dm_id: None,
     };
     let expired_outcome = append_watch_dlq_entry(&unit_dlq, &expired_row)?;
     assert_eq!(

@@ -8,7 +8,7 @@ use super::{
     MAX_WATCH_PENDING_QUEUE, RATE_LIMIT_REACHED, TargetedGroupExpiryCtx, WatchRun,
     append_watch_dlq_with_retry, build_callback_payload, dlq_entry_for_item,
     dlq_entry_for_suppressed_recovery_fallback, item_payload, keep_refused_burned_item,
-    wait_for_shutdown_signal_value, wait_for_stop_flag,
+    resolved_callback_dm_id, wait_for_shutdown_signal_value, wait_for_stop_flag,
 };
 use crate::client::{CliError, HTTP_DATE_TRUNCATION_SLACK_MS};
 use crate::dm_places::remember_shown_request;
@@ -171,23 +171,11 @@ fn event_payload(
                 .filter(|m| parse_typed_id(IdKind::Event, m).is_ok()),
         ),
     };
-    let effective_dm_id = dm_id
-        .or_else(|| {
-            dec.locked_opening
-                .as_ref()
-                .map(|l| l.dm_id.as_str())
-                .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
-        })
-        .or_else(|| {
-            (dec.route == "on_dm_request")
-                .then_some(item.context_id.as_deref())
-                .flatten()
-                .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
-        });
+    let effective_dm_id = resolved_callback_dm_id(dec, item.context_id.as_deref(), dm_id);
     let fields = EventPayload {
         group_id,
         msg_id,
-        dm_id: effective_dm_id.filter(|_| !is_group),
+        dm_id: effective_dm_id,
         ..item_payload(dec)
     };
     let mut payload = build_callback_payload(dec, &fields);
@@ -898,7 +886,7 @@ impl WatchRun<'_> {
             opened.dm_id.as_deref(),
             quality_filter_status,
         );
-        let mut row = self.dead_letter_row(event, &dec, group_expiry);
+        let mut row = self.dead_letter_row(event, &dec, opened.dm_id.as_deref(), group_expiry);
         if let Some(text) = opened.text.take() {
             let kept = kept_message(
                 item,
@@ -1032,10 +1020,13 @@ impl WatchRun<'_> {
         &self,
         event: &StreamEvent<'_>,
         dec: &DecryptedInboxItem,
+        opened_dm_id: Option<&str>,
         group_expiry: Option<TargetedGroupExpiryCtx>,
     ) -> WatchDlqEntry {
         let mut row = dlq_entry_for_item(
             dec,
+            event.item.context_id.as_deref(),
+            opened_dm_id,
             &self.jobs.server_url,
             &self.jobs.agent_id,
             &self.jobs.device_id,

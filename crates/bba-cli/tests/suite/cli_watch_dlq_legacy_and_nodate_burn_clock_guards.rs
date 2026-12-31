@@ -253,6 +253,7 @@ async fn watch_dlq_legacy_no_server_deadline_and_nodate_burn_on_read_never_repla
         listing_id: None,
         bounty_id: None,
         milestone_submitted: None,
+        dm_id: None,
     };
     let row_nodate_burn_live = WatchDlqEntry {
         entry_id: "dlq_nodate_burn_live".to_string(),

@@ -36,7 +36,7 @@ impl WatchRun<'_> {
         claim: &GroupCopyClaim,
     ) -> Option<BurnedMessage> {
         let group_expiry = Some(self.clock.targeted_group_expiry(dec));
-        let mut row = self.dead_letter_row(event, dec, group_expiry);
+        let mut row = self.dead_letter_row(event, dec, None, group_expiry);
         row.error = NOT_FOLLOWED.to_string();
         row.failed_at_ms = now_unix_ms();
         let store = &mut self.jobs.store;

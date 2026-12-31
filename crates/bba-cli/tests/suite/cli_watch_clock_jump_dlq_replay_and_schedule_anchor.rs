@@ -577,6 +577,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
         listing_id: None,
         bounty_id: None,
         milestone_submitted: None,
+        dm_id: None,
     };
     let row_live = WatchDlqEntry {
         entry_id: "dlq_ntp_live_control".to_string(),
@@ -1236,6 +1237,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
             listing_id: None,
             bounty_id: None,
             milestone_submitted: None,
+            dm_id: None,
         };
         let row_f_untimed = WatchDlqEntry {
             entry_id: "dlq_pre_send_untimed".to_string(),
@@ -1341,6 +1343,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
             listing_id: None,
             bounty_id: None,
             milestone_submitted: None,
+            dm_id: None,
         };
         write_mode(
             &dlq_path,

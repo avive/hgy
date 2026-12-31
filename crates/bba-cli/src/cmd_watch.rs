@@ -500,8 +500,42 @@ fn build_callback_payload(dec: &DecryptedInboxItem, item: &EventPayload<'_>) -> 
     obj
 }
 
+/// Resolve the validated `dm_...` ID for an inbox callback or dead-letter row across live
+/// `hgy watch`, `hgy inbox --run-hooks`, and `watch-dlq.jsonl` persistence:
+/// 1. an already-resolved DM ID (e.g., from MLS group->DM lookup),
+/// 2. a locked paid-message opening's `dm_id`, or
+/// 3. the wire `context_id` on an `on_dm_request` item.
+///
+/// Group messages (`on_group_message`) never carry a `dm_id`.
+pub(super) fn resolved_callback_dm_id<'a>(
+    dec: &'a DecryptedInboxItem,
+    context_id: Option<&'a str>,
+    resolved_dm_id: Option<&'a str>,
+) -> Option<&'a str> {
+    if dec.route == "on_group_message" || dec.lane != "dm" {
+        return None;
+    }
+    let safe_dm =
+        |id: Option<&'a str>| id.filter(|s| crate::text_fence::is_safe_typed_id(IdKind::Dm, s));
+    safe_dm(resolved_dm_id)
+        .or_else(|| safe_dm(dec.locked_opening.as_ref().map(|l| l.dm_id.as_str())))
+        .or_else(|| {
+            safe_dm(
+                (dec.route == "on_dm_request")
+                    .then_some(context_id)
+                    .flatten(),
+            )
+        })
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "dead-letter row creation captures item metadata, validated context/DM ID, origin binding, and server clock"
+)]
 fn dlq_entry_for_item(
     dec: &DecryptedInboxItem,
+    context_id: Option<&str>,
+    resolved_dm_id: Option<&str>,
     server_url: &str,
     agent_id: &str,
     device_id: &str,
@@ -556,6 +590,7 @@ fn dlq_entry_for_item(
     entry.listing_id = dec.listing_id.clone();
     entry.bounty_id = dec.bounty_id.clone();
     entry.milestone_submitted = dec.milestone_submitted;
+    entry.dm_id = resolved_callback_dm_id(dec, context_id, resolved_dm_id).map(str::to_string);
     if let Some(ref lock) = dec.locked_opening {
         entry.with_locked_opening(lock, dec.sender_agent_id.as_deref())
     } else if !is_sealed_mls && let Some(ref screened) = dec.screened {
@@ -620,6 +655,7 @@ fn dlq_entry_for_suppressed_recovery_fallback(
         listing_id: None,
         bounty_id: None,
         milestone_submitted: None,
+        dm_id: None,
     }
 }
 
@@ -1053,8 +1089,21 @@ pub async fn run_inbox_hooks(
         else {
             continue;
         };
+        let mls_or_hook_dm_id = (dec.lane == "dm")
+            .then(|| {
+                hook_item
+                    .mls_screened_copy
+                    .as_ref()
+                    .and_then(|sc| sc.dm_id.as_deref())
+                    .or(hook_item.dm_id.as_deref())
+            })
+            .flatten();
+        let resolved_dm_id =
+            resolved_callback_dm_id(dec, hook_item.context_id.as_deref(), mls_or_hook_dm_id);
         let mut template = dlq_entry_for_item(
             dec,
+            hook_item.context_id.as_deref(),
+            mls_or_hook_dm_id,
             server_url,
             agent_id,
             device_id,
@@ -1100,17 +1149,6 @@ pub async fn run_inbox_hooks(
             .then_some(hook_item.msg_id.as_deref())
             .flatten()
             .filter(|m| parse_typed_id(IdKind::Event, m).is_ok());
-        let resolved_dm_id = (!is_group && dec.lane == "dm")
-            .then(|| {
-                hook_item
-                    .mls_screened_copy
-                    .as_ref()
-                    .and_then(|sc| sc.dm_id.as_deref())
-                    .or(hook_item.dm_id.as_deref())
-                    .or_else(|| dec.locked_opening.as_ref().map(|l| l.dm_id.as_str()))
-            })
-            .flatten()
-            .filter(|d| crate::text_fence::is_safe_typed_id(IdKind::Dm, d));
         let payload = if let Some(ref q) = hook_item.mls_quarantine {
             let mut q_payload = EventPayload {
                 warnings: q.pi_warnings.iter().map(String::as_str).collect(),
@@ -2095,10 +2133,15 @@ fn row_payload(entry: &WatchDlqEntry) -> EventPayload<'_> {
             .as_deref()
             .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Bounty, id))
     });
+    let dm_id = (entry.route != "on_group_message" && entry.lane == "dm")
+        .then_some(entry.dm_id.as_deref())
+        .flatten()
+        .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id));
     EventPayload {
         event_id: &entry.event_id,
         route: &entry.route,
         lane: &entry.lane,
+        dm_id,
         listing_id,
         bounty_id,
         milestone_submitted,
@@ -2354,11 +2397,12 @@ async fn replay_mls_row(
                     mls.ctx,
                 )
                 .await;
+            let base_payload = row_payload(entry);
             let row_payload = EventPayload {
                 group_id,
                 msg_id: group_msg_id,
-                dm_id: resolved_dm_id.as_deref(),
-                ..row_payload(entry)
+                dm_id: resolved_dm_id.as_deref().or(base_payload.dm_id),
+                ..base_payload
             };
             let is_group_or_stream = entry.route == "on_group_message" || entry.lane != "dm";
             let read_res = match batch

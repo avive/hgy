@@ -385,6 +385,7 @@ fn burned_on_read_retention_upgrade_and_dlq_self_eviction() -> Result<(), Box<dy
             listing_id: None,
             bounty_id: None,
             milestone_submitted: None,
+            dm_id: None,
         };
         lines.push_str(&serde_json::to_string(&cb)?);
         lines.push('\n');
@@ -415,6 +416,7 @@ fn burned_on_read_retention_upgrade_and_dlq_self_eviction() -> Result<(), Box<dy
         listing_id: None,
         bounty_id: None,
         milestone_submitted: None,
+        dm_id: None,
     };
     let append_res = append_watch_dlq_entry(&dlq_path, &rec_only);
     assert!(

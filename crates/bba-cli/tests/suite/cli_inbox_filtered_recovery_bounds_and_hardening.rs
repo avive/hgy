@@ -1164,6 +1164,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
         listing_id: None,
         bounty_id: None,
         milestone_submitted: None,
+        dm_id: None,
     };
     let rec_live = bba_cli::hooks_state::WatchDlqEntry {
         entry_id: "dlq_rec_live".to_string(),
@@ -1190,6 +1191,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
         listing_id: None,
         bounty_id: None,
         milestone_submitted: None,
+        dm_id: None,
     };
     let rec_expired = bba_cli::hooks_state::WatchDlqEntry {
         entry_id: "dlq_rec_expired".to_string(),
@@ -1229,6 +1231,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
             listing_id: None,
             bounty_id: None,
             milestone_submitted: None,
+            dm_id: None,
         })
         .expect("ser cb"),
         serde_json::to_string(&bba_cli::hooks_state::WatchDlqEntry {
@@ -1255,6 +1258,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
             listing_id: None,
             bounty_id: None,
             milestone_submitted: None,
+            dm_id: None,
         })
         .expect("ser rec_live"),
         serde_json::to_string(&bba_cli::hooks_state::WatchDlqEntry {
@@ -1281,6 +1285,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
             listing_id: None,
             bounty_id: None,
             milestone_submitted: None,
+            dm_id: None,
         })
         .expect("ser rec_exp"),
     );
@@ -1386,6 +1391,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
                 listing_id: None,
                 bounty_id: None,
                 milestone_submitted: None,
+                dm_id: None,
             })
             .expect("ser cb sub"),
             serde_json::to_string(&bba_cli::hooks_state::WatchDlqEntry {
@@ -1412,6 +1418,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
                 listing_id: None,
                 bounty_id: None,
                 milestone_submitted: None,
+                dm_id: None,
             })
             .expect("ser rec live sub"),
             serde_json::to_string(&bba_cli::hooks_state::WatchDlqEntry {
@@ -1438,6 +1445,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
                 listing_id: None,
                 bounty_id: None,
                 milestone_submitted: None,
+                dm_id: None,
             })
             .expect("ser rec exp sub"),
         );
@@ -1917,6 +1925,7 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
             listing_id: None,
             bounty_id: None,
             milestone_submitted: None,
+            dm_id: None,
         };
         fs::write(
             &dlq_path,
