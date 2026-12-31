@@ -4260,12 +4260,17 @@ async fn dm_deferred_sync_hint_and_channel_read_preserves_burned_scheduled_dm_e2
         "channel read hitting unresolved scheduled DM must NOT advance past epoch 1: {chn_rd_json}"
     );
     assert_eq!(chn_rd_json["epoch_advance_deferred"].as_bool(), Some(true));
+    let bob_expected_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        bob.ks_path.display(),
+        bob.pass_file.display()
+    );
     assert!(
         chn_rd_json
             .to_string()
             .contains("scheduled_dm_requires_dm_read")
-            && chn_rd_stderr.contains(&format!("hgy dm read {dm_s}")),
-        "channel read must flag scheduled_dm_requires_dm_read and direct to `hgy dm read {dm_s}`: {chn_rd_json}\nstderr: {chn_rd_stderr}"
+            && chn_rd_stderr.contains(&format!("{bob_expected_prefix} dm read {dm_s}")),
+        "channel read must flag scheduled_dm_requires_dm_read and direct to `{bob_expected_prefix} dm read {dm_s}`: {chn_rd_json}\nstderr: {chn_rd_stderr}"
     );
 
     // (c) Bob now runs `hgy dm read <dm_id>`: even though the zero-delay BBASDM02 row was ALREADY
@@ -7547,9 +7552,14 @@ async fn pending_topic_reserve_large_60k_burn_on_read_and_garbage_dos_e2e()
         !topic_rd2.status.success(),
         "second topic read after exhausting topic allowance must fail cleanly"
     );
+    let expected_unfiltered_cmd = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {} group read {chn_topic_s}",
+        bob.ks_path.display(),
+        bob.pass_file.display()
+    );
     assert!(
-        String::from_utf8_lossy(&topic_rd2.stderr).contains("hgy group read"),
-        "exhausted topic read must instruct unfiltered channel read: {}",
+        String::from_utf8_lossy(&topic_rd2.stderr).contains(&expected_unfiltered_cmd),
+        "exhausted topic read must instruct unfiltered channel read `{expected_unfiltered_cmd}`: {}",
         String::from_utf8_lossy(&topic_rd2.stderr)
     );
     {

@@ -344,9 +344,14 @@ async fn older_server_without_mls_epoch_keeps_counting_and_mixed_epochs_filter_c
     .await?;
     assert!(scan_c1c.status.success());
     let vc1c: Value = serde_json::from_slice(&scan_c1c.stdout)?;
+    let expected_prefix_c1b = format!(
+        "hgy --server {url_c1b} --keystore {} --passphrase-file {}",
+        ks_c_path.display(),
+        pass_c_path.display()
+    );
     assert_eq!(
         vc1c["groups"][0]["next_command"],
-        format!("hgy group read {grp_id} --unread"),
+        format!("{expected_prefix_c1b} group read {grp_id} --unread"),
         "next_command after two-scan pre-join -> ack must include --unread: {vc1c}"
     );
     srv_c1b.shutdown().await;

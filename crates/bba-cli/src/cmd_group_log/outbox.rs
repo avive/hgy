@@ -23,6 +23,7 @@ use super::verify::format_utc_ymd_hm;
 use crate::blocking_io::run_blocking;
 use crate::client::{CliError, CliResultExt as _};
 use crate::cmd_channel::sanitize_single_line_warning;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
 use crate::mls_state::{
@@ -31,7 +32,8 @@ use crate::mls_state::{
     list_group_log_outbox_ids_fast, resolve_mls_state_path,
 };
 use crate::mls_sync::{
-    BootstrapPolicy, CatchUpOptions, CommitCatchUpMode, MlsSession, PACK_BUNDLE,
+    BootstrapPolicy, CatchUpOptions, CommitCatchUpMode, MlsSession, PACK_BUNDLE_TAIL,
+    UNPACK_BUNDLE_TAIL,
 };
 use crate::{GlobalOpts, print_json};
 use bba_crypto::{MlsGroup, random_bytes};
@@ -78,7 +80,7 @@ pub(crate) enum OutboxSavedReason {
     BundleReadUnreadFirst,
     BundlePackUnconfirmedEpoch,
     UnsettledRemovalCommit {
-        settlement_hint: String,
+        settlement_hint: Option<String>,
     },
 }
 
@@ -304,22 +306,33 @@ fn format_saved_message(
     channel_id: &str,
     reason: &OutboxSavedReason,
     bundle_managed: bool,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> String {
+    let pack_cmd = cmd_globals.format_cmd(PACK_BUNDLE_TAIL);
+    let unpack_cmd = cmd_globals.format_cmd(UNPACK_BUNDLE_TAIL);
+    let read_cmd = cmd_globals.format_cmd(&format!("group read {channel_id} --unread"));
     let pack_suffix = if bundle_managed {
-        format!(" Run {PACK_BUNDLE} to keep it in your state bundle.")
+        format!(" Run {pack_cmd} to keep it in your state bundle.")
     } else {
         String::new()
     };
     match reason {
         OutboxSavedReason::BundleReadUnreadFirst => format!(
-            "Saved. Run hgy group read {channel_id} --unread to send it. Run {PACK_BUNDLE} to keep it in your state bundle."
+            "Saved. Run {read_cmd} to send it. Run {pack_cmd} to keep it in your state bundle."
         ),
         OutboxSavedReason::BundlePackUnconfirmedEpoch => format!(
-            "Saved. This group's newest key isn't in a saved state bundle yet. Run {PACK_BUNDLE}, save the bundle, run hgy bundle unpack --in <path>, and the entry goes with your next hgy command for this group."
+            "Saved. This group's newest key isn't in a saved state bundle yet. Run {pack_cmd}, save the bundle, run {unpack_cmd}, and the entry goes with your next hgy command for this group."
         ),
-        OutboxSavedReason::UnsettledRemovalCommit { settlement_hint } => format!(
-            "Saved. A member removal for {channel_id} is not finished yet; {settlement_hint}.{pack_suffix}"
-        ),
+        OutboxSavedReason::UnsettledRemovalCommit { settlement_hint } => {
+            let fallback = format!(
+                "run `{}`",
+                cmd_globals.format_cmd(&format!("group sync-mls {channel_id}"))
+            );
+            let hint = settlement_hint.as_deref().unwrap_or(&fallback);
+            format!(
+                "Saved. A member removal for {channel_id} is not finished yet; {hint}.{pack_suffix}"
+            )
+        }
         OutboxSavedReason::ClockSkewStale => format!(
             "Saved. This computer's clock is more than 5 minutes off. Set it, and the entry goes with your next hgy command.{pack_suffix}"
         ),
@@ -338,8 +351,16 @@ fn print_queued_add_output(
     channel_id: &str,
     reason: &OutboxSavedReason,
     bundle_managed: bool,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> Result<(), CliError> {
-    let msg = format_saved_message(channel_id, reason, bundle_managed);
+    let msg = format_saved_message(channel_id, reason, bundle_managed, cmd_globals);
+    let emitted_cmd = bundle_managed
+        || matches!(
+            reason,
+            OutboxSavedReason::BundleReadUnreadFirst
+                | OutboxSavedReason::BundlePackUnconfirmedEpoch
+                | OutboxSavedReason::UnsettledRemovalCommit { .. }
+        );
     if opts.json_output {
         let mut obj = json!({
             "group_id": channel_id,
@@ -356,15 +377,20 @@ fn print_queued_add_output(
             }
             OutboxSavedReason::BundleReadUnreadFirst => {
                 obj["reason"] = json!("bundle_read_unread_first");
-                obj["next_command"] = json!(format!("hgy group read {channel_id} --unread"));
+                obj["next_command"] =
+                    json!(cmd_globals.format_cmd(&format!("group read {channel_id} --unread")));
             }
             OutboxSavedReason::BundlePackUnconfirmedEpoch => {
                 obj["reason"] = json!("bundle_pack_before_send_new_epoch");
-                obj["next_command"] = json!(PACK_BUNDLE);
+                obj["next_command"] = json!(cmd_globals.format_cmd(PACK_BUNDLE_TAIL));
             }
             OutboxSavedReason::UnsettledRemovalCommit { settlement_hint } => {
+                let fallback = format!(
+                    "run `{}`",
+                    cmd_globals.format_cmd(&format!("group sync-mls {channel_id}"))
+                );
                 obj["reason"] = json!("unsettled_removal_commit");
-                obj["hint"] = json!(settlement_hint);
+                obj["hint"] = json!(settlement_hint.as_deref().unwrap_or(&fallback));
             }
             OutboxSavedReason::RetryAtMs {
                 retry_after_ms,
@@ -381,6 +407,9 @@ fn print_queued_add_output(
         println!("{msg}");
     }
     let _ = std::io::stdout().flush();
+    if emitted_cmd {
+        cmd_globals.warn_if_omitted();
+    }
     Ok(())
 }
 
@@ -396,6 +425,7 @@ pub(crate) async fn enqueue_and_drain_group_log_add(
 ) -> Result<(), CliError> {
     let channel_raw = parse_typed_id(IdKind::Channel, channel_id)?;
     let canon_channel = format_typed_id(IdKind::Channel, channel_raw);
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
 
     let entry_nonce = random_bytes::<GROUP_LOG_ENTRY_NONCE_BYTES>().internal_err()?;
     let salt = random_bytes::<GROUP_LOG_SALT_BYTES>().internal_err()?;
@@ -442,7 +472,7 @@ pub(crate) async fn enqueue_and_drain_group_log_add(
         } else {
             OutboxSavedReason::Transient
         });
-        print_queued_add_output(opts, &canon_channel, &reason, bundle_managed)
+        print_queued_add_output(opts, &canon_channel, &reason, bundle_managed, &cmd_globals)
     };
 
     if !report.hit_network_or_timeout
@@ -558,11 +588,7 @@ pub(crate) async fn drain_group_outbox_with_session(
             .await
     {
         if !err.parsed_from_api_error && err.body.code == ErrorCode::Conflict {
-            let settlement_hint = err
-                .body
-                .hint
-                .clone()
-                .unwrap_or_else(|| format!("run `hgy group sync-mls {canon_channel}`"));
+            let settlement_hint = err.body.hint.clone();
             report.paused_reason =
                 Some(OutboxSavedReason::UnsettledRemovalCommit { settlement_hint });
             return Ok(report);
@@ -714,11 +740,7 @@ pub(crate) async fn drain_group_outbox_with_session(
                     break;
                 }
                 Err(err) if !err.parsed_from_api_error && err.body.code == ErrorCode::Conflict => {
-                    let settlement_hint = err
-                        .body
-                        .hint
-                        .clone()
-                        .unwrap_or_else(|| format!("run `hgy group sync-mls {canon_channel}`"));
+                    let settlement_hint = err.body.hint.clone();
                     report.paused_reason =
                         Some(OutboxSavedReason::UnsettledRemovalCommit { settlement_hint });
                     stop_group = true;

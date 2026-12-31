@@ -11,6 +11,7 @@
 use crate::blocking_io::load_keystore_async;
 use crate::client::CliError;
 use crate::cmd_dm_opening::opening_counts_as_read;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_inbox_unread::state::{
     dm_id_of_group_async, explicit_ack_raw, resolve_unread_cursor,
 };
@@ -222,6 +223,7 @@ pub(crate) async fn run_mls_read_latest(
     ks: LocalKeystoreState,
 ) -> Result<(), CliError> {
     let pass = require_passphrase_async(opts).await?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let _post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config_async(opts).await?;
     let mut ctx = Ctx::from_keystore(opts, pass, ks);
     let channel_id = target_channel_id(target).to_string();
@@ -318,6 +320,8 @@ pub(crate) async fn run_mls_read_latest(
     let mut name_lookup_budget = crate::key_check::names::NameLookupBudget::new();
     let mut suppressed_filtered_ids: HashSet<String> = HashSet::new();
 
+    let mut page_emitted_stderr_command = false;
+    let mut saw_invalid_msg_id = false;
     let mut last_epoch: Option<u64> = None;
     let mut last_first_join_epoch: Option<u64> = None;
     let mut is_1on1_dm = dm_id.is_some();
@@ -388,6 +392,7 @@ pub(crate) async fn run_mls_read_latest(
             load_recovery_items_override: Some(load_recovery),
             skip_prepared_ids: Some(&prepared_ids),
             name_lookup_budget: Some(&mut name_lookup_budget),
+            cmd_globals: Some(&cmd_globals),
             ..Default::default()
         };
 
@@ -463,6 +468,9 @@ pub(crate) async fn run_mls_read_latest(
         }
         newest_read_raw = newest_read_raw.max(last_row_raw);
 
+        page_emitted_stderr_command |= page.emitted_stderr_command;
+        let page_has_invalid_msg_id = page.has_invalid_msg_id;
+        saw_invalid_msg_id |= page_has_invalid_msg_id;
         last_epoch = page.mls_epoch;
         if last_first_join_epoch.is_none() {
             last_first_join_epoch = page.first_join_epoch;
@@ -679,7 +687,14 @@ pub(crate) async fn run_mls_read_latest(
             }
         }
 
-        let page_next_since = page.effective_next_since.clone();
+        let page_next_since = if page_has_invalid_msg_id {
+            None
+        } else {
+            page.effective_next_since
+                .as_deref()
+                .and_then(crate::mls_chat::checked_event_cursor)
+                .map(|(_, canon)| canon)
+        };
         let server_has_more = page
             .server_page_has_more
             .unwrap_or(page.server_page_msg_count >= page.page_limit);
@@ -693,6 +708,7 @@ pub(crate) async fn run_mls_read_latest(
         if reads_new_rows
             && !page_step1_failed
             && !page_save_failed
+            && !page_has_invalid_msg_id
             && let Some(ref ns) = page_next_since
         {
             last_saved_next_since = Some(ns.clone());
@@ -700,7 +716,7 @@ pub(crate) async fn run_mls_read_latest(
         unpinned_ids.extend(page_unpinned);
         page_idx += 1;
 
-        if any_page_err {
+        if any_page_err || page_has_invalid_msg_id {
             failed_in_old_part = old_part.is_some();
             break;
         }
@@ -864,7 +880,7 @@ pub(crate) async fn run_mls_read_latest(
             }
             NextWindow::Enough => break,
             NextWindow::NothingOlder => {
-                read_whole_history = older.is_empty();
+                read_whole_history = older.is_empty() && !saw_invalid_msg_id;
                 left_out_older = !older.is_empty();
                 break;
             }
@@ -906,6 +922,7 @@ pub(crate) async fn run_mls_read_latest(
         || ingest_loop_err.is_some();
     let offline_partial = any_err;
     let backlog_limit_reached = !any_err
+        && !saw_invalid_msg_id
         && (stop_reason == Some(StopReason::StoreFull)
             || (stop_reason.is_some() && last_saved_next_since.is_some()));
 
@@ -1088,9 +1105,14 @@ pub(crate) async fn run_mls_read_latest(
         );
     }
 
+    let globals_prefix = cmd_globals.prefix();
+    let mut emitted_stderr_command = page_emitted_stderr_command;
     let (read_cmd, target_arg) = match dm_id.as_deref() {
-        Some(d_id) => ("hgy dm read", d_id),
-        None => ("hgy group read", channel_id.as_str()),
+        Some(d_id) => (format!("hgy {globals_prefix}dm read"), d_id),
+        None => (
+            format!("hgy {globals_prefix}group read"),
+            channel_id.as_str(),
+        ),
     };
     if last_deferred_by_scheduled_dm {
         let resolved_dm = match dm_id {
@@ -1107,8 +1129,9 @@ pub(crate) async fn run_mls_read_latest(
             None => None,
         };
         let dm_arg = resolved_dm.as_deref().unwrap_or("<dm_id>");
+        emitted_stderr_command = true;
         crate::cli_eprintln!(
-            "hgy mls: received scheduled DM message(s) on channel {channel_id}; deferred epoch advance and retained encrypted delivery — run `hgy dm read {dm_arg}` to decrypt"
+            "hgy mls: received scheduled DM message(s) on channel {channel_id}; deferred epoch advance and retained encrypted delivery — run `hgy {globals_prefix}dm read {dm_arg}` to decrypt"
         );
     }
 
@@ -1128,14 +1151,18 @@ pub(crate) async fn run_mls_read_latest(
             dm_id_of_group_async(opts, &ctx.ks, holder).await
         };
         let (read_holder, ack_target) = match holder_dm {
-            Some(d) => (format!("hgy dm read {d}"), format!("dm:{d}")),
+            Some(d) => (
+                format!("hgy {globals_prefix}dm read {d}"),
+                format!("dm:{d}"),
+            ),
             None => (
-                format!("hgy group read {holder}"),
+                format!("hgy {globals_prefix}group read {holder}"),
                 format!("group:{holder}"),
             ),
         };
+        emitted_stderr_command = true;
         crate::cli_eprintln!(
-            "hgy mls: also printed {unpinned_printed} older message(s) on {channel_id}: this device keeps no more skipped messages; to free room, read the ones skipped before with `{read_holder}`, or run `hgy inbox --unread` and acknowledge them with `hgy inbox --ack {ack_target}`"
+            "hgy mls: also printed {unpinned_printed} older message(s) on {channel_id}: this device keeps no more skipped messages; to free room, read the ones skipped before with `{read_holder}`, or run `hgy {globals_prefix}inbox --unread` and acknowledge them with `hgy {globals_prefix}inbox --ack {ack_target}`"
         );
     }
 
@@ -1166,13 +1193,22 @@ pub(crate) async fn run_mls_read_latest(
         args.latest
     );
     // A topic read continues by its cursor, never before the acknowledgement.
-    let topic_cursor = last_saved_next_since.as_deref().map(|saved| {
-        match unread_raw_bound.filter(|_| is_acked(saved, unread_raw_bound)) {
-            Some(ack) => format_typed_id(IdKind::Event, ack),
-            None => saved.to_string(),
-        }
-    });
-    let continue_command = if is_topic_read {
+    let topic_cursor = if saw_invalid_msg_id {
+        None
+    } else {
+        last_saved_next_since
+            .as_deref()
+            .and_then(crate::mls_chat::checked_event_cursor)
+            .map(|(_, saved)| {
+                match unread_raw_bound.filter(|_| is_acked(&saved, unread_raw_bound)) {
+                    Some(ack) => format_typed_id(IdKind::Event, ack),
+                    None => saved,
+                }
+            })
+    };
+    let continue_command = if saw_invalid_msg_id {
+        None
+    } else if is_topic_read {
         topic_cursor.as_deref().map(since_command)
     } else {
         Some(latest_command)
@@ -1208,6 +1244,7 @@ pub(crate) async fn run_mls_read_latest(
             }
             _ => String::new(),
         };
+        emitted_stderr_command = true;
         crate::cli_eprintln!(
             "hgy mls: backlog reached {cap_desc} on {channel_id}{topic}{at}; showing what was caught up so far — run `{cmd}`{by_cursor} to continue forward"
         );
@@ -1215,12 +1252,15 @@ pub(crate) async fn run_mls_read_latest(
         && last_pagination_epoch_advance_deferred
         && let Some(ref cmd) = continue_command
     {
+        emitted_stderr_command = true;
         crate::cli_eprintln!(
-            "hgy mls: newer MLS commits exist past the current local epoch on {channel_id}; deferred epoch advance — continue with `{cmd}` (or `hgy group sync-mls {channel_id} --skip-unread`)"
+            "hgy mls: newer MLS commits exist past the current local epoch on {channel_id}; deferred epoch advance — continue with `{cmd}` (or `hgy {globals_prefix}group sync-mls {channel_id} --skip-unread`)"
         );
     }
 
-    let effective_next_since = if failed_in_old_part {
+    let effective_next_since = if saw_invalid_msg_id {
+        None
+    } else if failed_in_old_part {
         missing_from
             .clone()
             .or_else(|| last_saved_next_since.clone())
@@ -1235,6 +1275,7 @@ pub(crate) async fn run_mls_read_latest(
     };
     if left_out_older && !any_err {
         if let Some(ref from) = missing_from {
+            emitted_stderr_command = true;
             crate::cli_eprintln!(
                 "hgy mls: older messages were left out on {channel_id}; run `{}` to read from there",
                 since_command(from)
@@ -1247,6 +1288,7 @@ pub(crate) async fn run_mls_read_latest(
             effective_next_since.as_deref().map(since_command)
         };
         if let Some(cmd) = command {
+            emitted_stderr_command = true;
             crate::cli_eprintln!(
                 "hgy mls: this read of {channel_id} stopped before its end; run `{cmd}` to continue"
             );
@@ -1288,8 +1330,11 @@ pub(crate) async fn run_mls_read_latest(
 
     // Rows this read cut end the proof by themselves: the walk over the fetched rows stops at the
     // first one that is new, readable and was not printed.
-    let truncated_for_fg_proof =
-        is_topic_read || last_drain_local_pending_only || backlog_limit_reached || any_err;
+    let truncated_for_fg_proof = is_topic_read
+        || last_drain_local_pending_only
+        || backlog_limit_reached
+        || any_err
+        || saw_invalid_msg_id;
     let fg_proof_context =
         (proof_usable && proof_start_is_contiguous && !proof_wire_items.is_empty()).then(|| {
             proof_wire_items.sort_by_key(|(raw, _)| *raw);
@@ -1357,6 +1402,9 @@ pub(crate) async fn run_mls_read_latest(
             next_command,
         }),
         name_lookup_budget: Some(name_lookup_budget),
+        cmd_globals,
+        has_invalid_msg_id: saw_invalid_msg_id,
+        emitted_stderr_command,
     };
 
     emit_and_finish_mls_read(opts, pass, handle, print_input).await

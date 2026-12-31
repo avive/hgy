@@ -1199,16 +1199,20 @@ async fn bundle_device_pauses_on_epoch_conflict_and_drains_on_group_read()
         "bundle log add must exit 0 Saved: stderr={}",
         String::from_utf8_lossy(&out_add.stderr)
     );
+    let expected_prefix = format!(
+        "hgy --server {server_url} --keystore {}",
+        fix.ks_path.display()
+    );
     let stdout = String::from_utf8_lossy(&out_add.stdout);
     assert!(
         stdout.contains(&format!(
-            "Saved. Run hgy group read {group_id} --unread to send it."
+            "Saved. Run {expected_prefix} group read {group_id} --unread to send it."
         )),
         "missing bundle Saved read hint: {stdout}"
     );
     assert!(
-        stdout.contains("hgy bundle pack --out <path>"),
-        "bundle Saved output must name `hgy bundle pack --out <path>`: {stdout}"
+        stdout.contains(&format!("{expected_prefix} bundle pack --out <path>")),
+        "bundle Saved output must name `{expected_prefix} bundle pack --out <path>`: {stdout}"
     );
     assert_eq!(
         mock.commits_requests.get(&group_id).copied().unwrap_or(0),
@@ -1253,7 +1257,7 @@ async fn bundle_device_pauses_on_epoch_conflict_and_drains_on_group_read()
     assert_eq!(j["bundle_pack_required"], true);
     assert_eq!(
         j["next_command"],
-        format!("hgy group read {group_id} --unread")
+        format!("{expected_prefix} group read {group_id} --unread")
     );
 
     // Now `hgy group read <grp> --unread` drains BOTH waiting entries in FIFO order and unlinks
@@ -1337,7 +1341,9 @@ async fn bundle_device_pauses_on_epoch_conflict_and_drains_on_group_read()
     let unconf_stdout = String::from_utf8_lossy(&out_unconf.stdout);
     assert_eq!(
         unconf_stdout.trim(),
-        "Saved. This group's newest key isn't in a saved state bundle yet. Run hgy bundle pack --out <path>, save the bundle, run hgy bundle unpack --in <path>, and the entry goes with your next hgy command for this group."
+        format!(
+            "Saved. This group's newest key isn't in a saved state bundle yet. Run {expected_prefix} bundle pack --out <path>, save the bundle, run {expected_prefix} bundle unpack --in <path>, and the entry goes with your next hgy command for this group."
+        )
     );
     assert_eq!(
         mock.received_posts.len(),
@@ -1367,7 +1373,10 @@ async fn bundle_device_pauses_on_epoch_conflict_and_drains_on_group_read()
     let uj: Value = serde_json::from_slice(&out_unconf_json.stdout)?;
     assert_eq!(uj["queued"], true);
     assert_eq!(uj["reason"], "bundle_pack_before_send_new_epoch");
-    assert_eq!(uj["next_command"], "hgy bundle pack --out <path>");
+    assert_eq!(
+        uj["next_command"],
+        format!("{expected_prefix} bundle pack --out <path>")
+    );
     assert_eq!(uj["bundle_pack_required"], true);
     assert_eq!(mock.received_posts.len(), 0);
 

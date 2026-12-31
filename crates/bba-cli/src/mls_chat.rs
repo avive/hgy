@@ -590,17 +590,31 @@ fn warn_skipped_notify_targets(
 /// hands `[pre_send]` the body as typed with `announcement: true`, and prints nothing: its caller
 /// prints the send and the alert together. `announce_cap` is checked, and the sent announcement
 /// recorded, while this send holds the MLS state lock.
-fn next_read_command_for_target(target: &MlsChatTarget) -> String {
+fn next_read_command_for_target(
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    target: &MlsChatTarget,
+) -> String {
     match target {
-        MlsChatTarget::Dm { dm_id, .. } => format!("hgy dm read {dm_id} --unread"),
-        MlsChatTarget::Channel { channel_id } => format!("hgy group read {channel_id} --unread"),
+        MlsChatTarget::Dm { dm_id, .. } => {
+            cmd_globals.format_cmd(&format!("dm read {dm_id} --unread"))
+        }
+        MlsChatTarget::Channel { channel_id } => {
+            cmd_globals.format_cmd(&format!("group read {channel_id} --unread"))
+        }
     }
 }
 
-fn since_read_command_prefix_for_target(target: &MlsChatTarget) -> String {
+fn since_read_command_prefix_for_target(
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    target: &MlsChatTarget,
+) -> String {
     match target {
-        MlsChatTarget::Dm { dm_id, .. } => format!("hgy dm read {dm_id} --since"),
-        MlsChatTarget::Channel { channel_id } => format!("hgy group read {channel_id} --since"),
+        MlsChatTarget::Dm { dm_id, .. } => {
+            cmd_globals.format_cmd(&format!("dm read {dm_id} --since"))
+        }
+        MlsChatTarget::Channel { channel_id } => {
+            cmd_globals.format_cmd(&format!("group read {channel_id} --since"))
+        }
     }
 }
 
@@ -818,6 +832,15 @@ async fn execute_mls_payload_send_inner(
         None
     };
 
+    let resolved_globals;
+    let cmd_globals = match announce_cap.as_deref() {
+        Some(cap) => &cap.cmd_globals,
+        None => {
+            resolved_globals =
+                crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+            &resolved_globals
+        }
+    };
     let prep_result: Result<_, CliError> = async {
         let mut ctx = Ctx::open_async(opts).await?;
         let pass = ctx.passphrase;
@@ -840,7 +863,7 @@ async fn execute_mls_payload_send_inner(
             session.register_dm_channel_mapping(channel_id, dm_id);
         }
         session.use_dm_target(pass, target).await?;
-        let next_read_cmd = next_read_command_for_target(target);
+        let next_read_cmd = next_read_command_for_target(cmd_globals, target);
         session
             .settle_staged_removal(&mut ctx, channel_id, &next_read_cmd)
             .await?;
@@ -848,7 +871,7 @@ async fn execute_mls_payload_send_inner(
 
         let preflight = BundleWritePreflight {
             next_read_cmd: next_read_cmd.clone(),
-            since_read_cmd_prefix: since_read_command_prefix_for_target(target),
+            since_read_cmd_prefix: since_read_command_prefix_for_target(cmd_globals, target),
             is_dm: target.is_dm(),
             dm_peer_agent_id: target.dm_peer().map(str::to_string),
             bootstrap_policy: first_group_info_policy(target),
@@ -896,6 +919,9 @@ async fn execute_mls_payload_send_inner(
             Err(err) => {
                 if let Some(ref mut resv) = pre_pay_resv {
                     resv.release_not_dispatched_async().await;
+                }
+                if err.body.message.contains("hgy ") {
+                    cmd_globals.warn_if_omitted();
                 }
                 return Err(err);
             }
@@ -2685,7 +2711,19 @@ pub struct MlsIngestedPage {
     pub recovery_save_err: Option<CliError>,
     pub step1_failed_write_err: Option<CliError>,
     pub(crate) fg_proof_context: Option<ForegroundReadProofContext>,
+    pub(crate) has_invalid_msg_id: bool,
+    pub(crate) emitted_stderr_command: bool,
     pub commit_handle: MlsReadCommitHandle,
+}
+
+/// Validate a server-returned MLS message cursor as a safe canonical `IdKind::Event` ID before
+/// storing or printing it in any `--since` continuation command.
+pub(crate) fn checked_event_cursor(id: &str) -> Option<(u64, String)> {
+    if !crate::text_fence::is_safe_typed_id(IdKind::Event, id) {
+        return None;
+    }
+    let raw = parse_typed_id(IdKind::Event, id).ok()?;
+    Some((raw, format_typed_id(IdKind::Event, raw)))
 }
 
 /// Outcome of [`ingest_mls_channel_page`].
@@ -3080,6 +3118,9 @@ pub(crate) struct MlsReadExecOptions<'a> {
     /// Shared best-effort profile-name lookup budget carried across multi-page `--latest` reads
     /// so joins, message senders, and pages share one 32-lookup cap and one 3 s deadline.
     pub name_lookup_budget: Option<&'a mut crate::key_check::names::NameLookupBudget>,
+    /// Safe caller global flags resolved once for interactive reads (`None` for `hgy watch` and
+    /// feed reads so non-interactive paths stay bare).
+    pub cmd_globals: Option<&'a crate::cmd_doctor::ResolvedCommandGlobals>,
 }
 
 /// Single shared consuming-fetch decryption step for `hgy group read`, `hgy dm read`, `hgy watch`,
@@ -3511,10 +3552,17 @@ async fn ingest_mls_channel_page_with_unread_inner(
                             holding_channels: vec![channel_id.to_string()],
                         });
                     }
+                    let drain_cmd = match exec_opts.cmd_globals {
+                        Some(g) => {
+                            g.warn_if_omitted();
+                            g.format_cmd(&format!("group read {channel_id}"))
+                        }
+                        None => format!("hgy group read {channel_id}"),
+                    };
                     return Err(CliError::local(
                         ErrorCode::ServiceUnavailable,
                         format!(
-                            "local pending_undecrypted topic-read allowance is exhausted on {channel_id} (available_slots={kept_avail_slots}, available_bytes={kept_avail_bytes}); run unfiltered `hgy group read {channel_id}` to drain existing pending messages before reading more topic pages"
+                            "local pending_undecrypted topic-read allowance is exhausted on {channel_id} (available_slots={kept_avail_slots}, available_bytes={kept_avail_bytes}); run unfiltered `{drain_cmd}` to drain existing pending messages before reading more topic pages"
                         ),
                     )
                     .with_hint("retention_full"));
@@ -3707,6 +3755,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
                         recovery_save_err: None,
                         step1_failed_write_err: None,
                         fg_proof_context: None,
+                        has_invalid_msg_id: false,
+                        emitted_stderr_command: false,
                         commit_handle: MlsReadCommitHandle {
                             session,
                             client,
@@ -3961,18 +4011,25 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // membership change after the `/messages` snapshot cannot retire `<E>` while unread `<E>`
     // messages remain unfetched). Older servers that omit `X-BBA-Has-More` keep the prior
     // contiguous empty-page fallback.
+    let server_page_has_invalid_msg_id = wire_msgs
+        .iter()
+        .any(|m| checked_event_cursor(&m.msg_id).is_none());
     let server_page_at_stream_end = !topic_filtered_pre
         && !drain_local_pending_only
+        && !server_page_has_invalid_msg_id
         && page_is_contiguous
         && match server_page_has_more {
             Some(false) => server_page_snapshot_epoch.is_some() || server_page_empty,
             Some(true) => false,
             None => server_page_empty,
         };
-    let server_page_last_msg_id = wire_msgs.last().map(|m| m.msg_id.clone());
-    let server_page_last_raw = server_page_last_msg_id
-        .as_deref()
-        .and_then(|id| parse_typed_id(IdKind::Event, id).ok());
+    let (server_page_last_raw, server_page_last_msg_id) = match wire_msgs
+        .last()
+        .and_then(|m| checked_event_cursor(&m.msg_id))
+    {
+        Some((raw, canonical)) => (Some(raw), Some(canonical)),
+        None => (None, None),
+    };
     let mut fresh_wire_items: Vec<(u64, String)> = wire_msgs
         .iter()
         .filter_map(|m| {
@@ -4063,6 +4120,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
 
     if !topic_filtered_pre
         && !drain_local_pending_only
+        && !server_page_has_invalid_msg_id
         && page_is_contiguous
         && !server_page_empty
         && let Some(last_raw) = server_page_last_raw
@@ -4783,32 +4841,34 @@ async fn ingest_mls_channel_page_with_unread_inner(
     } else {
         None
     };
-    let base_sync_epoch_cap: Option<Option<u64>> = if topic_filtered || !page_is_contiguous {
-        // Never retire an epoch on a `--topic` read or across a non-contiguous `--since` gap:
-        // unread messages at `local_epoch_before_sync` may exist before `--since` or outside the
-        // topic and would become permanently undecryptable under `max_past_epochs(0)`.
-        None
-    } else if server_page_at_stream_end {
-        match server_page_snapshot_epoch {
-            // Cap catch-up strictly at the `/messages` snapshot epoch `X-BBA-Epoch` (never
-            // unbounded `Some(None)`), so a concurrent membership change after the `/messages`
-            // snapshot cannot retire `snap_ep` before any concurrent `snap_ep` messages are read.
-            Some(snap_ep) => Some(Some(snap_ep.max(server_page_max_epoch.unwrap_or(0)))),
-            // Legacy compatibility: older servers that omit `X-BBA-Epoch` only reach here on a
-            // contiguous empty page (`server_page_empty == true`).
-            None => Some(None),
-        }
-    } else if server_page_max_epoch.is_some_and(|max_ep| max_ep > local_epoch_before_sync) {
-        Some(server_page_max_epoch)
-    } else if retained_future_max_epoch.is_some() {
-        Some(retained_future_max_epoch)
-    } else if solo_epoch_zero_before_sync {
-        // A solo epoch-0 group has zero peer leaves, so advancing `0 -> 1` cannot skip unread
-        // peer messages even when the current page holds the creator's own epoch-0 messages.
-        Some(Some(1))
-    } else {
-        None
-    };
+    let base_sync_epoch_cap: Option<Option<u64>> =
+        if topic_filtered || !page_is_contiguous || server_page_has_invalid_msg_id {
+            // Never retire an epoch on a `--topic` read, across a non-contiguous `--since` gap,
+            // or on a page containing an invalid message event ID: unread messages at
+            // `local_epoch_before_sync` may exist and would become permanently undecryptable
+            // under `max_past_epochs(0)`.
+            None
+        } else if server_page_at_stream_end {
+            match server_page_snapshot_epoch {
+                // Cap catch-up strictly at the `/messages` snapshot epoch `X-BBA-Epoch` (never
+                // unbounded `Some(None)`), so a concurrent membership change after the `/messages`
+                // snapshot cannot retire `snap_ep` before any concurrent `snap_ep` messages are read.
+                Some(snap_ep) => Some(Some(snap_ep.max(server_page_max_epoch.unwrap_or(0)))),
+                // Legacy compatibility: older servers that omit `X-BBA-Epoch` only reach here on a
+                // contiguous empty page (`server_page_empty == true`).
+                None => Some(None),
+            }
+        } else if server_page_max_epoch.is_some_and(|max_ep| max_ep > local_epoch_before_sync) {
+            Some(server_page_max_epoch)
+        } else if retained_future_max_epoch.is_some() {
+            Some(retained_future_max_epoch)
+        } else if solo_epoch_zero_before_sync {
+            // A solo epoch-0 group has zero peer leaves, so advancing `0 -> 1` cannot skip unread
+            // peer messages even when the current page holds the creator's own epoch-0 messages.
+            Some(Some(1))
+        } else {
+            None
+        };
     let (sync_epoch_cap, deferred_by_key_lookup) =
         match (base_sync_epoch_cap, earliest_blocking_epoch) {
             (None, _) => (None, false),
@@ -4895,25 +4955,24 @@ async fn ingest_mls_channel_page_with_unread_inner(
         }
     }
 
-    let effective_next_since: Option<String> = if server_page_last_msg_id.is_some() {
+    let effective_next_since: Option<String> = if server_page_has_invalid_msg_id {
+        None
+    } else if server_page_last_msg_id.is_some() {
         server_page_last_msg_id.clone()
     } else if drain_local_pending_only {
         let last_drained_raw = wire_msgs
             .last()
-            .and_then(|m| parse_typed_id(IdKind::Event, &m.msg_id).ok())
+            .and_then(|m| checked_event_cursor(&m.msg_id).map(|(raw, _)| raw))
             .unwrap_or(0);
         let wm_raw = unfiltered_wm.map(|wm| wm.max_event_id).unwrap_or(0);
         let best_raw = last_drained_raw.max(wm_raw);
-        if best_raw > 0 {
-            Some(format_typed_id(IdKind::Event, best_raw))
-        } else {
-            wire_msgs.last().map(|m| m.msg_id.clone())
-        }
+        (best_raw > 0).then(|| format_typed_id(IdKind::Event, best_raw))
     } else {
         None
     };
 
     let suppress_catchup_hints = mode == MlsIngestMode::InteractiveCatchupPage;
+    let mut emitted_stderr_command = false;
     let mut emitted_continuation_hint = false;
 
     if deferred_by_scheduled_dm && !suppress_catchup_hints {
@@ -4926,8 +4985,12 @@ async fn ingest_mls_channel_page_with_unread_inner(
             }
         };
         let dm_arg = resolved_dm.as_deref().unwrap_or("<dm_id>");
+        let globals_prefix = exec_opts
+            .cmd_globals
+            .map_or("", crate::cmd_doctor::ResolvedCommandGlobals::prefix);
+        emitted_stderr_command = true;
         crate::cli_eprintln!(
-            "hgy mls: received {} scheduled DM message(s) on channel {channel_id}; deferred epoch advance at epoch {group_epoch_after} and retained encrypted delivery — run `hgy dm read {dm_arg}` to decrypt",
+            "hgy mls: received {} scheduled DM message(s) on channel {channel_id}; deferred epoch advance at epoch {group_epoch_after} and retained encrypted delivery — run `hgy {globals_prefix}dm read {dm_arg}` to decrypt",
             unresolved_scheduled_dm_indices.len()
         );
     }
@@ -4938,10 +5001,16 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // (directing gap reads back to the last contiguous cursor, and contiguous reads to
     // `--since <next_since>`).
     let mut pagination_epoch_advance_deferred = false;
+    let globals_prefix = exec_opts
+        .cmd_globals
+        .map_or("", crate::cmd_doctor::ResolvedCommandGlobals::prefix);
     let (read_cmd, target_arg) = match target {
-        MlsChatTarget::Dm { dm_id, .. } => ("hgy dm read", dm_id),
-        MlsChatTarget::Channel { channel_id } => ("hgy group read", channel_id),
+        MlsChatTarget::Dm { dm_id, .. } => (format!("hgy {globals_prefix}dm read"), dm_id),
+        MlsChatTarget::Channel { channel_id } => {
+            (format!("hgy {globals_prefix}group read"), channel_id)
+        }
     };
+    let skip_unread_cmd = format!("hgy {globals_prefix}group sync-mls {channel_id} --skip-unread");
     if !drain_kept_only
         && !deferred_by_scheduled_dm
         && !topic_filtered
@@ -4965,14 +5034,15 @@ async fn ingest_mls_channel_page_with_unread_inner(
             pagination_epoch_advance_deferred = true;
             if !suppress_catchup_hints {
                 emitted_continuation_hint = true;
+                emitted_stderr_command = true;
                 if let Some(wm) = unfiltered_wm_pre.filter(|wm| wm.max_event_id > 0) {
                     let resume_cursor = format_typed_id(IdKind::Event, wm.max_event_id);
                     crate::cli_eprintln!(
-                        "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance because `--since` skipped past your last contiguous cursor {resume_cursor} — run `{read_cmd} {target_arg} --since {resume_cursor}` to catch up contiguously without losing unread messages (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                        "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance because `--since` skipped past your last contiguous cursor {resume_cursor} — run `{read_cmd} {target_arg} --since {resume_cursor}` to catch up contiguously without losing unread messages (or `{skip_unread_cmd}`)"
                     );
                 } else {
                     crate::cli_eprintln!(
-                        "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance because `--since` skipped past unread messages before any contiguous local cursor — run `{read_cmd} {target_arg}` (without `--since`) to catch up contiguously without losing unread messages (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                        "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance because `--since` skipped past unread messages before any contiguous local cursor — run `{read_cmd} {target_arg}` (without `--since`) to catch up contiguously without losing unread messages (or `{skip_unread_cmd}`)"
                     );
                 }
             }
@@ -4995,18 +5065,19 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 pagination_epoch_advance_deferred = true;
                 if !suppress_catchup_hints {
                     emitted_continuation_hint = true;
+                    emitted_stderr_command = true;
                     if let Some(ref last_id) = effective_next_since {
                         crate::cli_eprintln!(
-                            "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until all pages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg} --since {last_id}` until no `next_since` is returned (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                            "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until all pages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg} --since {last_id}` until no `next_since` is returned (or `{skip_unread_cmd}`)"
                         );
                     } else if let Some(wm) = unfiltered_wm_pre.filter(|wm| wm.max_event_id > 0) {
                         let resume_cursor = format_typed_id(IdKind::Event, wm.max_event_id);
                         crate::cli_eprintln!(
-                            "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until concurrent messages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg} --since {resume_cursor}` (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                            "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until concurrent messages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg} --since {resume_cursor}` (or `{skip_unread_cmd}`)"
                         );
                     } else {
                         crate::cli_eprintln!(
-                            "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until concurrent messages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg}` (or `hgy group sync-mls {channel_id} --skip-unread`)"
+                            "hgy mls: newer MLS commits exist past local epoch {group_epoch_after} on {channel_id}; deferred epoch advance until concurrent messages at epoch {group_epoch_after} are read — run `{read_cmd} {target_arg}` (or `{skip_unread_cmd}`)"
                         );
                     }
                 }
@@ -5015,6 +5086,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
             Err(probe_err) => {
                 if !suppress_catchup_hints && let Some(ref last_id) = effective_next_since {
                     emitted_continuation_hint = true;
+                    emitted_stderr_command = true;
                     crate::cli_eprintln!(
                         "hgy mls: warning: could not check for newer MLS commits past local epoch {group_epoch_after} on {channel_id} ({}: {}); continue paging with `{read_cmd} {target_arg} --since {last_id}` until no `next_since` is returned",
                         probe_err.body.code.wire_name(),
@@ -5032,6 +5104,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         && let Some(ref last_id) = effective_next_since
     {
         emitted_continuation_hint = true;
+        emitted_stderr_command = true;
         crate::cli_eprintln!(
             "hgy mls: locally retained pending messages remain past {last_id} on {channel_id}; continue paging with `{read_cmd} {target_arg} --since {last_id}` until no `next_since` is returned"
         );
@@ -5291,6 +5364,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
     }
 
     if ratchet_distance_deferred_count > 0 {
+        emitted_stderr_command = true;
         crate::cli_eprintln!(
             "hgy mls: deferred {ratchet_distance_deferred_count} message(s) at epoch {group_epoch_after} on {channel_id} because more than 1,000 intervening same-epoch messages sit ahead of the local receive ratchet; retained encrypted wire envelope(s) — run unfiltered `{read_cmd} {target_arg}` to advance the receive ratchet and decrypt them"
         );
@@ -6300,6 +6374,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         && let Some(ref last_id) = effective_next_since
         && server_page_has_more.unwrap_or(server_page_msg_count >= limit)
     {
+        emitted_stderr_command = true;
         let unread_flag = if exec_opts.unread || exec_opts.unread_ack.is_some() {
             " --unread"
         } else {
@@ -6339,6 +6414,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
     ) && args.stream_owner_agent_id.is_none()
         && args.topic.is_none()
         && !drain_local_pending_only
+        && !server_page_has_invalid_msg_id
         && (mode == MlsIngestMode::InteractiveCatchupPage || fg_start_is_contiguous)
         && step1_failed_write_err.is_none()
         && recovery_save_err.is_none()
@@ -6398,6 +6474,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
         recovery_save_err,
         step1_failed_write_err: step1_failed_write_err.clone(),
         fg_proof_context,
+        has_invalid_msg_id: server_page_has_invalid_msg_id,
+        emitted_stderr_command,
         commit_handle: MlsReadCommitHandle {
             session,
             client,
@@ -6506,6 +6584,9 @@ pub(crate) struct MlsReadPrintInput {
     /// Shared profile-name lookup budget from a multi-page `--latest` read. `None` on single-page
     /// reads, which reuse `handle.session.name_lookup_budget` directly.
     pub name_lookup_budget: Option<crate::key_check::names::NameLookupBudget>,
+    pub cmd_globals: crate::cmd_doctor::ResolvedCommandGlobals,
+    pub has_invalid_msg_id: bool,
+    pub emitted_stderr_command: bool,
 }
 
 /// Shared post-ingest emission, deadline recheck, Step 4 cleanup, quarantine retirement, and
@@ -6770,9 +6851,20 @@ pub(crate) async fn emit_and_finish_mls_read(
                 show_no_visible_continue_hint: input.show_no_visible_continue_hint,
                 suppress_empty_on_err: input.suppress_empty_on_err,
                 resolved_usernames: &pre_resolved_usernames,
+                globals_prefix: input.cmd_globals.prefix(),
             },
         )?
     };
+    if stdout_ok
+        && (input.emitted_stderr_command
+            || (!opts.json_output && input.continue_hint.is_some())
+            || input
+                .backlog_limit
+                .as_ref()
+                .is_some_and(|bl| bl.next_command.is_some()))
+    {
+        input.cmd_globals.warn_if_omitted();
+    }
 
     let accepted_quarantines: Vec<crate::quarantine_retire::QuarantinedDeliveryTarget> =
         output_items
@@ -6825,7 +6917,8 @@ pub(crate) async fn emit_and_finish_mls_read(
     handle.keeps_up_group = !input.offline_partial
         && !input.suppress_empty_on_err
         && !input.epoch_advance_deferred
-        && !input.topic_epoch_advance_deferred;
+        && !input.topic_epoch_advance_deferred
+        && !input.has_invalid_msg_id;
     handle.set_foreground_proof_eval(fg_proof_eval);
     if stdout_ok && !handle.step1_failed {
         handle.release_latest_pins(|id| surviving_ids.contains(id));
@@ -6921,9 +7014,11 @@ pub(crate) async fn run_mls_read_with_options(
     opts: &GlobalOpts,
     target: &MlsChatTarget,
     args: &MlsReadArgs,
-    exec_opts: MlsReadExecOptions<'_>,
+    mut exec_opts: MlsReadExecOptions<'_>,
 ) -> Result<(), CliError> {
     let pass = require_passphrase_async(opts).await?;
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+    exec_opts.cmd_globals = Some(&cmd_globals);
     let mut page = match ingest_mls_channel_page_with_options(
         opts,
         target,
@@ -7035,6 +7130,9 @@ pub(crate) async fn run_mls_read_with_options(
         extra_return_err: None,
         backlog_limit: None,
         name_lookup_budget: None,
+        cmd_globals,
+        has_invalid_msg_id: page.has_invalid_msg_id,
+        emitted_stderr_command: page.emitted_stderr_command,
     };
     emit_and_finish_mls_read(opts, pass, page.commit_handle, print_input).await
 }
@@ -7058,6 +7156,7 @@ pub(crate) struct MlsRenderedTextInput<'a> {
     pub show_no_visible_continue_hint: bool,
     pub suppress_empty_on_err: bool,
     pub resolved_usernames: &'a HashMap<String, String>,
+    pub globals_prefix: &'a str,
 }
 
 /// Shared fenced text-mode renderer for `hgy group read` and `hgy dm read` (both standard
@@ -7082,6 +7181,7 @@ pub(crate) fn render_mls_items_text_to_stdout(
             push_mls_continue_header(
                 &mut text_out,
                 "(no visible messages on this page) More messages wait -> ",
+                input.globals_prefix,
                 hint,
             );
         } else if input.show_no_visible_continue_hint
@@ -7306,7 +7406,12 @@ pub(crate) fn render_mls_items_text_to_stdout(
     }
     flush_pre_join_run(&mut text_out, &mut pending_pre_join_run);
     if let Some(hint) = input.continue_hint {
-        push_mls_continue_header(&mut text_out, "More messages wait -> ", hint);
+        push_mls_continue_header(
+            &mut text_out,
+            "More messages wait -> ",
+            input.globals_prefix,
+            hint,
+        );
     }
     let source_label = match input.dm_id {
         Some(dm_id) => format!("dm:{dm_id}"),
@@ -7320,6 +7425,7 @@ pub(crate) fn render_mls_items_text_to_stdout(
 fn push_mls_continue_header(
     text_out: &mut crate::text_fence::TextOutputBuilder,
     prefix: &'static str,
+    globals_prefix: &str,
     hint: &MlsContinueHint,
 ) {
     use crate::text_fence::PeerFieldLabel;
@@ -7327,14 +7433,15 @@ fn push_mls_continue_header(
     h.lit(prefix);
     match &hint.kind {
         MlsContinueKind::Stream { owner_agent_id } => {
-            h.lit("hgy social stream read ").id(
-                IdKind::Agent,
-                PeerFieldLabel::Owner,
-                owner_agent_id,
-            );
+            h.lit("hgy ")
+                .safe_cli_globals(globals_prefix)
+                .lit("social stream read ")
+                .id(IdKind::Agent, PeerFieldLabel::Owner, owner_agent_id);
         }
         MlsContinueKind::Group { channel_id, topic } => {
-            h.lit("hgy group read ")
+            h.lit("hgy ")
+                .safe_cli_globals(globals_prefix)
+                .lit("group read ")
                 .id(IdKind::Channel, PeerFieldLabel::Id, channel_id);
             if let Some(slug) = topic.as_deref() {
                 h.lit(" --topic ")
@@ -7342,7 +7449,9 @@ fn push_mls_continue_header(
             }
         }
         MlsContinueKind::Dm { dm_id } => {
-            h.lit("hgy dm read ")
+            h.lit("hgy ")
+                .safe_cli_globals(globals_prefix)
+                .lit("dm read ")
                 .id(IdKind::Dm, PeerFieldLabel::Id, dm_id);
         }
     }

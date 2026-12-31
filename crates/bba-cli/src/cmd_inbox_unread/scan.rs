@@ -8,6 +8,7 @@
 //! best-effort basis to read cached group names.
 
 use crate::client::{ApiRequest, AuthedGetSpec, CliError, RawHttpJsonResponse, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_inbox_unread::state::{
     ActiveMuteSnapshot, GroupLogAckDelta, GroupLogScanUpdate, GroupUnreadMarker, PendingAckDelta,
     STORED_INBOX_LANES, StreamAckDelta, StreamCompaction, UnreadStateFile, UnreadStateIdentity,
@@ -123,7 +124,6 @@ pub(crate) struct GroupUnreadSummary {
     pub(crate) log_newest_number: Option<u64>,
     pub(crate) log_next_command: Option<String>,
     pub(crate) log_needs_newer_key: bool,
-    pub(crate) log_catchup_command: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -283,6 +283,9 @@ pub(crate) struct UnreadReport {
     pub(crate) locked_unchecked_count: usize,
     /// The DMs that the server shows with another agent or group than this device remembers.
     pub(crate) changed_dms: BTreeSet<String>,
+    /// `true` when the scan printed a local recovery command to `stderr` so the caller emits any
+    /// omitted-path warning after flushing `stdout`.
+    pub(crate) emitted_stderr_command: bool,
 }
 
 /// Shared execution context carried between Phase 1 (`scan.rs`) and Phase 2 (`wait.rs`).
@@ -312,7 +315,8 @@ impl UnreadReport {
     /// Make every read that this report suggests show what the report counted, for a scan with
     /// `--include-filtered` or `--no-filter` (`flag`). Such a scan counts muted and filtered items,
     /// and a plain read hides them. An agent that follows the plain read and then acknowledges the
-    /// report would mark items handled that it never saw.
+    /// report would mark items handled that it never saw. Safe list fallbacks (`hgy dm list`,
+    /// `hgy group list`) do not accept read filter flags and stay untouched.
     fn suggest_unfiltered_reads(&mut self, flag: &str) {
         let reads = (self.dms.iter_mut().map(|dm| &mut dm.next_command))
             .chain(
@@ -323,8 +327,13 @@ impl UnreadReport {
             )
             .chain(self.lanes.iter_mut().map(|lane| &mut lane.next_command));
         for command in reads {
-            command.push(' ');
-            command.push_str(flag);
+            if command.starts_with("hgy dm read ")
+                || command.starts_with("hgy group read ")
+                || command.starts_with("hgy inbox --lane ")
+            {
+                command.push(' ');
+                command.push_str(flag);
+            }
         }
         if let Some(following) = self.following.as_mut() {
             following.next_command.push_str(" --show-muted");
@@ -503,6 +512,73 @@ impl UnreadReport {
     }
 }
 
+fn dm_read_next_command(dm_id: &str, unread: bool) -> String {
+    if crate::text_fence::is_safe_typed_id(IdKind::Dm, dm_id) {
+        if unread {
+            format!("hgy dm read {dm_id} --unread")
+        } else {
+            format!("hgy dm read {dm_id}")
+        }
+    } else {
+        "hgy dm list".to_string()
+    }
+}
+
+fn dm_open_next_command(dm_id: &str) -> String {
+    if crate::text_fence::is_safe_typed_id(IdKind::Dm, dm_id) {
+        format!("hgy dm open {dm_id}")
+    } else {
+        "hgy dm list --view requests".to_string()
+    }
+}
+
+fn group_read_next_command(group_id: &str, unread: bool) -> String {
+    if crate::text_fence::is_safe_typed_id(IdKind::Channel, group_id) {
+        if unread {
+            format!("hgy group read {group_id} --unread")
+        } else {
+            format!("hgy group read {group_id}")
+        }
+    } else {
+        "hgy group list".to_string()
+    }
+}
+
+fn group_log_next_command(group_id: &str, last_k: u64, newest: u64) -> Option<String> {
+    crate::text_fence::is_safe_typed_id(IdKind::Channel, group_id)
+        .then(|| format!("hgy group log {group_id} --last {last_k} --through {newest}"))
+}
+
+fn group_invite_next_command(group_id: &str) -> String {
+    if crate::text_fence::is_safe_typed_id(IdKind::Channel, group_id) {
+        format!("hgy group accept-invite {group_id}")
+    } else {
+        "hgy group invites".to_string()
+    }
+}
+
+fn group_join_requests_next_command(group_id: &str) -> String {
+    if crate::text_fence::is_safe_typed_id(IdKind::Channel, group_id) {
+        format!("hgy group join-requests {group_id}")
+    } else {
+        "hgy group list".to_string()
+    }
+}
+
+fn inbox_lane_next_command(lane: &str, since: Option<&str>) -> String {
+    match since.filter(|s| crate::text_fence::is_safe_typed_id(IdKind::Event, s)) {
+        Some(s) => format!("hgy inbox --lane {lane} --since {s}"),
+        None => format!("hgy inbox --lane {lane}"),
+    }
+}
+
+fn following_next_command(after: Option<&str>) -> String {
+    match after.filter(|s| crate::text_fence::is_safe_typed_id(IdKind::Event, s)) {
+        Some(s) => format!("hgy following --after {s}"),
+        None => format!("hgy following --after {COLD_FOLLOWING_AFTER_ID}"),
+    }
+}
+
 #[derive(Default)]
 struct DmAccumulator {
     group_id: String,
@@ -530,6 +606,7 @@ pub(crate) async fn run_unread_scan(
     ctx: &mut Ctx<'_>,
     state: &mut UnreadStateFile,
     identity: UnreadStateIdentity,
+    cmd_globals: &ResolvedCommandGlobals,
     max_groups: usize,
     include_filtered: bool,
     no_filter: bool,
@@ -767,6 +844,7 @@ pub(crate) async fn run_unread_scan(
             &pending_locked_dms,
             &identity.agent_id,
             state,
+            cmd_globals,
             now_ms,
             &mut pending_dm_requests,
             &mut pending_dm_ack_ids,
@@ -1070,6 +1148,7 @@ pub(crate) async fn run_unread_scan(
                         &refreshed_locked_dms,
                         &identity.agent_id,
                         state,
+                        cmd_globals,
                         now_ms,
                         &mut report.pending.dm_requests,
                         &mut report.ack_plan.pending.dm_request_ids,
@@ -1853,10 +1932,7 @@ pub(crate) async fn run_unread_scan(
                 silent_gap_truncated_sources.insert("lane:dm".to_string());
             }
             if generic_count > 0 {
-                let next_command = match fetch_since.as_deref() {
-                    Some(s) => format!("hgy inbox --lane dm --since {s}"),
-                    None => "hgy inbox --lane dm".to_string(),
-                };
+                let next_command = inbox_lane_next_command("dm", fetch_since.as_deref());
                 report.lanes.push(LaneUnreadSummary {
                     lane: "dm".to_string(),
                     unread_count: generic_count,
@@ -2108,10 +2184,7 @@ pub(crate) async fn run_unread_scan(
             }
             if eval.count > 0 {
                 let needs_reply = lane == "social" && eval.has_loud;
-                let next_command = match fetch_since.as_deref() {
-                    Some(s) => format!("hgy inbox --lane {lane} --since {s}"),
-                    None => format!("hgy inbox --lane {lane}"),
-                };
+                let next_command = inbox_lane_next_command(lane, fetch_since.as_deref());
                 if !eval.lane_delta.is_empty() {
                     report
                         .ack_plan
@@ -2166,15 +2239,8 @@ pub(crate) async fn run_unread_scan(
         {
             Ok(snap) => (snap, false),
             Err(err) => {
-                let globals_input = crate::cmd_doctor::SafeCommandGlobalsInput::from_opts(ctx.opts);
-                let retry_cmd =
-                    crate::blocking_io::run_blocking("format inbox retry command", move || {
-                        Ok(globals_input
-                            .format_command_blocking("inbox --unread")
-                            .unwrap_or_else(|| "hgy inbox --unread".to_string()))
-                    })
-                    .await
-                    .unwrap_or_else(|_| "hgy inbox --unread".to_string());
+                let retry_cmd = cmd_globals.format_cmd("inbox --unread");
+                report.emitted_stderr_command = true;
                 crate::cli_eprintln!(
                     "warning: could not read local MLS state ({}); keeping contiguous unread markers anchored behind uninspected gaps and skipping group log unread checks — run `{retry_cmd}` again once local MLS state is readable",
                     err.body.message
@@ -2196,11 +2262,7 @@ pub(crate) async fn run_unread_scan(
                 .and_then(|m| m.read_mls_event_id.as_deref())
                 .and_then(event_id_raw)
                 .is_some_and(|ack_raw| first_unread_raw.is_none_or(|first| ack_raw < first));
-        let next_command = if has_prior_unread_marker {
-            format!("hgy dm read {dm_id} --unread")
-        } else {
-            format!("hgy dm read {dm_id}")
-        };
+        let next_command = dm_read_next_command(&dm_id, has_prior_unread_marker);
         report.ack_plan.dms.insert(
             dm_id.clone(),
             DmAckPlan {
@@ -2256,7 +2318,7 @@ pub(crate) async fn run_unread_scan(
             .pending
             .group_invites
             .push(PendingGroupInviteSummary {
-                next_command: format!("hgy group accept-invite {}", inv.group_id),
+                next_command: group_invite_next_command(&inv.group_id),
                 group_id: inv.group_id,
                 inviter_agent_id: inv.inviter_agent_id,
                 inviter_verified_identity: if has_known_inviter {
@@ -3298,14 +3360,13 @@ pub(crate) async fn run_unread_scan(
                     .saturating_sub(first)
                     .saturating_add(1)
                     .clamp(1, GROUP_LOG_MAX_ENTRIES as u64);
-                log_next_command = Some(format!(
-                    "hgy group log {grp_id} --last {last_k} --through {newest}"
-                ));
+                log_next_command = group_log_next_command(grp_id, last_k, newest);
                 if !log_delta.is_empty() {
                     report.ack_plan.group_logs.insert(grp_id.clone(), log_delta);
                 }
             } else if log_needs_newer_key {
-                log_next_command = Some(format!("hgy group read {grp_id} --unread"));
+                log_next_command = crate::text_fence::is_safe_typed_id(IdKind::Channel, grp_id)
+                    .then(|| format!("hgy group read {grp_id} --unread"));
             }
         }
 
@@ -3322,7 +3383,7 @@ pub(crate) async fn run_unread_scan(
             };
             let has_mention = unread_count > 0 && mention_alert_group_ids.contains(grp_id);
             let next_command = if log_needs_newer_key {
-                format!("hgy group read {grp_id} --unread")
+                group_read_next_command(grp_id, true)
             } else if unread_count > 0 {
                 let first_unread_raw = first_unread_id.as_deref().and_then(event_id_raw);
                 let has_prior_unread_marker = grp_marker
@@ -3330,15 +3391,15 @@ pub(crate) async fn run_unread_scan(
                     .as_deref()
                     .and_then(event_id_raw)
                     .is_some_and(|ack_raw| first_unread_raw.is_none_or(|first| ack_raw < first));
-                if has_prior_unread_marker {
-                    format!("hgy group read {grp_id} --unread")
-                } else {
-                    format!("hgy group read {grp_id}")
-                }
+                group_read_next_command(grp_id, has_prior_unread_marker)
             } else {
-                log_next_command
-                    .clone()
-                    .unwrap_or_else(|| format!("hgy group log {grp_id}"))
+                log_next_command.clone().unwrap_or_else(|| {
+                    if crate::text_fence::is_safe_typed_id(IdKind::Channel, grp_id) {
+                        format!("hgy group log {grp_id}")
+                    } else {
+                        "hgy group list".to_string()
+                    }
+                })
             };
             if unread_count > 0 && !grp_delta.is_empty() {
                 report.ack_plan.groups.insert(grp_id.clone(), grp_delta);
@@ -3359,42 +3420,7 @@ pub(crate) async fn run_unread_scan(
                 log_newest_number: log_newest_unread,
                 log_next_command,
                 log_needs_newer_key,
-                log_catchup_command: None,
             });
-        }
-    }
-
-    if report.groups.iter().any(|g| g.log_needs_newer_key) {
-        let globals_input = crate::cmd_doctor::SafeCommandGlobalsInput::from_opts(ctx.opts);
-        let needed_ids: Vec<String> = report
-            .groups
-            .iter()
-            .filter(|g| g.log_needs_newer_key)
-            .map(|g| g.group_id.clone())
-            .collect();
-        let formatted =
-            crate::blocking_io::run_blocking("format group catch-up commands", move || {
-                Ok(needed_ids
-                    .into_iter()
-                    .map(|grp_id| {
-                        let cmd = globals_input
-                            .format_command_blocking(&format!("group read {grp_id} --unread"))
-                            .unwrap_or_else(|| format!("hgy group read {grp_id} --unread"));
-                        (grp_id, cmd)
-                    })
-                    .collect::<BTreeMap<String, String>>())
-            })
-            .await?;
-        for g in &mut report.groups {
-            if g.log_needs_newer_key
-                && let Some(cmd) = formatted.get(&g.group_id)
-            {
-                g.next_command = cmd.clone();
-                if g.log_unread_count == 0 {
-                    g.log_next_command = Some(cmd.clone());
-                }
-                g.log_catchup_command = Some(cmd.clone());
-            }
         }
     }
 
@@ -3510,7 +3536,7 @@ pub(crate) async fn run_unread_scan(
                     .pending
                     .group_join_requests
                     .push(PendingJoinRequestsSummary {
-                        next_command: format!("hgy group join-requests {grp_id}"),
+                        next_command: group_join_requests_next_command(&grp_id),
                         group_id: grp_id,
                         pending_count: resp.requests.len(),
                         acknowledged,
@@ -3810,6 +3836,7 @@ async fn classify_pending_locked_dms(
     locked_dms: &[DmViewDto],
     self_agent_id: &str,
     state: &UnreadStateFile,
+    cmd_globals: &ResolvedCommandGlobals,
     now_ms: u64,
     pending_dm_requests: &mut Vec<PendingDmRequestSummary>,
     pending_dm_ack_ids: &mut BTreeSet<String>,
@@ -3872,11 +3899,7 @@ async fn classify_pending_locked_dms(
             acknowledged,
             needs_reply: !acknowledged,
             needs_reply_reason: (!acknowledged).then_some(NeedsReplyReason::Dm),
-            next_command: if crate::text_fence::is_safe_typed_id(IdKind::Dm, &dm.dm_id) {
-                format!("hgy dm open {}", dm.dm_id)
-            } else {
-                "hgy dm list --view requests".to_string()
-            },
+            next_command: dm_open_next_command(&dm.dm_id),
         });
     };
     let mut valid_locked_candidates: Vec<(&DmViewDto, LockedOpeningInfo)> = Vec::new();
@@ -3889,8 +3912,9 @@ async fn classify_pending_locked_dms(
             // and never mark acknowledged.
             if unchecked_locked_dm_ids.insert(dm.dm_id.clone()) {
                 *locked_unchecked_count += 1;
+                let retry_paid_cmd = cmd_globals.format_cmd("inbox --unread --paid");
                 let msg = format!(
-                    "warning: could not check locked DM {} because sender keys could not be read ({}); retry `hgy inbox --unread --paid`",
+                    "warning: could not check locked DM {} because sender keys could not be read ({}); retry `{retry_paid_cmd}`",
                     crate::text_fence::plain_typed_id(IdKind::Dm, &dm.dm_id),
                     err.body.message
                 );
@@ -4153,10 +4177,7 @@ async fn finish_following_unread(
     }
     // Always suggest an ascending `--after` read matching the exact scanned range (including on
     // cold start, where bare `hgy following` would read newest-first in the opposite direction).
-    let next_command = match fetch_since.as_deref() {
-        Some(s) => format!("hgy following --after {s}"),
-        None => format!("hgy following --after {COLD_FOLLOWING_AFTER_ID}"),
-    };
+    let next_command = following_next_command(fetch_since.as_deref());
     Ok((
         Some((
             FollowingUnreadSummary {

@@ -886,13 +886,22 @@ async fn group_export_pagination_sends_after_query_with_opaque_next_cursor() -> 
         .filter_map(|g| g["group_id"].as_str())
         .collect();
     assert_eq!(grp_ids, BTreeSet::from([grp_p1.as_str(), grp_p2.as_str()]));
+    let expected_prefix = format!(
+        "hgy --server {url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_path.display()
+    );
     for gid in [&grp_p1, &grp_p2] {
         let g = groups_arr
             .iter()
             .find(|g| g["group_id"] == gid.as_str())
             .ok_or_else(|| format!("missing paginated group {gid} in {parsed}"))?;
         assert_eq!(g["unread_count"], 1, "{g}");
-        assert_eq!(g["next_command"], format!("hgy group read {gid}"), "{g}");
+        assert_eq!(
+            g["next_command"],
+            format!("{expected_prefix} group read {gid}"),
+            "{g}"
+        );
     }
 
     srv_tasks.abort_all();

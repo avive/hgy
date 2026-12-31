@@ -833,7 +833,7 @@ async fn inbox_unread_paid_lists_three_groups_totals_and_filters_invalid() -> Te
         d["locked"] == true
             && d["next_command"]
                 .as_str()
-                .is_some_and(|c| c.starts_with("hgy dm open dm_"))
+                .is_some_and(|c| c.starts_with(&format!("{expected_prefix} dm open dm_")))
     }));
 
     let unread_txt_out = hgy.output(&["inbox", "--unread"]).await?;

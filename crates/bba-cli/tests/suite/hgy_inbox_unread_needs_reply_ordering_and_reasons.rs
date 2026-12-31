@@ -154,19 +154,25 @@ async fn inbox_unread_orders_needs_you_dm_then_mention_covers_opening_dm_and_avo
     );
     let parsed: Value = serde_json::from_slice(&out_json.stdout)?;
 
+    let expected_prefix = format!(
+        "hgy --server {url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_path.display()
+    );
     // Active opening-only DM MUST surface under `dms` and `needs_reply_items`!
     let dms = parsed["dms"].as_array().ok_or("dms array")?;
     assert!(
         dms.iter().any(|d| d["dm_id"] == opening_dm_id
             && d["unread_count"] == 1
-            && d["next_command"] == format!("hgy dm read {opening_dm_id}")),
+            && d["next_command"] == format!("{expected_prefix} dm read {opening_dm_id}")),
         "opening-only active DM must be reported: {parsed}"
     );
 
     // Codex #8: cold-start `following.next_command` must point to ascending `--after evt_0000000000000`
     // rather than bare descending `hgy following`.
     assert_eq!(
-        parsed["following"]["next_command"], "hgy following --after evt_0000000000000",
+        parsed["following"]["next_command"],
+        format!("{expected_prefix} following --after evt_0000000000000"),
         "cold-start following next_command must use ascending --after cursor: {parsed}"
     );
 
@@ -891,6 +897,11 @@ async fn waived_and_refunded_open_dms_surface_across_both_opening_and_inbox_path
     let v1: Value = serde_json::from_slice(&out1.stdout)?;
     let dms1 = v1["dms"].as_array().ok_or("dms1")?;
     let dm_ids: Vec<&str> = dms1.iter().filter_map(|d| d["dm_id"].as_str()).collect();
+    let expected_prefix = format!(
+        "hgy --server {url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_path.display()
+    );
     for expected in [
         &dm_waived_opening,
         &dm_refunded_opening,
@@ -905,7 +916,7 @@ async fn waived_and_refunded_open_dms_surface_across_both_opening_and_inbox_path
         assert_eq!(entry["needs_reply"], true, "{entry}");
         assert_eq!(
             entry["next_command"],
-            format!("hgy dm read {expected}"),
+            format!("{expected_prefix} dm read {expected}"),
             "{entry}"
         );
     }

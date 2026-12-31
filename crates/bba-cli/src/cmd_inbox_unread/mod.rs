@@ -188,10 +188,14 @@ pub(crate) async fn run_inbox_unread(
     }
     let mut state = loaded.state;
 
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let globals_prefix = cmd_globals.prefix();
+
     let (mut report, mut runtime) = run_unread_scan(
         &mut ctx,
         &mut state,
         identity.clone(),
+        &cmd_globals,
         args.max_groups,
         args.include_filtered,
         args.no_filter,
@@ -206,6 +210,7 @@ pub(crate) async fn run_inbox_unread(
             &mut state,
             &mut runtime,
             &mut report,
+            &cmd_globals,
             args.wait_secs,
         )
         .await?;
@@ -233,9 +238,6 @@ pub(crate) async fn run_inbox_unread(
         );
     }
 
-    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
-    let globals_prefix = cmd_globals.prefix();
-
     // Render and flush stdout cleanly BEFORE writing ANY `last_reported_*` or `read_*` / `acked_*`
     // state to disk (at-least-once guarantee: a broken stdout pipe discards the pending report and
     // pending ack completely so neither `--unread --ack` nor a later standalone `inbox --ack all`
@@ -262,6 +264,10 @@ pub(crate) async fn run_inbox_unread(
         || report.locked_without_valid_payment_count > 0
         || report.locked_unchecked_count > 0
         || !report.scan.silent_gap_truncated_sources.is_empty()
+        || !report.pending.dm_requests.is_empty()
+        || !report.pending.group_invites.is_empty()
+        || !report.pending.group_join_requests.is_empty()
+        || report.emitted_stderr_command
     {
         cmd_globals.warn_if_omitted();
     }
@@ -1284,15 +1290,29 @@ impl<'a> AckTargetRef<'a> {
         )
     }
 
+    fn is_valid_target(&self) -> bool {
+        match self {
+            Self::Dm(id) => crate::text_fence::is_safe_typed_id(IdKind::Dm, id),
+            Self::Group(id) => crate::text_fence::is_safe_typed_id(IdKind::Channel, id),
+            Self::Lane(lane) => state::STORED_INBOX_LANES.contains(lane),
+            Self::Following => true,
+        }
+    }
+
     fn insert_json_fields(
         &self,
         obj: &mut serde_json::Map<String, Value>,
         latest_event_id: Option<&str>,
         globals_prefix: &str,
     ) {
-        let Some(evt) = latest_event_id else {
+        let Some(evt) =
+            latest_event_id.filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Event, id))
+        else {
             return;
         };
+        if !self.is_valid_target() {
+            return;
+        }
         obj.insert("ack_target".into(), json!(self.target_string()));
         obj.insert(
             "ack_command".into(),
@@ -1306,9 +1326,14 @@ impl<'a> AckTargetRef<'a> {
         latest_event_id: Option<&str>,
         globals_prefix: &str,
     ) {
-        let Some(evt) = latest_event_id else {
+        let Some(evt) =
+            latest_event_id.filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Event, id))
+        else {
             return;
         };
+        if !self.is_valid_target() {
+            return;
+        }
         let mut h = out.header();
         h.lit("ack: hgy ")
             .safe_cli_globals(globals_prefix)
@@ -1352,7 +1377,9 @@ fn render_unread_json(
             "needs_reply_reason".into(),
             json!(item.needs_reply_reason.as_str()),
         );
-        obj.insert("next_command".into(), json!(item.next_command));
+        if let Some(cmd) = qualify_next_command(globals_prefix, &item.next_command) {
+            obj.insert("next_command".into(), json!(cmd));
+        }
         if !item.filtered_count_reasons.is_empty() {
             obj.insert("count_may_include_filtered".into(), json!(true));
             obj.insert(
@@ -1412,7 +1439,9 @@ fn render_unread_json(
             if let Some(reason) = dm.needs_reply_reason {
                 obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
             }
-            obj.insert("next_command".into(), json!(dm.next_command));
+            if let Some(cmd) = qualify_next_command(globals_prefix, &dm.next_command) {
+                obj.insert("next_command".into(), json!(cmd));
+            }
             AckTargetRef::Dm(&dm.dm_id).insert_json_fields(
                 &mut obj,
                 dm.latest_event_id.as_deref(),
@@ -1450,7 +1479,9 @@ fn render_unread_json(
         if let Some(reason) = g.needs_reply_reason {
             obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
         }
-        obj.insert("next_command".into(), json!(g.next_command));
+        if let Some(cmd) = qualify_next_command(globals_prefix, &g.next_command) {
+            obj.insert("next_command".into(), json!(cmd));
+        }
         AckTargetRef::Group(&g.group_id).insert_json_fields(
             &mut obj,
             g.latest_event_id.as_deref(),
@@ -1463,25 +1494,30 @@ fn render_unread_json(
             }
             if let Some(newest) = g.log_newest_number {
                 obj.insert("log_newest_number".into(), json!(newest));
-                obj.insert(
-                    "log_ack_target".into(),
-                    json!(format!("log:{}", g.group_id)),
-                );
-                obj.insert(
-                    "log_ack_command".into(),
-                    json!(format!(
-                        "hgy {globals_prefix}inbox --ack log:{} --through {newest}",
-                        g.group_id
-                    )),
-                );
+                if crate::text_fence::is_safe_typed_id(IdKind::Channel, &g.group_id) {
+                    obj.insert(
+                        "log_ack_target".into(),
+                        json!(format!("log:{}", g.group_id)),
+                    );
+                    obj.insert(
+                        "log_ack_command".into(),
+                        json!(format!(
+                            "hgy {globals_prefix}inbox --ack log:{} --through {newest}",
+                            g.group_id
+                        )),
+                    );
+                }
             }
-            if let Some(ref log_cmd) = g.log_next_command {
-                obj.insert("log_next_command".into(), json!(log_cmd));
+            if let Some(ref log_cmd) = g.log_next_command
+                && let Some(qualified) = qualify_next_command(globals_prefix, log_cmd)
+            {
+                obj.insert("log_next_command".into(), json!(qualified));
             }
         } else if g.log_needs_newer_key
             && let Some(ref log_cmd) = g.log_next_command
+            && let Some(qualified) = qualify_next_command(globals_prefix, log_cmd)
         {
-            obj.insert("log_next_command".into(), json!(log_cmd));
+            obj.insert("log_next_command".into(), json!(qualified));
         }
         groups.push(Value::Object(obj));
     }
@@ -1525,7 +1561,9 @@ fn render_unread_json(
         if let Some(reason) = r.needs_reply_reason {
             obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
         }
-        obj.insert("next_command".into(), json!(r.next_command));
+        if let Some(cmd) = qualify_next_command(globals_prefix, &r.next_command) {
+            obj.insert("next_command".into(), json!(cmd));
+        }
         if report.changed_dms.contains(&r.dm_id) {
             obj.insert("key_check".into(), refusal::agent_changed_json());
         }
@@ -1558,7 +1596,9 @@ fn render_unread_json(
             obj.insert("acknowledged".into(), json!(true));
         }
         obj.insert("needs_reply".into(), json!(i.needs_reply));
-        obj.insert("next_command".into(), json!(i.next_command));
+        if let Some(cmd) = qualify_next_command(globals_prefix, &i.next_command) {
+            obj.insert("next_command".into(), json!(cmd));
+        }
         group_invites.push(Value::Object(obj));
     }
 
@@ -1574,7 +1614,9 @@ fn render_unread_json(
                 obj.insert("acknowledged".into(), json!(true));
             }
             obj.insert("needs_reply".into(), json!(j.needs_reply));
-            obj.insert("next_command".into(), json!(j.next_command));
+            if let Some(cmd) = qualify_next_command(globals_prefix, &j.next_command) {
+                obj.insert("next_command".into(), json!(cmd));
+            }
             Value::Object(obj)
         })
         .collect();
@@ -1595,7 +1637,9 @@ fn render_unread_json(
             if let Some(reason) = l.needs_reply_reason {
                 obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
             }
-            obj.insert("next_command".into(), json!(l.next_command));
+            if let Some(cmd) = qualify_next_command(globals_prefix, &l.next_command) {
+                obj.insert("next_command".into(), json!(cmd));
+            }
             if !l.filtered_count_reasons.is_empty() {
                 obj.insert("count_may_include_filtered".into(), json!(true));
                 obj.insert(
@@ -1620,7 +1664,9 @@ fn render_unread_json(
         }
         obj.insert("has_more".into(), json!(f.has_more));
         obj.insert("needs_reply".into(), json!(f.needs_reply));
-        obj.insert("next_command".into(), json!(f.next_command));
+        if let Some(cmd) = qualify_next_command(globals_prefix, &f.next_command) {
+            obj.insert("next_command".into(), json!(cmd));
+        }
         AckTargetRef::Following.insert_json_fields(
             &mut obj,
             f.latest_event_id.as_deref(),
@@ -1749,7 +1795,11 @@ fn push_page_limit_note(
     h.finish();
 }
 
-fn push_acked_pending_section(out: &mut TextOutputBuilder, report: &UnreadReport) {
+fn push_acked_pending_section(
+    out: &mut TextOutputBuilder,
+    report: &UnreadReport,
+    globals_prefix: &str,
+) {
     let pending = &report.pending;
     let acked_dms: Vec<_> = pending
         .dm_requests
@@ -1790,7 +1840,7 @@ fn push_acked_pending_section(out: &mut TextOutputBuilder, report: &UnreadReport
             h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
         }
         h.lit(" -> ");
-        push_next_command(&mut h, &req.next_command);
+        push_next_command(&mut h, globals_prefix, &req.next_command);
         h.finish();
         drop(h);
         if report.changed_dms.contains(&req.dm_id) {
@@ -1812,7 +1862,7 @@ fn push_acked_pending_section(out: &mut TextOutputBuilder, report: &UnreadReport
             }
         }
         h.lit(" -> ");
-        push_next_command(&mut h, &inv.next_command);
+        push_next_command(&mut h, globals_prefix, &inv.next_command);
         h.finish();
     }
     for jr in acked_jrs {
@@ -1822,7 +1872,7 @@ fn push_acked_pending_section(out: &mut TextOutputBuilder, report: &UnreadReport
             .lit(" | ")
             .usize(jr.pending_count)
             .lit(" pending -> ");
-        push_next_command(&mut h, &jr.next_command);
+        push_next_command(&mut h, globals_prefix, &jr.next_command);
         h.finish();
     }
 }
@@ -1899,7 +1949,7 @@ fn render_unread_text(
         if report.locked_unchecked_count == 0 {
             out.push_label("Nothing new.");
         }
-        push_acked_pending_section(&mut out, report);
+        push_acked_pending_section(&mut out, report, globals_prefix);
         push_locked_unchecked_line(&mut out, report.locked_unchecked_count, globals_prefix);
         push_locked_without_valid_payment_line(
             &mut out,
@@ -1962,16 +2012,7 @@ fn render_unread_text(
                     .lit(")");
             }
             h.lit(" -> ");
-            if item.kind == "group"
-                && report
-                    .groups
-                    .iter()
-                    .any(|g| g.group_id == item.id && g.log_needs_newer_key)
-            {
-                h.own_command(&item.next_command);
-            } else {
-                push_next_command(&mut h, &item.next_command);
-            }
+            push_next_command(&mut h, globals_prefix, &item.next_command);
             h.finish();
             drop(h);
             if let Some(ref name) = item.name_raw {
@@ -2033,11 +2074,7 @@ fn render_unread_text(
                         .lit(")");
                 }
                 h.lit(" -> ");
-                if g.log_needs_newer_key {
-                    h.own_command(&g.next_command);
-                } else {
-                    push_next_command(&mut h, &g.next_command);
-                }
+                push_next_command(&mut h, globals_prefix, &g.next_command);
                 h.finish();
                 drop(h);
                 if let Some(ref name) = g.name_raw {
@@ -2061,7 +2098,7 @@ fn render_unread_text(
                 h.lit("log: ").usize(g.log_unread_count).lit(" new");
                 if let Some(ref log_cmd) = g.log_next_command {
                     h.lit(" -> ");
-                    push_next_command(&mut h, log_cmd);
+                    push_next_command(&mut h, globals_prefix, log_cmd);
                 }
                 h.finish();
                 drop(h);
@@ -2073,6 +2110,7 @@ fn render_unread_text(
                 }
                 if !report.acked
                     && let Some(newest) = g.log_newest_number
+                    && crate::text_fence::is_safe_typed_id(IdKind::Channel, &g.group_id)
                 {
                     push_log_ack_text_line(&mut out, &g.group_id, newest, globals_prefix);
                 }
@@ -2085,14 +2123,16 @@ fn render_unread_text(
                         .lit(" | ");
                 }
                 h.lit("log: newer entries need group key -> ");
-                if let Some(ref cmd) = g.log_catchup_command {
-                    h.own_command(cmd);
-                } else {
+                if crate::text_fence::is_safe_typed_id(IdKind::Channel, &g.group_id) {
                     h.lit("hgy ")
                         .safe_cli_globals(globals_prefix)
                         .lit("group read ")
                         .id(IdKind::Channel, PeerFieldLabel::Id, &g.group_id)
                         .lit(" --unread");
+                } else {
+                    h.lit("hgy ")
+                        .safe_cli_globals(globals_prefix)
+                        .lit("group list");
                 }
                 h.finish();
                 drop(h);
@@ -2126,7 +2166,7 @@ fn render_unread_text(
                 }
             }
             h.lit(" -> ");
-            push_next_command(&mut h, &inv.next_command);
+            push_next_command(&mut h, globals_prefix, &inv.next_command);
             h.finish();
         }
         for jr in unacked_jrs {
@@ -2136,7 +2176,7 @@ fn render_unread_text(
                 .lit(" | ")
                 .usize(jr.pending_count)
                 .lit(" pending -> ");
-            push_next_command(&mut h, &jr.next_command);
+            push_next_command(&mut h, globals_prefix, &jr.next_command);
             h.finish();
         }
         for l in other_lanes {
@@ -2149,7 +2189,7 @@ fn render_unread_text(
                     .lit(")");
             }
             h.lit(" -> ");
-            push_next_command(&mut h, &l.next_command);
+            push_next_command(&mut h, globals_prefix, &l.next_command);
             h.finish();
             drop(h);
             if !report.acked {
@@ -2169,7 +2209,7 @@ fn render_unread_text(
                     .lit(")");
             }
             h.lit(" -> ");
-            push_next_command(&mut h, &f.next_command);
+            push_next_command(&mut h, globals_prefix, &f.next_command);
             h.finish();
             drop(h);
             if !report.acked {
@@ -2182,7 +2222,7 @@ fn render_unread_text(
         }
     }
 
-    push_acked_pending_section(&mut out, report);
+    push_acked_pending_section(&mut out, report, globals_prefix);
     push_locked_unchecked_line(&mut out, report.locked_unchecked_count, globals_prefix);
     push_locked_without_valid_payment_line(
         &mut out,
@@ -2245,10 +2285,80 @@ fn push_log_ack_text_line(
     h.finish();
 }
 
-fn push_next_command(h: &mut crate::text_fence::HeaderLine<'_>, cmd: &str) {
-    // `next_command` is constructed solely from trusted CLI verbs, numeric limits, and validated
-    // typed IDs.
-    for (idx, tok) in cmd.split(' ').enumerate() {
+/// Validate every bare inbox-unread command's verb, flags, and expected typed ID kind before
+/// emitting it in JSON, refusing any wrong-kind or unvalidated server ID.
+fn is_valid_bare_inbox_command(bare_cmd: &str) -> bool {
+    let Some(tail) = bare_cmd.strip_prefix("hgy ") else {
+        return false;
+    };
+    let mut toks: Vec<&str> = tail.split(' ').collect();
+    if toks
+        .last()
+        .is_some_and(|t| matches!(*t, "--include-filtered" | "--no-filter"))
+    {
+        let allows_filter = matches!(
+            toks.as_slice(),
+            ["dm", "read", ..] | ["group", "read", ..] | ["inbox", "--lane", ..]
+        );
+        if !allows_filter {
+            return false;
+        }
+        toks.pop();
+    }
+    match toks.as_slice() {
+        ["dm", "list"] | ["dm", "list", "--view", "requests"] => true,
+        ["dm", "read", id] | ["dm", "read", id, "--unread"] | ["dm", "open", id] => {
+            crate::text_fence::is_safe_typed_id(IdKind::Dm, id)
+        }
+        ["group", "list"] | ["group", "invites"] => true,
+        ["group", "read", id]
+        | ["group", "read", id, "--unread"]
+        | ["group", "log", id]
+        | ["group", "accept-invite", id]
+        | ["group", "join-requests", id] => {
+            crate::text_fence::is_safe_typed_id(IdKind::Channel, id)
+        }
+        ["group", "log", id, "--last", last_k, "--through", through] => {
+            crate::text_fence::is_safe_typed_id(IdKind::Channel, id)
+                && last_k.parse::<u64>().is_ok()
+                && through.parse::<u64>().is_ok()
+        }
+        ["inbox", "--lane", lane] => state::STORED_INBOX_LANES.contains(lane),
+        ["inbox", "--lane", lane, "--since", evt] => {
+            state::STORED_INBOX_LANES.contains(lane)
+                && crate::text_fence::is_safe_typed_id(IdKind::Event, evt)
+        }
+        ["following", "--after", evt] | ["following", "--after", evt, "--show-muted"] => {
+            crate::text_fence::is_safe_typed_id(IdKind::Event, evt)
+        }
+        _ => false,
+    }
+}
+
+fn qualify_next_command(globals_prefix: &str, bare_cmd: &str) -> Option<String> {
+    if !is_valid_bare_inbox_command(bare_cmd) {
+        return None;
+    }
+    if globals_prefix.is_empty() {
+        return Some(bare_cmd.to_string());
+    }
+    bare_cmd
+        .strip_prefix("hgy ")
+        .map(|tail| format!("hgy {globals_prefix}{tail}"))
+}
+
+fn push_next_command(h: &mut crate::text_fence::HeaderLine<'_>, globals_prefix: &str, cmd: &str) {
+    // `cmd` is a bare local command constructed solely from trusted CLI verbs, numeric limits,
+    // and validated typed IDs. Render the trusted caller prefix separately via `safe_cli_globals`
+    // so paths with spaces never pass through the space-splitting token validator while every
+    // typed ID in the tail still goes through `any_id`.
+    let tail = if let Some(rest) = cmd.strip_prefix("hgy ") {
+        h.lit("hgy ").safe_cli_globals(globals_prefix);
+        rest
+    } else {
+        cmd
+    };
+    for (idx, tok) in tail.split(' ').enumerate() {
         if idx > 0 {
             h.lit(" ");
         }
@@ -2282,6 +2392,9 @@ fn push_next_command(h: &mut crate::text_fence::HeaderLine<'_>, cmd: &str) {
             }
             "list" => {
                 h.lit("list");
+            }
+            "invites" => {
+                h.lit("invites");
             }
             "accept-invite" => {
                 h.lit("accept-invite");

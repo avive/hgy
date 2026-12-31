@@ -738,6 +738,10 @@ impl HeaderLine<'_> {
 
     /// Append a locally formatted `hgy` command built strictly from the caller's own safe global
     /// flags (`SafeCommandGlobalsInput`) and validated typed IDs (never peer-written text).
+    #[allow(
+        dead_code,
+        reason = "available for pre-validated local command headers"
+    )]
     pub(crate) fn own_command(&mut self, cmd: &str) -> &mut Self {
         self.line.push_str(cmd);
         self

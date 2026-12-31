@@ -269,6 +269,10 @@ pub(crate) enum BundleStanding {
 
 /// Pack a new state bundle. The agent fills in the path.
 pub(crate) const PACK_BUNDLE: &str = "hgy bundle pack --out <path>";
+/// Bare command tail for packing a state bundle, kept as data until rendered with caller globals.
+pub(crate) const PACK_BUNDLE_TAIL: &str = "bundle pack --out <path>";
+/// Bare command tail for unpacking a state bundle, kept as data until rendered with caller globals.
+pub(crate) const UNPACK_BUNDLE_TAIL: &str = "bundle unpack --in <path>";
 
 impl BundleStanding {
     /// What the agent does so that a commit of the group goes out, as commands in the order in which

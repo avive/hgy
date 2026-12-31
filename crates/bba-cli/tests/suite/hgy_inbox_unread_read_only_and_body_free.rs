@@ -184,9 +184,14 @@ async fn inbox_unread_surfaces_all_counts_never_prints_bodies_and_is_idempotent(
     assert_eq!(v1["dms"][0]["dm_id"], dm_id, "{v1}");
     assert_eq!(v1["dms"][0]["unread_count"], 2, "{v1}");
     assert_eq!(v1["dms"][0]["latest_event_id"], dm_evt_2, "{v1}");
+    let expected_prefix = format!(
+        "hgy --server {url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_path.display()
+    );
     assert_eq!(
         v1["dms"][0]["next_command"],
-        format!("hgy dm read {dm_id}"),
+        format!("{expected_prefix} dm read {dm_id}"),
         "{v1}"
     );
     assert_eq!(
@@ -249,13 +254,20 @@ async fn inbox_unread_surfaces_all_counts_never_prints_bodies_and_is_idempotent(
         "alert body leaked in text: {txt}"
     );
     assert_eq!(txt.matches("<bba-untrusted-data ").count(), 1, "{txt}");
-    assert!(txt.contains(&format!("hgy dm read {dm_id}")), "{txt}");
     assert!(
-        txt.contains(&format!("hgy group accept-invite {invite_grp_id}")),
+        txt.contains(&format!("{expected_prefix} dm read {dm_id}")),
         "{txt}"
     );
     assert!(
-        txt.contains(&format!("hgy group join-requests {owned_grp_id}")),
+        txt.contains(&format!(
+            "{expected_prefix} group accept-invite {invite_grp_id}"
+        )),
+        "{txt}"
+    );
+    assert!(
+        txt.contains(&format!(
+            "{expected_prefix} group join-requests {owned_grp_id}"
+        )),
         "{txt}"
     );
 

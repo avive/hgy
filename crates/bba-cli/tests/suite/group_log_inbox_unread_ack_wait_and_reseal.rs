@@ -187,7 +187,7 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
     );
     assert!(
         text.contains(&format!(
-            "group {grp_1} | log: 2 new -> hgy group log {grp_1} --last 3 --through 4"
+            "group {grp_1} | log: 2 new -> {expected_prefix} group log {grp_1} --last 3 --through 4"
         )),
         "missing grp_1 log summary in text:\n{text}"
     );
@@ -201,7 +201,7 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
         text.contains("## Needs you")
             && text.contains(&format!("mention | {grp_2}"))
             && text.contains(&format!(
-                "group {grp_2} | log: 2 new -> hgy group log {grp_2} --last 2 --through 11"
+                "group {grp_2} | log: 2 new -> {expected_prefix} group log {grp_2} --last 2 --through 11"
             ))
             && text.contains(&format!(
                 "ack: {expected_prefix} inbox --ack log:{grp_2} --through 11"
@@ -235,12 +235,12 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
     assert_eq!(g1["log_newest_number"], 4, "{g1}");
     assert_eq!(
         g1["log_next_command"],
-        format!("hgy group log {grp_1} --last 3 --through 4"),
+        format!("{expected_prefix} group log {grp_1} --last 3 --through 4"),
         "{g1}"
     );
     assert_eq!(
         g1["next_command"],
-        format!("hgy group log {grp_1} --last 3 --through 4"),
+        format!("{expected_prefix} group log {grp_1} --last 3 --through 4"),
         "{g1}"
     );
     assert_eq!(g1["log_ack_target"], format!("log:{grp_1}"), "{g1}");
@@ -262,7 +262,7 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
     assert_eq!(g2["log_newest_number"], 11, "{g2}");
     assert_eq!(
         g2["log_next_command"],
-        format!("hgy group log {grp_2} --last 2 --through 11"),
+        format!("{expected_prefix} group log {grp_2} --last 2 --through 11"),
         "{g2}"
     );
 
@@ -297,12 +297,12 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
         );
         assert_eq!(
             gf1["log_next_command"],
-            format!("hgy group log {grp_1} --last 3 --through 4"),
+            format!("{expected_prefix} group log {grp_1} --last 3 --through 4"),
             "must not append {flag} to group log: {gf1}"
         );
         assert_eq!(
             gf1["next_command"],
-            format!("hgy group log {grp_1} --last 3 --through 4"),
+            format!("{expected_prefix} group log {grp_1} --last 3 --through 4"),
             "must not append {flag} to log-only group next_command: {gf1}"
         );
     }
@@ -403,7 +403,7 @@ async fn group_log_inbox_unread_counts_filters_commands_json_and_acks() -> TestR
     assert_eq!(g1_after["log_newest_number"], 4, "{g1_after}");
     assert_eq!(
         g1_after["log_next_command"],
-        format!("hgy group log {grp_1} --last 1 --through 4"),
+        format!("{expected_prefix} group log {grp_1} --last 1 --through 4"),
         "{g1_after}"
     );
 
@@ -666,9 +666,14 @@ async fn group_log_inbox_unread_skips_unreadable_older_epoch_counts_local_cache_
     assert_eq!(g1["log_unread_count"], 2, "{g1}");
     assert_eq!(g1["log_first_unread_number"], 2, "{g1}");
     assert_eq!(g1["log_newest_number"], 3, "{g1}");
+    let expected_prefix1 = format!(
+        "hgy --server {url1} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_path.display()
+    );
     assert_eq!(
         g1["log_next_command"],
-        format!("hgy group log {grp_id} --last 2 --through 3"),
+        format!("{expected_prefix1} group log {grp_id} --last 2 --through 3"),
         "{g1}"
     );
 
@@ -779,15 +784,15 @@ async fn group_log_inbox_unread_skips_unreadable_older_epoch_counts_local_cache_
     assert_eq!(gr["log_unread_count"], 1, "{gr}");
     assert_eq!(gr["log_first_unread_number"], 1, "{gr}");
     assert_eq!(gr["log_newest_number"], 1, "{gr}");
-    assert_eq!(
-        gr["log_next_command"],
-        format!("hgy group log {grp_id} --last 1 --through 1"),
-        "--last/--through must pin strictly to resurfaced #1: {gr}"
-    );
     let expected_prefix2 = format!(
         "hgy --server {url2} --keystore {} --passphrase-file {}",
         ks2_path.display(),
         pass2_path.display()
+    );
+    assert_eq!(
+        gr["log_next_command"],
+        format!("{expected_prefix2} group log {grp_id} --last 1 --through 1"),
+        "--last/--through must pin strictly to resurfaced #1: {gr}"
     );
     assert_eq!(
         gr["log_ack_command"],
@@ -979,9 +984,14 @@ async fn group_log_inbox_unread_paginates_beyond_200_log_entries() -> TestResult
     assert_eq!(g["log_first_unread_number"], 1, "{g}");
     assert_eq!(g["log_newest_number"], 215, "{g}");
     assert_eq!(g["has_more"], false, "{g}");
+    let expected_prefix = format!(
+        "hgy --server {url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_path.display()
+    );
     assert_eq!(
         g["log_next_command"],
-        format!("hgy group log {grp_id} --last 215 --through 215"),
+        format!("{expected_prefix} group log {grp_id} --last 215 --through 215"),
         "{g}"
     );
     let reqs = srv.drain_requests();

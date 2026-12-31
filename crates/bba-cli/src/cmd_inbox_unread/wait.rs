@@ -8,6 +8,7 @@
 //! 3-reconnect budget.
 
 use crate::client::CliError;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_inbox_unread::scan::{UnreadReport, UnreadScanRuntime, run_unread_scan};
 use crate::cmd_inbox_unread::state::{
     STORED_INBOX_LANES, UnreadStateFile, event_id_raw, pick_higher_event_id,
@@ -112,6 +113,7 @@ pub(crate) async fn run_unread_wait(
     state: &mut UnreadStateFile,
     runtime: &mut UnreadScanRuntime,
     report: &mut UnreadReport,
+    cmd_globals: &ResolvedCommandGlobals,
     wait_secs: u64,
 ) -> Result<(), CliError> {
     if report.has_new || wait_secs == 0 {
@@ -368,6 +370,7 @@ pub(crate) async fn run_unread_wait(
                     ctx,
                     state,
                     runtime.identity.clone(),
+                    cmd_globals,
                     runtime.max_groups,
                     runtime.include_filtered,
                     runtime.no_filter,
@@ -432,6 +435,7 @@ pub(crate) async fn run_unread_wait(
                 ctx,
                 state,
                 runtime.identity.clone(),
+                cmd_globals,
                 runtime.max_groups,
                 runtime.include_filtered,
                 runtime.no_filter,

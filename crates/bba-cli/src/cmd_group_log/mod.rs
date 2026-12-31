@@ -19,6 +19,7 @@ use crate::client::{ApiRequest, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_channel::{
     sanitize_single_line_warning, set_channel_arg, set_channel_arg_with_hint,
 };
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::{
     apply_post_decrypt_hook, enforce_pre_send_hook, load_post_decrypt_config_async, now_unix_ms,
@@ -212,6 +213,7 @@ async fn cmd_group_log_read(
     let requested_last = last_flag.map(|(_, n)| n);
 
     let post_decrypt_cfg = load_post_decrypt_config_async(opts).await?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut ctx = Ctx::open_async(opts).await?;
     let self_agent_id = ctx
         .ks
@@ -224,18 +226,20 @@ async fn cmd_group_log_read(
 
     let bundle_managed = session.has_state_bundle().await?;
     let mut group = if bundle_managed {
-        session
-            .load_channel_group_async(&channel_id)
-            .await?
-            .ok_or_else(|| {
-                CliError::local(
+        match session.load_channel_group_async(&channel_id).await? {
+            Some(grp) => grp,
+            None => {
+                cmd_globals.warn_if_omitted();
+                return Err(CliError::local(
                     ErrorCode::NotFound,
                     format!("this device has no local MLS state for group `{channel_id}`"),
                 )
                 .with_hint(format!(
-                    "join or read the group first with `hgy group read {channel_id} --unread`"
-                ))
-            })?
+                    "join or read the group first with `{}`",
+                    cmd_globals.format_cmd(&format!("group read {channel_id} --unread"))
+                )));
+            }
+        }
     } else {
         let (grp, _sync_rep) = session
             .ensure_channel_group_with_policy(
@@ -558,14 +562,13 @@ async fn cmd_group_log_read(
     let json_output = opts.json_output;
     let unsafe_raw = opts.unsafe_raw;
     let render_channel_id = channel_id.clone();
-    let globals_input = crate::cmd_doctor::SafeCommandGlobalsInput::from_opts(opts);
+    let has_future_epoch = rendered_entries
+        .iter()
+        .any(|entry| matches!(entry.kind, RenderedLogEntryKind::FutureEpoch(_)));
+    let future_epoch_read_cmd = bundle_managed
+        .then(|| cmd_globals.format_cmd(&format!("group read {channel_id} --unread")));
     let rendered = run_blocking("render group log output", move || {
         let channel_id = render_channel_id;
-        let future_epoch_read_cmd = bundle_managed.then(|| {
-            globals_input
-                .format_command_blocking(&format!("group read {channel_id} --unread"))
-                .unwrap_or_else(|| format!("hgy group read {channel_id} --unread"))
-        });
         if json_output {
             let entries_json: Vec<Value> = rendered_entries
                 .iter()
@@ -742,6 +745,9 @@ async fn cmd_group_log_read(
     .await?;
     println!("{rendered}");
     let _ = std::io::stdout().flush();
+    if bundle_managed && has_future_epoch {
+        cmd_globals.warn_if_omitted();
+    }
 
     // Send repairs strictly AFTER stdout printed and flushed `not verified · hg says @<who>
     // sealed this entry last`, because the repair replaces `sealed_by_device_id` with this device.

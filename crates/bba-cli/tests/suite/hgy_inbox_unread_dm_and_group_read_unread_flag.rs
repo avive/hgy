@@ -602,15 +602,20 @@ async fn inbox_unread_next_commands_use_pre_ack_since_cursor_never_unread_flag()
     assert!(out.status.success());
     let v: Value = serde_json::from_slice(&out.stdout)?;
     assert_eq!(v["acked"], true, "{v}");
+    let expected_prefix = format!(
+        "hgy --server {url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_path.display()
+    );
     assert_eq!(
         v["dms"][0]["next_command"],
-        format!("hgy dm read {dm_id} --unread"),
-        "F53: DM next_command with prior marker must point to `hgy dm read <dm_id> --unread`: {v}"
+        format!("{expected_prefix} dm read {dm_id} --unread"),
+        "F53: DM next_command with prior marker must point to `{expected_prefix} dm read <dm_id> --unread`: {v}"
     );
     assert_eq!(
         v["groups"][0]["next_command"],
-        format!("hgy group read {grp_id} --unread"),
-        "F53: Group next_command with prior marker must point to `hgy group read <grp_id> --unread`: {v}"
+        format!("{expected_prefix} group read {grp_id} --unread"),
+        "F53: Group next_command with prior marker must point to `{expected_prefix} group read <grp_id> --unread`: {v}"
     );
 
     srv.shutdown().await;
@@ -850,9 +855,14 @@ async fn unrelated_pending_dm_request_does_not_freeze_established_dm_cursor_acro
     assert_eq!(v4["dms"][0]["dm_id"], dm_alice, "{v4}");
     assert_eq!(v4["dms"][0]["unread_count"], 1, "{v4}");
     assert_eq!(v4["dms"][0]["latest_event_id"], msg_51, "{v4}");
+    let expected_prefix4 = format!(
+        "hgy --server {url4} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_path.display()
+    );
     assert_eq!(
         v4["dms"][0]["next_command"],
-        format!("hgy dm read {dm_alice} --unread"),
+        format!("{expected_prefix4} dm read {dm_alice} --unread"),
         "F53: DM next_command with prior marker uses --unread: {v4}"
     );
 
