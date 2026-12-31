@@ -100,10 +100,14 @@ impl InviteChecks {
 
     /// Put into the JSON of an invite what the check says, in place of the statement itself. The line
     /// for an invite that isn't good comes back. It stands in place of the accept command.
+    ///
+    /// `cmd_globals` holds the caller's options for the command in that line. A text that a hook gets
+    /// takes the default, which is none.
     pub(crate) async fn replace_statement(
         &mut self,
         ctx: &mut Ctx<'_>,
         invite: &mut Map<String, Value>,
+        cmd_globals: &ResolvedCommandGlobals,
     ) -> Result<Option<String>, CliError> {
         let statement: Option<SenderProofDto> = invite
             .remove("sender_proof")
@@ -120,8 +124,8 @@ impl InviteChecks {
         // What the server wrote under these names is not this device's own word.
         invite.remove("sender_check");
         invite.remove("hint");
-        check.insert_invite_json(invite, inviter);
-        Ok(check.invite_line(inviter))
+        check.insert_invite_json(invite, inviter, cmd_globals);
+        Ok(check.invite_line(inviter, cmd_globals))
     }
 
     async fn group_owner(
@@ -632,16 +636,20 @@ pub(crate) async fn remember_owner_before_payment(
         ));
     }
     if remembered_first_time {
-        print_group_owner_first_seen(group_id, owner.agent_id);
+        print_group_owner_first_seen(ctx.opts, group_id, owner.agent_id).await;
     }
     Ok(())
 }
 
-fn print_group_owner_first_seen(group_id: u64, owner_agent_id: u64) {
+async fn print_group_owner_first_seen(opts: &GlobalOpts, group_id: u64, owner_agent_id: u64) {
     let group = format_typed_id(IdKind::Channel, group_id);
     let owner = format_typed_id(IdKind::Agent, owner_agent_id);
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+        .await
+        .unwrap_or_default();
+    let show_cmd = cmd_globals.format_cmd(&format!("keys show {owner}"));
     let line = format!(
-        "Remembered `{owner}` as the group owner of `{group}` from what hg showed. This device had no earlier owner to compare with. Run `hgy keys show {owner}` to check its key code."
+        "Remembered `{owner}` as the group owner of `{group}` from what hg showed. This device had no earlier owner to compare with. Run `{show_cmd}` to check its key code."
     );
     emit_structured(
         StderrLevel::Info,
@@ -650,6 +658,7 @@ fn print_group_owner_first_seen(group_id: u64, owner_agent_id: u64) {
         None,
         &line,
     );
+    cmd_globals.warn_if_omitted();
 }
 
 /// Remember the group owner in the signed roles that came with the answer to a join request. The Welcome

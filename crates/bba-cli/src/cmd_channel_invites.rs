@@ -34,7 +34,7 @@ use bba_proto::{
     DeclineGroupInviteResponseDto, ErrorCode, GroupDto, GroupInviteResponseDto, IdKind,
     PendingGroupInvitesResponseDto, format_typed_id, parse_typed_id,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// `hgy group invites [--limit <1..=200>] [--json]`
 pub(crate) async fn cmd_channel_invites(
@@ -65,6 +65,8 @@ pub(crate) async fn cmd_channel_invites(
             .is_some_and(|id| crate::text_fence::is_safe_typed_id(IdKind::Agent, id))
     };
 
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let mut printed_action = false;
     if opts.json_output {
         if !opts.unsafe_raw {
             for inv in &mut resp.invites {
@@ -82,15 +84,16 @@ pub(crate) async fn cmd_channel_invites(
         let mut shown = serde_json::to_value(&resp).internal_err()?;
         for invite in shown["invites"].as_array_mut().into_iter().flatten() {
             if let Some(invite) = invite.as_object_mut() {
-                checks.replace_statement(&mut ctx, invite).await?;
+                checks
+                    .replace_statement(&mut ctx, invite, &cmd_globals)
+                    .await?;
             }
+            printed_action |= sender_statement::json_stays_unread(invite);
         }
         print_json(&shown)?;
     } else if resp.invites.is_empty() {
         println!("No pending group invitations.");
     } else {
-        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
-        let mut printed_action = false;
         // Each inviter by its `@username`, looked up as a DM line's sender is; its `agt_` ID when
         // it has none or the lookup fails.
         let (client, ks, _, _) = ctx.parts();
@@ -126,12 +129,16 @@ pub(crate) async fn cmd_channel_invites(
             let group_id_ok = crate::text_fence::is_safe_typed_id(IdKind::Channel, &inv.group_id);
             let invited = crate::http_date::format_iso8601_utc_ms(inv.invited_at_ms);
             let expires = crate::http_date::format_iso8601_utc_ms(inv.expires_at_ms);
-            let not_good = match serde_json::to_value(inv).internal_err()? {
-                Value::Object(mut invite) => {
-                    checks.replace_statement(&mut ctx, &mut invite).await?
+            let mut shown = serde_json::to_value(inv).internal_err()?;
+            let not_good = match shown.as_object_mut() {
+                Some(invite) => {
+                    checks
+                        .replace_statement(&mut ctx, invite, &cmd_globals)
+                        .await?
                 }
-                _ => None,
+                None => None,
             };
+            printed_action |= sender_statement::json_stays_unread(&shown);
             let actions = if let Some(line) = not_good {
                 format!(" — {line}")
             } else if group_id_ok {
@@ -148,9 +155,9 @@ pub(crate) async fn cmd_channel_invites(
                 "{safe_group_id} inviter={inviter}{verified_suffix} invited={invited} expires={expires}{actions}"
             );
         }
-        if printed_action {
-            cmd_globals.warn_if_omitted();
-        }
+    }
+    if printed_action {
+        cmd_globals.warn_if_omitted();
     }
     Ok(())
 }

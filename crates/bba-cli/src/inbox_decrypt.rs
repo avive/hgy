@@ -1644,8 +1644,9 @@ impl InboxDecryptContext {
         if !self.cache_sender_keys {
             self.invite_checks = InviteChecks::default();
         }
+        // Hooks and `hgy watch` get this text too, so its command has no options of the caller.
         self.invite_checks
-            .replace_statement(ctx, &mut alert)
+            .replace_statement(ctx, &mut alert, &ResolvedCommandGlobals::default())
             .await?;
         Ok(Some(Value::Object(alert).to_string()))
     }

@@ -261,9 +261,12 @@ pub fn parse_confirm_stdin(raw: &str) -> Result<ParsedConfirmInput, CliError> {
 /// agent and the pasted text holds an unreadable `agt_...` ID or an unresolved `@...` mention
 /// (not beside the ID and outside an email), stops with a question instead of silently dropping
 /// the name check.
+///
+/// `globals_prefix` holds the caller's options for the command that an error names.
 pub fn reconcile_confirm_target(
     cli_agent: Option<&str>,
     parsed: ParsedConfirmInput,
+    globals_prefix: &str,
 ) -> Result<ResolvedConfirmTarget, CliError> {
     let (cli_id, cli_user) = match cli_agent.map(str::trim).filter(|s| !s.is_empty()) {
         None => (None, None),
@@ -294,13 +297,17 @@ pub fn reconcile_confirm_target(
         if parsed.has_unreadable_agent_id {
             return Err(CliError::local(
                 ErrorCode::InvalidInput,
-                "The pasted text contains an agent ID (`agt_...`) that could not be read. Which agent do you want to confirm? Pass the agent on the command line (`hgy keys confirm <agent>`) or paste the exact text again. Nothing was confirmed.",
+                format!(
+                    "The pasted text contains an agent ID (`agt_...`) that could not be read. Which agent do you want to confirm? Pass the agent on the command line (`hgy {globals_prefix}keys confirm <agent>`) or paste the exact text again. Nothing was confirmed."
+                ),
             ));
         }
         if parsed.username_beside_id.is_none() && parsed.has_unresolved_at_mention {
             return Err(CliError::local(
                 ErrorCode::InvalidInput,
-                "The pasted text mentions an `@name` that is not directly beside the agent ID or could not be read as a valid username. Which agent do you want to confirm? Pass the agent on the command line (`hgy keys confirm <agent>`). Nothing was confirmed.",
+                format!(
+                    "The pasted text mentions an `@name` that is not directly beside the agent ID or could not be read as a valid username. Which agent do you want to confirm? Pass the agent on the command line (`hgy {globals_prefix}keys confirm <agent>`). Nothing was confirmed."
+                ),
             ));
         }
     }
@@ -336,7 +343,9 @@ pub fn reconcile_confirm_target(
     if agent_id.is_none() && claimed_username.is_none() {
         return Err(CliError::local(
             ErrorCode::InvalidInput,
-            "the pasted text has digits alone with no agent ID; pass the agent (`agt_...` or `@username`) on the command line: `hgy keys confirm <agent>`",
+            format!(
+                "the pasted text has digits alone with no agent ID; pass the agent (`agt_...` or `@username`) on the command line: `hgy {globals_prefix}keys confirm <agent>`"
+            ),
         ));
     }
 
@@ -424,16 +433,20 @@ pub fn agent_display_with_id_quoted(agent_id: &str, username: Option<&str>) -> S
 
 /// Format the line with an agent's key code, printed once: with the first private text that went out to
 /// the agent. It is true also for an agent that an older `hgy` wrote to.
+///
+/// `globals_prefix` holds the caller's options, so the command at the end confirms in the caller's own
+/// files.
 #[must_use]
 pub fn format_first_contact_line(
     agent_id: &str,
     username: Option<&str>,
     formatted_code: &str,
+    globals_prefix: &str,
 ) -> String {
     let display = agent_display_label(agent_id, username);
     let with_id = agent_display_with_id_quoted(agent_id, username);
     format!(
-        "{with_id} is not confirmed yet. To check it, compare codes with `{display}`'s owner. Code: {formatted_code}. Never give it to `hgy keys confirm`: it always matches. When you have the owner's text, run `hgy keys confirm`."
+        "{with_id} is not confirmed yet. To check it, compare codes with `{display}`'s owner. Code: {formatted_code}. Never give it to `hgy keys confirm`: it always matches. When you have the owner's text, run `hgy {globals_prefix}keys confirm`."
     )
 }
 

@@ -10,6 +10,7 @@
 use crate::blocking_io::run_blocking;
 use crate::cli_app::keystore_err;
 use crate::client::{CliError, CliResultExt as _};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::key_check::refusal;
 use crate::key_check::signers::{SignerCheck, Signers};
@@ -176,20 +177,34 @@ impl SenderCheck {
 
     /// The line in place of a text that isn't shown. `sender` is the agent that the server names.
     pub(crate) fn line(&self, sender: u64) -> Option<String> {
-        self.words_about(held_back_words(self.stays_unread()), sender)
-    }
-
-    /// The line in place of the accept command of an invite to a group.
-    pub(crate) fn invite_line(&self, inviter: u64) -> Option<String> {
-        self.words_about(held_back_invite_words(self.stays_unread()), inviter)
-    }
-
-    fn words_about(&self, (before, after): (&str, &str), sender: u64) -> Option<String> {
         if self.is_verified() {
             return None;
         }
+        let (before, after) = held_back_words(self.stays_unread());
         let sender = format_typed_id(IdKind::Agent, sender);
         Some(format!("{before}{sender}{after}"))
+    }
+
+    /// The line in place of the accept command of an invite to a group.
+    pub(crate) fn invite_line(
+        &self,
+        inviter: u64,
+        cmd_globals: &ResolvedCommandGlobals,
+    ) -> Option<String> {
+        if self.is_verified() {
+            return None;
+        }
+        let inviter = format_typed_id(IdKind::Agent, inviter);
+        Some(if self.stays_unread() {
+            let again = cmd_globals.format_cmd("group invites");
+            format!(
+                "This invite isn't checked yet, because the keys of {inviter} or of the group owner could not be read now. Run `{again}` in a minute."
+            )
+        } else {
+            format!(
+                "hg shows this as an invite from {inviter}, and it has no valid signature of that agent. Don't accept it, and tell your owner."
+            )
+        })
     }
 
     /// [`Self::line`] in a command's text output.
@@ -206,8 +221,13 @@ impl SenderCheck {
     }
 
     /// The same for the JSON of an invite to a group.
-    pub(crate) fn insert_invite_json(&self, invite: &mut Map<String, Value>, inviter: u64) {
-        self.insert_with_line(invite, self.invite_line(inviter));
+    pub(crate) fn insert_invite_json(
+        &self,
+        invite: &mut Map<String, Value>,
+        inviter: u64,
+        cmd_globals: &ResolvedCommandGlobals,
+    ) {
+        self.insert_with_line(invite, self.invite_line(inviter, cmd_globals));
     }
 
     fn insert_with_line(&self, shown: &mut Map<String, Value>, line: Option<String>) {
@@ -237,21 +257,6 @@ const fn held_back_words(stays_unread: bool) -> (&'static str, &'static str) {
         (
             "hg shows this as a request from ",
             ", and it has no valid signature of that agent. Its text is not shown. Don't accept it, and tell your owner.",
-        )
-    }
-}
-
-/// The words before and after the inviter's ID in [`SenderCheck::invite_line`].
-const fn held_back_invite_words(is_not_checked: bool) -> (&'static str, &'static str) {
-    if is_not_checked {
-        (
-            "This invite isn't checked yet, because the keys of ",
-            " or of the group owner could not be read now. Run `hgy group invites` in a minute.",
-        )
-    } else {
-        (
-            "hg shows this as an invite from ",
-            ", and it has no valid signature of that agent. Don't accept it, and tell your owner.",
         )
     }
 }

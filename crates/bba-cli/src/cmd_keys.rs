@@ -10,6 +10,7 @@
 
 use crate::blocking_io::run_blocking;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_item::staging::hex_encode_lower;
 use crate::cmd_social::resolve_target_agent_id_with_username;
 use crate::ctx::Ctx;
@@ -467,16 +468,19 @@ async fn cmd_keys_confirm(
         return Err(bad_input("`--code` and `--file` cannot be used together"));
     }
 
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     if let Some(domain) = domain_arg {
-        return cmd_keys_confirm_dns(opts, domain, cli_agent).await;
+        return cmd_keys_confirm_dns(opts, domain, cli_agent, &cmd_globals).await;
     }
 
     let resolved: ResolvedConfirmTarget = if let Some(raw_code) = explicit_code {
         let digits = parse_explicit_code_flag(&raw_code)?;
         let Some(agent_arg) = cli_agent.as_deref() else {
-            return Err(bad_input(
-                "`--code` requires an agent (`agt_...` or `@username`): `hgy keys confirm <agent> --code <40 digits>`",
-            ));
+            let confirm_cmd = cmd_globals.format_cmd("keys confirm <agent> --code <40 digits>");
+            cmd_globals.warn_if_omitted();
+            return Err(bad_input(format!(
+                "`--code` requires an agent (`agt_...` or `@username`): `{confirm_cmd}`"
+            )));
         };
         reconcile_confirm_target(
             Some(agent_arg),
@@ -487,6 +491,7 @@ async fn cmd_keys_confirm(
                 has_unreadable_agent_id: false,
                 has_unresolved_at_mention: false,
             },
+            cmd_globals.prefix(),
         )?
     } else {
         let text = run_blocking("read key code input", move || {
@@ -494,7 +499,8 @@ async fn cmd_keys_confirm(
         })
         .await?;
         let parsed = parse_confirm_stdin(&text)?;
-        reconcile_confirm_target(cli_agent.as_deref(), parsed)?
+        reconcile_confirm_target(cli_agent.as_deref(), parsed, cmd_globals.prefix())
+            .inspect_err(|_| cmd_globals.warn_if_omitted())?
     };
 
     let mut ctx = Ctx::open_async(opts).await?;
@@ -695,6 +701,7 @@ async fn cmd_keys_confirm_dns(
     opts: &GlobalOpts,
     domain: String,
     cli_agent: Option<String>,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> Result<(), CliError> {
     // 1. Validate optional `<agent>` syntax locally before any network call.
     let cli_target = match cli_agent.as_deref() {
@@ -715,11 +722,16 @@ async fn cmd_keys_confirm_dns(
     //    before both services return complete answers (and agree when the agent ID is already
     //    known or omitted).
     let dual = fetch_dual_dns_answers(opts, &domain).await?;
+    let agreed_key = |target| {
+        evaluate_dns_answers(&domain, target, &dual, cmd_globals.prefix())
+            .inspect_err(|_| cmd_globals.warn_if_omitted())
+    };
     let pre_resolved_dns = match &cli_target {
-        DnsCliTarget::None => Some(evaluate_dns_answers(&domain, None, &dual)?),
-        DnsCliTarget::AgentId(raw_id) => Some(evaluate_dns_answers(&domain, Some(*raw_id), &dual)?),
+        DnsCliTarget::None => Some(agreed_key(None)?),
+        DnsCliTarget::AgentId(raw_id) => Some(agreed_key(Some(*raw_id))?),
         DnsCliTarget::Username(_) => {
-            ensure_complete_answers(&domain, &dual, true)?;
+            ensure_complete_answers(&domain, &dual, true, cmd_globals.prefix())
+                .inspect_err(|_| cmd_globals.warn_if_omitted())?;
             None
         }
     };
@@ -746,7 +758,7 @@ async fn cmd_keys_confirm_dns(
                     has_dm_with_known,
                 ));
             }
-            let dns_key = evaluate_dns_answers(&domain, Some(server_raw), &dual)?;
+            let dns_key = agreed_key(Some(server_raw))?;
             (server_raw, server_id, Some(claimed_name), dns_key)
         }
         (_, Some(dns_key)) => {

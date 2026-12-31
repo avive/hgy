@@ -1,6 +1,7 @@
 //! Key-code text forms, untrusted pasted-text parsing, 8-group digit comparison, and all four
 //! `hgy keys confirm` mismatch/copying-mistake answers plus `name_moved`.
 
+use bba_cli::client::CliError;
 use bba_cli::key_code_confirm::{
     CodeCompareResult, ConfirmCodeVerdict, MAX_KEYS_CONFIRM_STDIN_BYTES, build_code_mismatch_error,
     build_confirm_name_moved_error, build_confirm_name_moved_server_error,
@@ -17,6 +18,13 @@ use bba_proto::{ErrorCode, IdKind, format_typed_id};
 
 const CODE_A: &str = "4749500250762642225295331034118188200242";
 const CODE_B: &str = "1111122222333334444455555666667777788888";
+
+/// The error names the command with the caller's options.
+fn names_confirm_of_ks(err: &CliError) -> bool {
+    err.body
+        .message
+        .contains("`hgy --keystore ks.json keys confirm <agent>`")
+}
 
 #[test]
 fn share_text_and_dns_record_format_exact_contract_and_omit_invalid_usernames() {
@@ -41,7 +49,7 @@ fn share_text_and_dns_record_format_exact_contract_and_omit_invalid_usernames() 
     assert_eq!(dns_name, "_hyperground-key.acme.com");
     assert_eq!(dns_val, format!("key={agt}:{}", "ab".repeat(48)));
 
-    let first_line = format_first_contact_line(&agt, Some("acme"), &grouped);
+    let first_line = format_first_contact_line(&agt, Some("acme"), &grouped, "");
     assert_eq!(
         first_line,
         format!(
@@ -214,14 +222,14 @@ fn reconcile_names_both_conflicting_agents_and_requires_target_for_digits_alone(
         format_code_groups(CODE_A)
     ))
     .expect("parse");
-    let err = reconcile_confirm_target(Some(&agt_b), parsed.clone())
+    let err = reconcile_confirm_target(Some(&agt_b), parsed.clone(), "")
         .expect_err("conflicting IDs rejected");
     assert_eq!(err.body.code, ErrorCode::InvalidInput);
     assert!(err.body.message.contains(&agt_a));
     assert!(err.body.message.contains(&agt_b));
 
     // Pasted text names @acme, CLI names @other -> names both.
-    let err = reconcile_confirm_target(Some("@other"), parsed)
+    let err = reconcile_confirm_target(Some("@other"), parsed, "")
         .expect_err("conflicting usernames rejected");
     assert_eq!(err.body.code, ErrorCode::InvalidInput);
     assert!(err.body.message.contains("@acme"));
@@ -229,15 +237,12 @@ fn reconcile_names_both_conflicting_agents_and_requires_target_for_digits_alone(
 
     // Digits alone without CLI target -> rejected; with CLI target -> accepted.
     let digits_only = parse_confirm_stdin(&format_code_groups(CODE_A)).expect("parse digits only");
-    assert_eq!(
-        reconcile_confirm_target(None, digits_only.clone())
-            .unwrap_err()
-            .body
-            .code,
-        ErrorCode::InvalidInput
-    );
+    let err = reconcile_confirm_target(None, digits_only.clone(), "--keystore ks.json ")
+        .expect_err("digits alone name no agent");
+    assert_eq!(err.body.code, ErrorCode::InvalidInput);
+    assert!(names_confirm_of_ks(&err), "{}", err.body.message);
     let resolved =
-        reconcile_confirm_target(Some(&agt_a), digits_only).expect("digits with CLI target");
+        reconcile_confirm_target(Some(&agt_a), digits_only, "").expect("digits with CLI target");
     assert_eq!(resolved.agent_id.as_deref(), Some(agt_a.as_str()));
     assert_eq!(resolved.digits, CODE_A);
 }
@@ -427,7 +432,7 @@ fn review_regression_cases_for_name_extraction_unreadable_tokens_and_code_punctu
             "{sample}"
         );
         assert_eq!(parsed.digits, CODE_A, "{sample}");
-        let resolved = reconcile_confirm_target(None, parsed).expect("reconcile");
+        let resolved = reconcile_confirm_target(None, parsed, "").expect("reconcile");
         assert_eq!(resolved.claimed_username.as_deref(), Some("acme"));
     }
 
@@ -435,7 +440,8 @@ fn review_regression_cases_for_name_extraction_unreadable_tokens_and_code_punctu
     let chat_greeting = format!("Hi @carol, here is `@acme` (`{agt_a}`):\n{grouped}");
     let parsed_greet = parse_confirm_stdin(&chat_greeting).expect("chat greeting");
     assert_eq!(parsed_greet.username_beside_id.as_deref(), Some("acme"));
-    let resolved_greet = reconcile_confirm_target(None, parsed_greet).expect("reconcile greeting");
+    let resolved_greet =
+        reconcile_confirm_target(None, parsed_greet, "").expect("reconcile greeting");
     assert_eq!(resolved_greet.claimed_username.as_deref(), Some("acme"));
 
     // 2. Name NOT beside ID (separated by words, on the line before, Cyrillic look-alike `а`, or
@@ -449,12 +455,14 @@ fn review_regression_cases_for_name_extraction_unreadable_tokens_and_code_punctu
         let parsed = parse_confirm_stdin(&unresolved).expect("parse unresolved");
         assert_eq!(parsed.username_beside_id, None, "{unresolved}");
         assert!(parsed.has_unresolved_at_mention, "{unresolved}");
-        let err = reconcile_confirm_target(None, parsed.clone())
+        let err = reconcile_confirm_target(None, parsed.clone(), "--keystore ks.json ")
             .expect_err("must stop with question when CLI names no agent");
         assert_eq!(err.body.code, ErrorCode::InvalidInput);
+        assert!(names_confirm_of_ks(&err), "{}", err.body.message);
         assert!(err.body.message.contains("Nothing was confirmed."));
         // Explicit CLI agent overrides the ambiguity safely.
-        let resolved = reconcile_confirm_target(Some(&agt_a), parsed).expect("explicit CLI target");
+        let resolved =
+            reconcile_confirm_target(Some(&agt_a), parsed, "").expect("explicit CLI target");
         assert_eq!(resolved.agent_id.as_deref(), Some(agt_a.as_str()));
     }
 
@@ -465,13 +473,14 @@ fn review_regression_cases_for_name_extraction_unreadable_tokens_and_code_punctu
     let typo_id = format!("@acme (agt_6h8u9h3rm0000) ... {agt_b}\n{grouped}");
     let parsed_typo = parse_confirm_stdin(&typo_id).expect("parse with unreadable ID");
     assert!(parsed_typo.has_unreadable_agent_id);
-    let err = reconcile_confirm_target(None, parsed_typo.clone())
+    let err = reconcile_confirm_target(None, parsed_typo.clone(), "--keystore ks.json ")
         .expect_err("unreadable agt_ must stop with question");
     assert_eq!(err.body.code, ErrorCode::InvalidInput);
+    assert!(names_confirm_of_ks(&err), "{}", err.body.message);
     assert!(err.body.message.contains("could not be read"));
     // Passing an explicit CLI agent still works.
-    let resolved_typo =
-        reconcile_confirm_target(Some(&agt_b), parsed_typo).expect("explicit CLI overrides typo");
+    let resolved_typo = reconcile_confirm_target(Some(&agt_b), parsed_typo, "")
+        .expect("explicit CLI overrides typo");
     assert_eq!(resolved_typo.agent_id.as_deref(), Some(agt_b.as_str()));
 
     let crockford_alias = format!("@acme (agt_6h8l9h3rm0000) ... {agt_b}\n{grouped}");
@@ -546,7 +555,7 @@ fn trailing_underscore_punctuation_before_at_and_invisible_chars_are_never_dropp
             "trailing underscore must be preserved in: {sample}"
         );
         let resolved =
-            reconcile_confirm_target(Some("@acme_"), parsed).expect("CLI @acme_ must match");
+            reconcile_confirm_target(Some("@acme_"), parsed, "").expect("CLI @acme_ must match");
         assert_eq!(resolved.claimed_username.as_deref(), Some("acme_"));
     }
 
@@ -587,7 +596,7 @@ fn trailing_underscore_punctuation_before_at_and_invisible_chars_are_never_dropp
             parsed.has_unresolved_at_mention,
             "must flag unresolved mention in: {separate_sample:?}"
         );
-        let err = reconcile_confirm_target(None, parsed)
+        let err = reconcile_confirm_target(None, parsed, "")
             .expect_err("must stop with question when CLI names no agent");
         assert_eq!(err.body.code, ErrorCode::InvalidInput);
     }

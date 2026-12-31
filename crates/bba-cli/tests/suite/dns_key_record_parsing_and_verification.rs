@@ -143,6 +143,7 @@ fn dual_resolver_evaluation_handles_agreement_multi_agent_duplicates_missing_and
             ok_answer(&["v=spf1 ~all", &rec_1a, "key=malformed"], true),
             ok_answer(&[&rec_1a], true),
         ),
+        "",
     )
     .expect("matching single record");
     assert_eq!(resolved.agent_raw, 101);
@@ -154,6 +155,7 @@ fn dual_resolver_evaluation_handles_agreement_multi_agent_duplicates_missing_and
         "acme.com",
         Some(101),
         &dual(ok_answer(&[&rec_1a], true), ok_answer(&[&rec_1a], false)),
+        "",
     )
     .expect("matching record with one AD=false");
     assert!(!unsigned.dnssec);
@@ -166,8 +168,15 @@ fn dual_resolver_evaluation_handles_agreement_multi_agent_duplicates_missing_and
             ok_answer(&[&rec_2, &rec_1a], true),
             ok_answer(&[&rec_1a, &rec_2], true),
         ),
+        "--keystore ks.json ",
     )
     .expect_err("multiple agents without target");
+    let hint = multi_err.body.hint.as_deref();
+    assert!(
+        hint.is_some_and(|hint| hint
+            .contains("`hgy --keystore ks.json keys confirm --domain acme.com <agent_id>`")),
+        "{hint:?}"
+    );
     assert_eq!(multi_err.body.code, ErrorCode::InvalidInput);
     assert!(
         multi_err.body.message.contains(&agt_1) && multi_err.body.message.contains(&agt_2),
@@ -182,6 +191,7 @@ fn dual_resolver_evaluation_handles_agreement_multi_agent_duplicates_missing_and
             ok_answer(&[&rec_1a, &rec_2], true),
             ok_answer(&[&rec_2, &rec_1a], true),
         ),
+        "",
     )
     .expect("explicit target selects agt_2");
     assert_eq!(picked.agent_raw, 202);
@@ -196,6 +206,7 @@ fn dual_resolver_evaluation_handles_agreement_multi_agent_duplicates_missing_and
             "acme.com",
             Some(101),
             &dual(ok_answer(dup_records, true), ok_answer(&[&rec_1a], true)),
+            "",
         )
         .expect_err("duplicate records for same agent must fail");
         assert_eq!(dup_err.body.code, ErrorCode::InvalidInput);
@@ -207,14 +218,22 @@ fn dual_resolver_evaluation_handles_agreement_multi_agent_duplicates_missing_and
         "acme.com",
         None,
         &dual(ok_answer(&["v=spf1 ~all"], false), ok_answer(&[], false)),
+        "--keystore ks.json ",
     )
     .expect_err("no records");
     assert_eq!(no_rec.body.code, ErrorCode::NotFound);
+    // The domain's owner runs this one, at another computer.
+    let hint = no_rec.body.hint.as_deref();
+    assert!(
+        hint.is_some_and(|hint| hint.contains("`hgy keys show --domain acme.com`")),
+        "{hint:?}"
+    );
 
     let no_rec_for_agent = evaluate_dns_answers(
         "acme.com",
         Some(202),
         &dual(ok_answer(&[&rec_1a], true), ok_answer(&[&rec_1a], true)),
+        "",
     )
     .expect_err("no record for requested agent");
     assert_eq!(no_rec_for_agent.body.code, ErrorCode::NotFound);
@@ -231,6 +250,7 @@ fn dual_resolver_evaluation_handles_agreement_multi_agent_duplicates_missing_and
             "acme.com",
             None,
             &dual(ok_answer(&[&rec_1a], true), Err(err_kind.clone())),
+            "",
         )
         .expect_err("one failing resolver must fail");
         assert_eq!(res.body.code, ErrorCode::ServiceUnavailable);
@@ -242,8 +262,14 @@ fn dual_resolver_evaluation_handles_agreement_multi_agent_duplicates_missing_and
         "acme.com",
         None,
         &dual(Err(DohFetchError::TimedOut), Err(DohFetchError::Transport)),
+        "--keystore ks.json ",
     )
     .expect_err("both failing");
+    let hint = both_fail.body.hint.as_deref();
+    assert!(
+        hint.is_some_and(|hint| hint.contains("`hgy --keystore ks.json keys confirm`")),
+        "{hint:?}"
+    );
     assert_eq!(both_fail.body.code, ErrorCode::ServiceUnavailable);
     assert!(both_fail.body.message.contains("dns.google"));
     assert!(both_fail.body.message.contains("cloudflare-dns.com"));
@@ -253,6 +279,7 @@ fn dual_resolver_evaluation_handles_agreement_multi_agent_duplicates_missing_and
         "acme.com",
         Some(101),
         &dual(ok_answer(&[&rec_1a], true), ok_answer(&[&rec_1b], true)),
+        "",
     )
     .expect_err("disagreeing hashes");
     assert_eq!(disagree_hash.body.code, ErrorCode::ServiceUnavailable);
@@ -263,6 +290,7 @@ fn dual_resolver_evaluation_handles_agreement_multi_agent_duplicates_missing_and
         "acme.com",
         Some(101),
         &dual(ok_answer(&[&rec_1a], true), ok_answer(&[], true)),
+        "",
     )
     .expect_err("one has record and other does not");
     assert_eq!(disagree_presence.body.code, ErrorCode::ServiceUnavailable);

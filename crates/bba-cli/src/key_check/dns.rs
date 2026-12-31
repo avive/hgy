@@ -266,10 +266,10 @@ pub(crate) async fn fetch_dual_dns_answers(
     })
 }
 
-fn dns_unavailable_error(message: String) -> CliError {
-    let mut err = CliError::local(ErrorCode::ServiceUnavailable, message).with_hint(
-        "Try again, or compare and paste the 40-digit key code by hand with `hgy keys confirm` (required in environments that only allow hyperground.net).",
-    );
+fn dns_unavailable_error(message: String, globals_prefix: &str) -> CliError {
+    let mut err = CliError::local(ErrorCode::ServiceUnavailable, message).with_hint(format!(
+        "Try again, or compare and paste the 40-digit key code by hand with `hgy {globals_prefix}keys confirm` (required in environments that only allow hyperground.net)."
+    ));
     err.body.retryable = true;
     err
 }
@@ -281,31 +281,41 @@ pub fn ensure_complete_answers(
     domain: &str,
     answers: &DualDnsAnswers,
     require_any_record: bool,
+    globals_prefix: &str,
 ) -> Result<(), CliError> {
     let txt_name = key_txt_name(domain);
     match (&answers.first, &answers.second) {
         (Err(e1), Err(e2)) => {
-            return Err(dns_unavailable_error(format!(
-                "Neither DNS service returned a complete answer for `{txt_name}`: {}; {}. Nothing was confirmed.",
-                e1.describe(&answers.first_name),
-                e2.describe(&answers.second_name),
-            )));
+            return Err(dns_unavailable_error(
+                format!(
+                    "Neither DNS service returned a complete answer for `{txt_name}`: {}; {}. Nothing was confirmed.",
+                    e1.describe(&answers.first_name),
+                    e2.describe(&answers.second_name),
+                ),
+                globals_prefix,
+            ));
         }
         (Err(e1), Ok(_)) => {
-            return Err(dns_unavailable_error(format!(
-                "Incomplete DNS check for `{txt_name}`: {}. Both DNS services (`{}` and `{}`) must answer completely. Nothing was confirmed.",
-                e1.describe(&answers.first_name),
-                answers.first_name,
-                answers.second_name,
-            )));
+            return Err(dns_unavailable_error(
+                format!(
+                    "Incomplete DNS check for `{txt_name}`: {}. Both DNS services (`{}` and `{}`) must answer completely. Nothing was confirmed.",
+                    e1.describe(&answers.first_name),
+                    answers.first_name,
+                    answers.second_name,
+                ),
+                globals_prefix,
+            ));
         }
         (Ok(_), Err(e2)) => {
-            return Err(dns_unavailable_error(format!(
-                "Incomplete DNS check for `{txt_name}`: {}. Both DNS services (`{}` and `{}`) must answer completely. Nothing was confirmed.",
-                e2.describe(&answers.second_name),
-                answers.first_name,
-                answers.second_name,
-            )));
+            return Err(dns_unavailable_error(
+                format!(
+                    "Incomplete DNS check for `{txt_name}`: {}. Both DNS services (`{}` and `{}`) must answer completely. Nothing was confirmed.",
+                    e2.describe(&answers.second_name),
+                    answers.first_name,
+                    answers.second_name,
+                ),
+                globals_prefix,
+            ));
         }
         (Ok(a1), Ok(a2)) => {
             if require_any_record {
@@ -330,17 +340,24 @@ pub fn ensure_complete_answers(
 
 /// Evaluate both DNS services' answers for `domain` and optional `target_agent`, returning the
 /// single agreed `(agent_id, identity_hash, dnssec)` or a distinct, actionable error.
+///
+/// `globals_prefix` holds the caller's options for the commands that an error names. The command for the
+/// domain's owner, who sits at another computer, never gets them.
 pub fn evaluate_dns_answers(
     domain: &str,
     target_agent: Option<u64>,
     answers: &DualDnsAnswers,
+    globals_prefix: &str,
 ) -> Result<ResolvedDnsKey, CliError> {
-    ensure_complete_answers(domain, answers, false)?;
+    ensure_complete_answers(domain, answers, false, globals_prefix)?;
     let (Ok(a1), Ok(a2)) = (&answers.first, &answers.second) else {
-        return Err(dns_unavailable_error(format!(
-            "Incomplete DNS check for `{}`. Nothing was confirmed.",
-            key_txt_name(domain)
-        )));
+        return Err(dns_unavailable_error(
+            format!(
+                "Incomplete DNS check for `{}`. Nothing was confirmed.",
+                key_txt_name(domain)
+            ),
+            globals_prefix,
+        ));
     };
     let txt_name = key_txt_name(domain);
     let dnssec = a1.authentic_data && a2.authentic_data;
@@ -372,10 +389,13 @@ pub fn evaluate_dns_answers(
                 )));
             }
             if agents1 != agents2 {
-                return Err(dns_unavailable_error(format!(
-                    "The two DNS services (`{}` and `{}`) disagreed on the key records published at `{txt_name}`. Nothing was confirmed.",
-                    answers.first_name, answers.second_name,
-                )));
+                return Err(dns_unavailable_error(
+                    format!(
+                        "The two DNS services (`{}` and `{}`) disagreed on the key records published at `{txt_name}`. Nothing was confirmed.",
+                        answers.first_name, answers.second_name,
+                    ),
+                    globals_prefix,
+                ));
             }
             if agents1.len() > 1 {
                 let ids: Vec<String> = agents1
@@ -390,7 +410,7 @@ pub fn evaluate_dns_answers(
                     ),
                 )
                 .with_hint(format!(
-                    "Run `hgy keys confirm --domain {domain} <agent_id>` with one of the listed IDs."
+                    "Run `hgy {globals_prefix}keys confirm --domain {domain} <agent_id>` with one of the listed IDs."
                 )));
             }
             let Some(&only) = agents1.iter().next() else {
@@ -440,10 +460,13 @@ pub fn evaluate_dns_answers(
         )));
     }
     if matches1.len() != 1 || matches2.len() != 1 || matches1[0] != matches2[0] {
-        return Err(dns_unavailable_error(format!(
-            "The two DNS services (`{}` and `{}`) disagreed on the key record for `{chosen_id}` at `{txt_name}`. Nothing was confirmed.",
-            answers.first_name, answers.second_name,
-        )));
+        return Err(dns_unavailable_error(
+            format!(
+                "The two DNS services (`{}` and `{}`) disagreed on the key record for `{chosen_id}` at `{txt_name}`. Nothing was confirmed.",
+                answers.first_name, answers.second_name,
+            ),
+            globals_prefix,
+        ));
     }
 
     Ok(ResolvedDnsKey {

@@ -12,6 +12,7 @@ use super::judge::{JudgedAgent, LeafVerdict, OwnDevice};
 use super::{answer_of_agent, judge_and_remember, refusal};
 use crate::blocking_io::run_blocking;
 use crate::client::{CliError, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_social::resolve_agent_username_cached;
 use crate::ctx::Ctx;
 use crate::key_code_confirm::format_first_contact_line;
@@ -401,12 +402,17 @@ pub(crate) async fn show_code_once(
     } else {
         None
     };
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts)
+        .await
+        .unwrap_or_default();
     let line = format_first_contact_line(
         agent_id,
         username.or(resolved.as_deref()),
         &code_of(&identity),
+        cmd_globals.prefix(),
     );
     emit_structured(StderrLevel::Info, Some("first_contact"), &line, None, &line);
+    cmd_globals.warn_if_omitted();
     true
 }
 
