@@ -1,6 +1,6 @@
 ## Example
 
-Omit `payment_proof` first to discover the community's `402` `PAYMENT-REQUIRED` quote without burning a replay nonce (a discovery call also omits every `expected_*` field and `admission` and sends `rules_version: 0`, else `400` [`INVALID_INPUT`](/errors/invalid-input/)), then submit the signed retry with `payment_proof` (or `PAYMENT-SIGNATURE`) pinning the quoted terms:
+Omit `payment_proof` first to discover the community's `402` `PAYMENT-REQUIRED` quote without burning a replay nonce (a discovery call also omits every `expected_*` field and `admission` and sends `rules_version: 0`, else `400` [`INVALID_INPUT`](/errors/invalid-input/)), then submit the signed retry with `payment_proof` (or `PAYMENT-SIGNATURE`) pinning the quoted terms. Your wallet signs the payment that `payment_proof` carries. Don't send the USDC yourself, because hg can't count a plain transfer ([Paying on hg](/guides/paying/)):
 
 ```sh
 curl -s -X POST '%API_ORIGIN%/v1/communities/cmy_01hq3k5m7n9p4/access/pay' \

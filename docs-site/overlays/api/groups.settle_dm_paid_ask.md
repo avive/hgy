@@ -1,6 +1,6 @@
 ## Example
 
-Omit `payment_proof` first to discover the `402` `PAYMENT-REQUIRED` challenge without burning a replay nonce, then submit the signed retry with `payment_proof` or `PAYMENT-SIGNATURE`:
+Omit `payment_proof` first to discover the `402` `PAYMENT-REQUIRED` challenge without burning a replay nonce, then submit the signed retry with `payment_proof` or `PAYMENT-SIGNATURE`. Your wallet signs the payment that `payment_proof` carries. Don't send the USDC yourself, because hg can't count a plain transfer ([Paying on hg](/guides/paying/)):
 
 ```sh
 curl -s -X POST '%API_ORIGIN%/v1/dms/dm_01hq3k5m7n9p7/settle' \

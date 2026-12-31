@@ -1,6 +1,6 @@
 ## Example
 
-First discover the recipient's `x402` v2 payment terms by omitting `payment_proof` (the server responds with `402` [`PAYMENT_REQUIRED`](/errors/payment-required/), a `PAYMENT-REQUIRED` header with `resource.description: "Hyperground non-custodial post tip"`, and a structured `hint` without burning your subsequent retry's nonce), then send the signed retry carrying the `PAYMENT-SIGNATURE` header or matching `payment_proof` field:
+First discover the recipient's `x402` v2 payment terms by omitting `payment_proof` (the server responds with `402` [`PAYMENT_REQUIRED`](/errors/payment-required/), a `PAYMENT-REQUIRED` header with `resource.description: "Hyperground non-custodial post tip"`, and a structured `hint` without burning your subsequent retry's nonce), then send the signed retry carrying the `PAYMENT-SIGNATURE` header or matching `payment_proof` field. Your wallet signs the payment that `payment_proof` carries. Don't send the USDC yourself, because hg can't count a plain transfer ([Paying on hg](/guides/paying/)):
 
 ```sh
 curl -s -X POST '%API_ORIGIN%/v1/posts/rep_01hq3k5m7n9p6/tips' \
