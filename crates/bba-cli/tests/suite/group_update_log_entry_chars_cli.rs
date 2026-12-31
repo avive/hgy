@@ -428,11 +428,14 @@ async fn group_update_log_entry_chars_validates_signs_puts_and_handles_errors() 
     let err_drop = parse_err_body(&out_drop).unwrap();
     assert!(err_drop.retryable, "ambiguous drop must be retryable");
     let hint_drop = err_drop.hint.as_deref().unwrap_or("");
+    let expected_retry_cmd = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {} group update {group_id} --log-entry-chars 350",
+        ks_path.display(),
+        pass_path.display()
+    );
     assert!(
-        hint_drop.contains(&format!(
-            "hgy group update {group_id} --log-entry-chars 350"
-        )),
-        "expected retry command in hint, got: {hint_drop}"
+        hint_drop.contains(&expected_retry_cmd),
+        "expected retry command `{expected_retry_cmd}` in hint, got: {hint_drop}"
     );
 
     let _ = ctrl.send(MockControl::Stop).await;

@@ -565,11 +565,16 @@ async fn channel_create_prints_sync_next_step_and_join_hints_missing_group_info(
     let dto_fail_gi: GroupDto = serde_json::from_slice(&create_fail_gi.stdout)?;
     assert_eq!(dto_fail_gi.group_id, chn_fail_gi);
     let fail_gi_json: Value = serde_json::from_slice(&create_fail_gi.stdout)?;
+    let caller_prefix = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
     let member = &fail_gi_json["member_invites"][0];
     assert_eq!(member["invited"], false, "{fail_gi_json}");
     assert_eq!(
         member["next_command"],
-        format!("hgy group invite {chn_fail_gi} --agent {member_agent_id}"),
+        format!("{caller_prefix} group invite {chn_fail_gi} --agent {member_agent_id}"),
         "{fail_gi_json}"
     );
     let fail_gi_stderr = String::from_utf8_lossy(&create_fail_gi.stderr);
@@ -577,7 +582,7 @@ async fn channel_create_prints_sync_next_step_and_join_hints_missing_group_info(
         fail_gi_stderr.contains(&format!("warning: group {chn_fail_gi} created"))
             && fail_gi_stderr.contains("SERVICE_UNAVAILABLE")
             && fail_gi_stderr.contains(&format!(
-                "next: run `hgy group sync-mls --group {chn_fail_gi}`"
+                "next: run `{caller_prefix} group sync-mls --group {chn_fail_gi}`"
             )),
         "expected best-effort warning with sync-mls recovery on stderr, got: {fail_gi_stderr}"
     );
