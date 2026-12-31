@@ -39,6 +39,7 @@
     reason = "integration test assertions"
 )]
 
+use crate::common::blocking_pool::run_on_blocking_pool;
 use bba_cli::client::CliError;
 use bba_cli::mls_cache_render::{
     CachedHistoryInputRow, CheckedSenders, DmCommitmentCachedSnapshot, DmCommitmentPendingSnapshot,
@@ -63,8 +64,6 @@ use bba_proto::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future as _;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use zeroize::Zeroizing;
 
@@ -121,19 +120,6 @@ fn commitment_v3_bytes(body: &str, valid_before_secs: u64) -> Zeroizing<Vec<u8>>
         })))
         .expect("encode v3 commitment"),
     )
-}
-
-fn assert_offloaded_poll_pending<F>(fut: &mut std::pin::Pin<&mut F>, label: &str)
-where
-    F: std::future::Future,
-{
-    let noop = Waker::noop();
-    let mut cx = Context::from_waker(noop);
-    let first = fut.as_mut().poll(&mut cx);
-    assert!(
-        matches!(first, Poll::Pending),
-        "{label} must run in spawn_blocking and yield Poll::Pending on poll 1"
-    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -234,8 +220,6 @@ async fn classify_cached_history_runs_off_current_thread_executor_and_enforces_m
     }
 
     // 1. Active account + tag + keyword mutes (full tolerant render off the async thread).
-    let sibling_ticks = Arc::new(AtomicUsize::new(0));
-    let ticks_bg = Arc::clone(&sibling_ticks);
     let fut = classify_cached_history_async(
         rows.clone(),
         false,
@@ -244,16 +228,8 @@ async fn classify_cached_history_runs_off_current_thread_executor_and_enforces_m
         false,
         now_ms,
     );
-    tokio::pin!(fut);
-    assert_offloaded_poll_pending(&mut fut, "classify_cached_history_async (text mutes)");
-    let (res, ()) = tokio::join!(fut, async move {
-        for _ in 0..8 {
-            ticks_bg.fetch_add(1, Ordering::SeqCst);
-            tokio::task::yield_now().await;
-        }
-    });
+    let res = run_on_blocking_pool(fut, "classify_cached_history_async (text mutes)").await;
     let classified = res.expect("classify worker succeeds");
-    assert_eq!(sibling_ticks.load(Ordering::SeqCst), 8);
     assert!(classified.windows(2).all(|w| w[0].raw < w[1].raw));
     let showable_of = |raw: u64| {
         classified
@@ -280,12 +256,10 @@ async fn classify_cached_history_runs_off_current_thread_executor_and_enforces_m
         false,
         now_ms,
     );
-    tokio::pin!(fut_acct);
-    assert_offloaded_poll_pending(
-        &mut fut_acct,
-        "classify_cached_history_async (account-only)",
-    );
-    let acct_classified = fut_acct.await.expect("account-only worker succeeds");
+    let acct_classified =
+        run_on_blocking_pool(fut_acct, "classify_cached_history_async (account-only)")
+            .await
+            .expect("account-only worker succeeds");
     let acct_showable = |raw: u64| {
         acct_classified
             .iter()
@@ -406,9 +380,9 @@ async fn fold_latest_reactions_runs_off_current_thread_executor_and_merges_sourc
 
     let initial_known = BTreeSet::from([m2.clone()]);
     let fut = fold_latest_reactions_async(cached_rows, loop_rows, initial_known, now_ms);
-    tokio::pin!(fut);
-    assert_offloaded_poll_pending(&mut fut, "fold_latest_reactions_async");
-    let (folded, known_targets) = fut.await.expect("fold worker succeeds");
+    let (folded, known_targets) = run_on_blocking_pool(fut, "fold_latest_reactions_async")
+        .await
+        .expect("fold worker succeeds");
 
     assert!(
         known_targets.contains(&m1),
@@ -637,14 +611,10 @@ async fn prepare_unread_pending_mls_runs_off_current_thread_and_skips_worker_whe
         Some(no_text_snap),
         now_ms,
     );
-    tokio::pin!(fut_no_text);
-    assert_offloaded_poll_pending(
-        &mut fut_no_text,
-        "prepare_unread_pending_mls_async (no text)",
-    );
-    let prep_no_text = fut_no_text
-        .await
-        .expect("pending prep without text mutes succeeds");
+    let prep_no_text =
+        run_on_blocking_pool(fut_no_text, "prepare_unread_pending_mls_async (no text)")
+            .await
+            .expect("pending prep without text mutes succeeds");
     assert!(prep_no_text.text_muted_msg_ids.is_empty());
     let grp_entries = prep_no_text
         .by_group
@@ -697,9 +667,9 @@ async fn prepare_unread_pending_mls_runs_off_current_thread_and_skips_worker_whe
         Some(active_snap),
         now_ms,
     );
-    tokio::pin!(fut);
-    assert_offloaded_poll_pending(&mut fut, "prepare_unread_pending_mls_async");
-    let prep = fut.await.expect("pending + text mute scan worker succeeds");
+    let prep = run_on_blocking_pool(fut, "prepare_unread_pending_mls_async")
+        .await
+        .expect("pending + text mute scan worker succeeds");
 
     assert!(prep.text_muted_msg_ids.contains(&id_tag_pending));
     assert!(prep.text_muted_msg_ids.contains(&id_kw_recovered));
@@ -776,9 +746,9 @@ async fn render_dm_latest_previews_runs_off_current_thread_and_filters_expired_a
 
     let fut =
         render_dm_latest_previews_async(inputs, Some(Some(BOB_ADDR.to_string())), false, now_ms);
-    tokio::pin!(fut);
-    assert_offloaded_poll_pending(&mut fut, "render_dm_latest_previews_async");
-    let rendered = fut.await.expect("dm list preview worker succeeds");
+    let rendered = run_on_blocking_pool(fut, "render_dm_latest_previews_async")
+        .await
+        .expect("dm list preview worker succeeds");
 
     assert_eq!(rendered.len(), 2);
     assert!(!rendered.contains_key(&g_expired));
@@ -1011,9 +981,9 @@ async fn render_feed_cached_batch_runs_off_current_thread_and_filters_reactions_
         unsafe_raw: false,
         now_ms,
     });
-    tokio::pin!(fut);
-    assert_offloaded_poll_pending(&mut fut, "render_feed_cached_batch_async");
-    let rows = fut.await.expect("feed cached render worker succeeds");
+    let rows = run_on_blocking_pool(fut, "render_feed_cached_batch_async")
+        .await
+        .expect("feed cached render worker succeeds");
 
     // Legacy scheduled placeholder is dropped; remaining 5 rows are sorted ascending by evt_raw.
     let raw_ids: Vec<u64> = rows.iter().map(|r| r.evt_raw).collect();
@@ -1149,9 +1119,9 @@ async fn find_oldest_unshown_feed_cached_runs_off_current_thread_and_caps_fail_c
     };
 
     let fut = find_oldest_unshown_feed_cached_async(vec![s1, s2], mutes, false, now_ms);
-    tokio::pin!(fut);
-    assert_offloaded_poll_pending(&mut fut, "find_oldest_unshown_feed_cached_async");
-    let found = fut.await.expect("oldest unshown worker succeeds");
+    let found = run_on_blocking_pool(fut, "find_oldest_unshown_feed_cached_async")
+        .await
+        .expect("oldest unshown worker succeeds");
     assert_eq!(found.get("s1").copied().flatten(), Some(6_004));
     assert_eq!(found.get("s2").copied().flatten(), None);
 
@@ -1295,9 +1265,9 @@ async fn scan_and_render_dm_commitments_run_off_current_thread_and_preserve_repl
         false,
         now_ms,
     );
-    tokio::pin!(fut1);
-    assert_offloaded_poll_pending(&mut fut1, "scan_dm_commitments_local_async");
-    let pass1 = fut1.await.expect("commitments pass 1 worker succeeds");
+    let pass1 = run_on_blocking_pool(fut1, "scan_dm_commitments_local_async")
+        .await
+        .expect("commitments pass 1 worker succeeds");
 
     assert!(
         pass1.incomplete,
@@ -1330,9 +1300,9 @@ async fn scan_and_render_dm_commitments_run_off_current_thread_and_preserve_repl
         now_secs,
         false,
     );
-    tokio::pin!(fut2);
-    assert_offloaded_poll_pending(&mut fut2, "render_dm_commitment_candidates_async");
-    let rendered = fut2.await.expect("commitments pass 2 worker succeeds");
+    let rendered = run_on_blocking_pool(fut2, "render_dm_commitment_candidates_async")
+        .await
+        .expect("commitments pass 2 worker succeeds");
     assert_eq!(rendered.len(), 2);
 
     let RenderedMlsPayloadTolerant::Message(ref first_fields) = rendered[0].rendered.rendered
@@ -1432,9 +1402,9 @@ async fn render_local_announcements_runs_off_current_thread_and_enforces_mutes_a
     // 1. Default (`include_filtered = false`): muted announcement is hidden and counted.
     let fut =
         render_local_announcements_async(items.clone(), Some(snap.clone()), false, false, now_ms);
-    tokio::pin!(fut);
-    assert_offloaded_poll_pending(&mut fut, "render_local_announcements_async");
-    let (prepared, filtered) = fut.await.expect("announcements worker succeeds");
+    let (prepared, filtered) = run_on_blocking_pool(fut, "render_local_announcements_async")
+        .await
+        .expect("announcements worker succeeds");
     assert_eq!(filtered, 1);
     assert_eq!(prepared.len(), 1);
     assert_eq!(prepared[0].msg_id, ok_id);

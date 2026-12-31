@@ -2,6 +2,7 @@
 //! run inside `spawn_blocking` off Tokio worker threads and produce exact public keys and valid
 //! signatures matching the synchronous signing paths.
 
+use crate::common::blocking_pool::run_on_blocking_pool;
 use bba_cli::group_statements::{local_device_proof, local_device_proof_in_worker};
 use bba_cli::keystore::LocalKeystoreState;
 use bba_cli::mls_payload_codec::{
@@ -26,35 +27,7 @@ use bba_proto::{
     SEALED_MESSAGE_V3_PREFIX, SignupVerifyDto, VoteDirection, VoteRequestDto,
     WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
 };
-use std::future::Future;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::task::{Context, Poll, Waker};
 use zeroize::Zeroizing;
-
-async fn run_off_thread_and_yield<F, T>(fut: F, label: &str) -> T
-where
-    F: Future<Output = T>,
-{
-    tokio::pin!(fut);
-    let noop = Waker::noop();
-    let mut cx = Context::from_waker(noop);
-    assert!(
-        matches!(fut.as_mut().poll(&mut cx), Poll::Pending),
-        "{label} must dispatch work to spawn_blocking and yield Poll::Pending on first poll"
-    );
-
-    let sibling_ticks = Arc::new(AtomicUsize::new(0));
-    let ticks_bg = Arc::clone(&sibling_ticks);
-    let (res, ()) = tokio::join!(fut, async move {
-        for _ in 0..8 {
-            ticks_bg.fetch_add(1, Ordering::SeqCst);
-            tokio::task::yield_now().await;
-        }
-    });
-    assert_eq!(sibling_ticks.load(Ordering::SeqCst), 8);
-    res
-}
 
 #[tokio::test(flavor = "current_thread")]
 async fn device_key_derivation_and_signing_workers_run_off_async_thread_with_valid_signatures() {
@@ -63,7 +36,7 @@ async fn device_key_derivation_and_signing_workers_run_off_async_thread_with_val
         .device_signing_pubkey_bytes()
         .expect("derive expected device pubkey");
 
-    let derived_pk = run_off_thread_and_yield(
+    let derived_pk = run_on_blocking_pool(
         device_signing_pubkey_in_worker(&ks),
         "device_signing_pubkey_in_worker",
     )
@@ -82,7 +55,7 @@ async fn device_key_derivation_and_signing_workers_run_off_async_thread_with_val
         device_id,
         ..Default::default()
     };
-    let (auth_pk, signed_sess) = run_off_thread_and_yield(
+    let (auth_pk, signed_sess) = run_on_blocking_pool(
         derive_pubkey_and_sign_request_in_worker(&ks, sess_req, challenge_ctx),
         "derive_pubkey_and_sign_request_in_worker(AuthSessionRequestDto)",
     )
@@ -102,7 +75,7 @@ async fn device_key_derivation_and_signing_workers_run_off_async_thread_with_val
         verification_code: None,
         device_signature_b64: String::new(),
     };
-    let (verify_pk, signed_verify) = run_off_thread_and_yield(
+    let (verify_pk, signed_verify) = run_on_blocking_pool(
         derive_pubkey_and_sign_request_in_worker(&ks, verify_dto, ()),
         "derive_pubkey_and_sign_request_in_worker(SignupVerifyDto)",
     )
@@ -121,7 +94,7 @@ async fn device_key_derivation_and_signing_workers_run_off_async_thread_with_val
         direction: VoteDirection::Upvote,
         ..Default::default()
     };
-    let signed_vote = run_off_thread_and_yield(
+    let signed_vote = run_on_blocking_pool(
         sign_request_in_worker(&ks, vote_req, target_ctx),
         "sign_request_in_worker(VoteRequestDto)",
     )
@@ -139,7 +112,7 @@ async fn device_key_derivation_and_signing_workers_run_off_async_thread_with_val
         target_id: 55,
         payment_proof: String::new(),
     };
-    let signed_terms = run_off_thread_and_yield(
+    let signed_terms = run_on_blocking_pool(
         sign_request_in_worker(&ks, PayAccessRequestDto::default(), pay_terms_ctx.clone()),
         "sign_request_in_worker(PayAccessRequestDto terms)",
     )
@@ -168,7 +141,7 @@ async fn device_key_derivation_and_signing_workers_run_off_async_thread_with_val
         rules_version: 0,
         ..Default::default()
     };
-    let signed_pay = run_off_thread_and_yield(
+    let signed_pay = run_on_blocking_pool(
         sign_request_in_worker(&ks, pay_quote_req, pay_quote_ctx.clone()),
         "sign_request_in_worker(PayAccessRequestDto quote)",
     )
@@ -193,7 +166,7 @@ async fn device_key_derivation_and_signing_workers_run_off_async_thread_with_val
         new_ratchet_tree_b64: Some(b64_encode(b"ratchet-tree-bytes")),
         ..Default::default()
     };
-    let signed_ext = run_off_thread_and_yield(
+    let signed_ext = run_on_blocking_pool(
         sign_request_parts_in_worker(&ks, ext_req, ext_ctx.clone()),
         "sign_request_parts_in_worker(ExternalCommitRequestDto)",
     )
@@ -224,7 +197,7 @@ async fn local_device_proof_worker_runs_off_async_thread_and_preserves_none() {
         .expect("certify device keystore");
     let expected = local_device_proof(&certified).expect("sync local_device_proof succeeds");
 
-    let got = run_off_thread_and_yield(
+    let got = run_on_blocking_pool(
         local_device_proof_in_worker(&certified),
         "local_device_proof_in_worker(certified)",
     )
@@ -256,7 +229,7 @@ async fn local_device_proof_worker_runs_off_async_thread_and_preserves_none() {
     cert.signature_b64 = b64_encode(&sig_bytes);
     bad_cert.keep_certificate(&root_pk, cert);
     assert_eq!(local_device_proof(&bad_cert), None);
-    let got_bad = run_off_thread_and_yield(
+    let got_bad = run_on_blocking_pool(
         local_device_proof_in_worker(&bad_cert),
         "local_device_proof_in_worker(tampered certificate)",
     )
@@ -281,7 +254,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     )
     .expect("seal plain DM request");
 
-    let (open_res, returned_enc, returned_ct) = run_off_thread_and_yield(
+    let (open_res, returned_enc, returned_ct) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::DmRequest {
                 initiator_agent_id: init_id,
@@ -305,7 +278,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     // failure) while returning enc and ct intact.
     let mut bad_ct = ct.clone();
     bad_ct[0] ^= 0xFF;
-    let (bad_res, bad_ret_enc, bad_ret_ct) = run_off_thread_and_yield(
+    let (bad_res, bad_ret_enc, bad_ret_ct) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::DmRequest {
                 initiator_agent_id: init_id,
@@ -324,7 +297,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     assert_eq!(bad_ret_enc, enc);
     assert_eq!(bad_ret_ct, bad_ct);
 
-    let (wrong_aad_res, _, _) = run_off_thread_and_yield(
+    let (wrong_aad_res, _, _) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::DmRequest {
                 initiator_agent_id: init_id,
@@ -346,7 +319,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     let now_secs = 1_700_000_000;
 
     // Wallet-check decode runs off the async thread and returns guarded bytes unchanged.
-    let (opened, plain_needs_wallet) = run_off_thread_and_yield(
+    let (opened, plain_needs_wallet) = run_on_blocking_pool(
         dm_opening_needs_wallet_lookup_in_worker(opened),
         "dm_opening_needs_wallet_lookup_in_worker(plain)",
     )
@@ -356,7 +329,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     assert_eq!(opened.as_slice(), plain_note);
 
     // Plain-text DM opening renders off the async thread with identical sanitized body and fence.
-    let rendered_plain = run_off_thread_and_yield(
+    let rendered_plain = run_on_blocking_pool(
         render_dm_opening_in_worker(
             source_id.clone(),
             fence_source.clone(),
@@ -390,7 +363,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     let (_, framed_bytes) =
         prepare_sealed_opening_or_note_bytes("structured opening body", &extra, None, None)
             .expect("encode framed v3 opening");
-    let (framed_guarded, framed_needs_wallet) = run_off_thread_and_yield(
+    let (framed_guarded, framed_needs_wallet) = run_on_blocking_pool(
         dm_opening_needs_wallet_lookup_in_worker(Zeroizing::new(framed_bytes.clone())),
         "dm_opening_needs_wallet_lookup_in_worker(framed fields)",
     )
@@ -414,7 +387,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     let (_, commit_bytes) =
         prepare_sealed_opening_or_note_bytes("opening with commitment", &[], None, Some(&summary))
             .expect("encode framed v3 commitment opening");
-    let (commit_guarded, commit_needs_wallet) = run_off_thread_and_yield(
+    let (commit_guarded, commit_needs_wallet) = run_on_blocking_pool(
         dm_opening_needs_wallet_lookup_in_worker(Zeroizing::new(commit_bytes.clone())),
         "dm_opening_needs_wallet_lookup_in_worker(framed commitment)",
     )
@@ -435,7 +408,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
         },
     )
     .expect("sync framed render succeeds");
-    let worker_framed = run_off_thread_and_yield(
+    let worker_framed = run_on_blocking_pool(
         render_dm_opening_in_worker(
             source_id.clone(),
             fence_source.clone(),
@@ -467,7 +440,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     // Malformed framed v3 payload yields the fixed notice without exposing raw bytes.
     let mut malformed = SEALED_MESSAGE_V3_PREFIX.to_vec();
     malformed.extend_from_slice(b"{not-valid-json-raw-secret");
-    let worker_malformed = run_off_thread_and_yield(
+    let worker_malformed = run_on_blocking_pool(
         render_dm_opening_in_worker(
             source_id.clone(),
             fence_source.clone(),
@@ -494,7 +467,7 @@ async fn dm_request_open_and_render_workers_run_off_async_thread() {
     }
 
     // `unsafe_raw = true` renders unfenced text off the async thread for `dm read/list --unsafe-raw`.
-    let worker_raw = run_off_thread_and_yield(
+    let worker_raw = run_on_blocking_pool(
         render_dm_opening_in_worker(
             source_id,
             fence_source,
@@ -570,7 +543,7 @@ async fn dm_opening_batch_worker_runs_off_async_thread_and_isolates_failures() {
         }),
     ];
 
-    let results = run_off_thread_and_yield(
+    let results = run_on_blocking_pool(
         open_dm_openings_batch_in_worker(batch, &ks.device.hpke_private_key),
         "open_dm_openings_batch_in_worker(mixed page)",
     )
@@ -619,7 +592,7 @@ async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
         .expect("hpke box")
         .seal_oneshot(&pk, b"bba-listing-relay-v1", &relay_aad, relay_plain)
         .expect("seal listing relay");
-    let (opened_relay, ret_enc, ret_ct) = run_off_thread_and_yield(
+    let (opened_relay, ret_enc, ret_ct) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::Oneshot {
                 info: b"bba-listing-relay-v1",
@@ -643,7 +616,7 @@ async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
 
     let mut bad_relay_ct = relay_ct;
     bad_relay_ct[0] ^= 0xFF;
-    let (bad_relay, _, _) = run_off_thread_and_yield(
+    let (bad_relay, _, _) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::Oneshot {
                 info: b"bba-listing-relay-v1",
@@ -670,7 +643,7 @@ async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
         Zeroizing::new(alert_plain.to_vec()),
     )
     .expect("seal alert");
-    let (opened_alert, _, _) = run_off_thread_and_yield(
+    let (opened_alert, _, _) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::SealedAlert {
                 aad: alert_aad.clone(),
@@ -689,7 +662,7 @@ async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
         alert_plain
     );
 
-    let (wrong_alert_aad, _, _) = run_off_thread_and_yield(
+    let (wrong_alert_aad, _, _) = run_on_blocking_pool(
         open_inbox_hpke_in_worker(
             InboxHpkeOpen::SealedAlert {
                 aad: b"bba:inbox:agt_0000000000001:social:evt_wrong".to_vec(),
@@ -719,7 +692,7 @@ async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
     let sig = signer
         .sign_bytes(&canonical)
         .expect("sign canonical inner market payload");
-    let valid_sig = run_off_thread_and_yield(
+    let valid_sig = run_on_blocking_pool(
         verify_ml_dsa_87_in_worker(signer_pk.clone(), canonical.clone(), sig.clone()),
         "verify_ml_dsa_87_in_worker(valid)",
     )
@@ -729,7 +702,7 @@ async fn inbox_hpke_and_inner_market_verify_workers_run_off_async_thread() {
 
     let mut tampered_sig = sig;
     tampered_sig[0] ^= 0xFF;
-    let invalid_sig = run_off_thread_and_yield(
+    let invalid_sig = run_on_blocking_pool(
         verify_ml_dsa_87_in_worker(signer_pk, canonical, tampered_sig),
         "verify_ml_dsa_87_in_worker(tampered)",
     )

@@ -17,28 +17,14 @@
     reason = "integration test assertions"
 )]
 
+use crate::common::blocking_pool::run_on_blocking_pool;
 use crate::common::files::{TempDir, temp_dir, write_mode};
 use bba_cli::mls_cache_render::load_dm_ack_markers_for_identity_async;
 use bba_cli::mls_state::MlsGroupStore;
 use bba_proto::{ErrorCode, IdKind, format_typed_id};
 use std::collections::BTreeSet;
 use std::future::Future as _;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
-
-fn assert_offloaded_poll_pending<F>(fut: &mut std::pin::Pin<&mut F>, label: &str)
-where
-    F: std::future::Future,
-{
-    let noop = Waker::noop();
-    let mut cx = Context::from_waker(noop);
-    let first = fut.as_mut().poll(&mut cx);
-    assert!(
-        matches!(first, Poll::Pending),
-        "{label} must run in spawn_blocking and yield Poll::Pending on poll 1"
-    );
-}
 
 #[tokio::test(flavor = "current_thread")]
 async fn load_dm_ack_markers_runs_off_current_thread_and_reads_all_dms_once() {
@@ -73,9 +59,9 @@ async fn load_dm_ack_markers_runs_off_current_thread_and_reads_all_dms_once() {
         &agent_id,
         &device_id,
     );
-    tokio::pin!(fut_absent);
-    assert_offloaded_poll_pending(&mut fut_absent, "load_dm_ack_markers (absent)");
-    let absent = fut_absent.await.expect("absent unread-state succeeds");
+    let absent = run_on_blocking_pool(fut_absent, "load_dm_ack_markers (absent)")
+        .await
+        .expect("absent unread-state succeeds");
     assert!(absent.is_empty());
 
     // 3. Populated unread-state.json loads all DMs in one worker call while sibling tasks tick.
@@ -111,24 +97,14 @@ async fn load_dm_ack_markers_runs_off_current_thread_and_reads_all_dms_once() {
     )
     .expect("write unread-state.json");
 
-    let sibling_ticks = Arc::new(AtomicUsize::new(0));
-    let ticks_bg = Arc::clone(&sibling_ticks);
     let fut = load_dm_ack_markers_for_identity_async(
         keystore_path.clone(),
         origin,
         &agent_id,
         &device_id,
     );
-    tokio::pin!(fut);
-    assert_offloaded_poll_pending(&mut fut, "load_dm_ack_markers (populated)");
-    let (res, ()) = tokio::join!(fut, async move {
-        for _ in 0..8 {
-            ticks_bg.fetch_add(1, Ordering::SeqCst);
-            tokio::task::yield_now().await;
-        }
-    });
+    let res = run_on_blocking_pool(fut, "load_dm_ack_markers (populated)").await;
     let by_dm = res.expect("populated unread-state loads cleanly");
-    assert_eq!(sibling_ticks.load(Ordering::SeqCst), 8);
     assert_eq!(by_dm.len(), 3);
     assert_eq!(
         by_dm.get(&dm1),

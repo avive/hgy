@@ -1,3 +1,4 @@
+pub mod blocking_pool;
 pub mod callback_capture;
 pub mod certified_keystore;
 pub mod connect_proxy_double;

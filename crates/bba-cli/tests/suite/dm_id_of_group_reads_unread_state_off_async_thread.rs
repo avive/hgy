@@ -11,12 +11,11 @@
     reason = "integration test assertions"
 )]
 
+use crate::common::blocking_pool::run_on_blocking_pool;
 use crate::common::files::{TempDir, temp_dir, write_mode};
 use bba_cli::mls_cache_render::dm_id_of_group_for_identity_async;
 use bba_proto::{IdKind, format_typed_id};
 use std::future::Future as _;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 #[tokio::test(flavor = "current_thread")]
@@ -41,8 +40,7 @@ async fn dm_id_of_group_runs_off_current_thread_and_resolves_recorded_group() {
         "empty identity must resolve Ready(None) without spawning a worker"
     );
 
-    // 2. Populated unread-state.json runs in spawn_blocking (Poll::Pending on poll 1) and matches
-    //    `group_id -> dm_id` while sibling async tasks make progress.
+    // 2. Populated unread-state.json runs on the blocking pool and matches `group_id -> dm_id`.
     let mut dms = serde_json::Map::new();
     dms.insert(dm1.clone(), serde_json::json!({ "group_id": grp1 }));
     let state_json = serde_json::json!({
@@ -62,8 +60,6 @@ async fn dm_id_of_group_runs_off_current_thread_and_resolves_recorded_group() {
     )
     .expect("write unread-state.json");
 
-    let sibling_ticks = Arc::new(AtomicUsize::new(0));
-    let ticks_bg = Arc::clone(&sibling_ticks);
     let fut = dm_id_of_group_for_identity_async(
         keystore_path.clone(),
         origin,
@@ -71,19 +67,7 @@ async fn dm_id_of_group_runs_off_current_thread_and_resolves_recorded_group() {
         &device_id,
         &grp1,
     );
-    tokio::pin!(fut);
-    let first = fut.as_mut().poll(&mut cx);
-    assert!(
-        matches!(first, Poll::Pending),
-        "dm_id_of_group_for_identity_async must run in spawn_blocking and yield Poll::Pending"
-    );
-    let (found, ()) = tokio::join!(fut, async move {
-        for _ in 0..8 {
-            ticks_bg.fetch_add(1, Ordering::SeqCst);
-            tokio::task::yield_now().await;
-        }
-    });
-    assert_eq!(sibling_ticks.load(Ordering::SeqCst), 8);
+    let found = run_on_blocking_pool(fut, "dm_id_of_group_for_identity_async").await;
     assert_eq!(found.as_deref(), Some(dm1.as_str()));
 
     // 3. Unknown group returns None, and foreign identity fails closed to None.

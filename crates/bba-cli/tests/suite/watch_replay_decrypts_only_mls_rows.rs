@@ -6,6 +6,7 @@
 
 #![allow(clippy::expect_used, clippy::panic, reason = "test assertions")]
 
+use crate::common::blocking_pool::run_on_blocking_pool;
 use crate::common::unread_mock_server::{
     UnreadMockConfig, UnreadMockServer, make_dm_view, repin_and_save_keystore, seed_enrolled_agent,
     unread_temp_dir,
@@ -514,10 +515,6 @@ async fn dlq_replay_pass1_decodes_sealed_items_once_off_async_thread_and_collect
     use bba_cli::watch_dlq_copy::DlqSealedItemAuth;
     use bba_cli::{PreopenedMlsRow, ServerClockAnchor, prepare_replay_dlq_pass1_async};
     use bba_crypto::InboxRecoveryKeyCache;
-    use std::future::Future as _;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::task::{Context, Poll, Waker};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let now_ms = u64::try_from(
@@ -639,33 +636,15 @@ async fn dlq_replay_pass1_decodes_sealed_items_once_off_async_thread_and_collect
     let mut replay_cache = InboxRecoveryKeyCache::default();
     let clock = Some(ServerClockAnchor::from_unix_ms(now_ms));
 
-    // Poll once on the `current_thread` runtime before awaiting: a `spawn_blocking` worker yields
-    // `Poll::Pending` so sibling tasks keep making progress instead of blocking the async thread.
-    let sibling_ticks = Arc::new(AtomicUsize::new(0));
-    let ticks_bg = Arc::clone(&sibling_ticks);
     let fut = prepare_replay_dlq_pass1_async(
         vec![live_primary, live_dup, expired_row, bad_body_row],
         pass,
         clock,
         &mut replay_cache,
     );
-    tokio::pin!(fut);
-    let noop = Waker::noop();
-    let mut cx = Context::from_waker(noop);
-    let first_poll = fut.as_mut().poll(&mut cx);
-    assert!(
-        matches!(first_poll, Poll::Pending),
-        "Pass 1 DLQ batch decode/auth must run in spawn_blocking and yield Poll::Pending"
-    );
-
-    let (pass1_res, ()) = tokio::join!(fut, async move {
-        for _ in 0..8 {
-            ticks_bg.fetch_add(1, Ordering::SeqCst);
-            tokio::task::yield_now().await;
-        }
-    });
-    assert_eq!(sibling_ticks.load(Ordering::SeqCst), 8);
-    let pass1 = pass1_res.expect("Pass 1 batch succeeds");
+    let pass1 = run_on_blocking_pool(fut, "Pass 1 of the DLQ batch")
+        .await
+        .expect("Pass 1 batch succeeds");
 
     // Only live decoded `SealedItem` groups enter `mls_groups` (deduplicated; expired excluded).
     assert_eq!(pass1.mls_groups, vec![grp_live.clone()]);

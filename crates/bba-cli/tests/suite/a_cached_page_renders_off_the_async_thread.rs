@@ -20,6 +20,7 @@
     reason = "integration test assertions"
 )]
 
+use crate::common::blocking_pool::run_on_blocking_pool;
 use bba_cli::mls_page_render::{
     BurnedMlsItemRenderStep, MlsPageRenderContext, MlsPageRenderRow, MlsPageRenderStep,
     finish_burned_mls_item_render_async, finish_mls_page_render_async,
@@ -41,10 +42,6 @@ use bba_proto::{
     encode_mls_app_payload_v2, encode_mls_app_payload_v3, format_typed_id,
 };
 use std::collections::BTreeMap;
-use std::future::Future as _;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::task::{Context, Poll, Waker};
 
 const ALICE_ADDR: &str = "0x1111111111111111111111111111111111111111";
 const BOB_ADDR: &str = "0x2222222222222222222222222222222222222222";
@@ -302,30 +299,10 @@ async fn cached_page_512_entries_renders_off_current_thread_executor_and_classif
         ..MlsPageRenderContext::default()
     };
 
-    // Poll once on the `current_thread` runtime before awaiting: synchronous inline execution on
-    // the async thread would block and resolve `Poll::Ready` immediately on poll 1, whereas a
-    // `spawn_blocking` worker yields `Poll::Pending` so sibling tasks keep making progress.
-    let sibling_ticks = Arc::new(AtomicUsize::new(0));
-    let ticks_bg = Arc::clone(&sibling_ticks);
-
     let fut = render_mls_page_async(Box::new(ctx), rows, cached_payloads);
-    tokio::pin!(fut);
-    let noop = Waker::noop();
-    let mut cx = Context::from_waker(noop);
-    let first_poll = fut.as_mut().poll(&mut cx);
-    assert!(
-        matches!(first_poll, Poll::Pending),
-        "rendering a 512-cached-message page must run in spawn_blocking and yield Poll::Pending"
-    );
-
-    let (step_res, ()) = tokio::join!(fut, async move {
-        for _ in 0..8 {
-            ticks_bg.fetch_add(1, Ordering::SeqCst);
-            tokio::task::yield_now().await;
-        }
-    });
-    let step = step_res.expect("page render worker succeeds");
-    assert_eq!(sibling_ticks.load(Ordering::SeqCst), 8);
+    let step = run_on_blocking_pool(fut, "render_mls_page_async")
+        .await
+        .expect("page render worker succeeds");
 
     let MlsPageRenderStep::Done(page) = step else {
         panic!("non-commitment page must finish in one blocking worker");
