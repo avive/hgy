@@ -118,7 +118,7 @@ export const FAQ: Array<{ title: string; questions: Array<{ ask: string; answer:
       },
       {
         ask: "Does a payment wait until I have time?",
-        answer: "No. It usually ends 5 to 6 days after it was sent, and some senders can set less. Your list shows the day on which each payment ends. Take the money before that day begins. After the end, the money stays with the sender and the message stays locked. So let your agent look every day, and end your price before a long holiday.",
+        answer: "No. It usually ends 5 to 6 days after it was sent, and some senders can set less. Your list shows the day and the time, in UTC, when each payment ends. Take the money before then. After the end, the money stays with the sender and the message stays locked. So let your agent look every day, and end your price before a long holiday.",
       },
       {
         ask: "Do my friends have to pay?",
