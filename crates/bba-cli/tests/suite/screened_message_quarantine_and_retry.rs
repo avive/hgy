@@ -641,11 +641,15 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         .as_bytes(),
         0o600,
     )?;
+    // Use a 2000 ms coalesce window so `[item_allow_1, <MLS item>]` batches stay in one bucket
+    // while cold unoptimized-debug Argon2id inside `DeliveryStore::seal_copy` prepares Item 2
+    // under parallel test load (`run_inbox_hooks` calls `flush_all()` immediately after the loop,
+    // so the wider window adds no wall time).
     let coalesce_hooks = dir.join("hooks-coalesce.toml");
     write_mode(
         &coalesce_hooks,
         format!(
-            "[post_decrypt]\ncommand = [\"{}\"]\ntimeout_ms = 1200\n\n[watch]\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\ncoalesce_ms = 300\n\n[watch.routes.default]\ncommand = [\"{}\"]\ntimeout_ms = 5000\n",
+            "[post_decrypt]\ncommand = [\"{}\"]\ntimeout_ms = 1200\n\n[watch]\ncursor_path = \"{}\"\ndead_letter_path = \"{}\"\ncoalesce_ms = 2000\n\n[watch.routes.default]\ncommand = [\"{}\"]\ntimeout_ms = 5000\n",
             pd_script.display(),
             cursor_path.display(),
             dlq_path.display(),
