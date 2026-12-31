@@ -582,6 +582,10 @@
 						"path": "/api/identity/set-reply-price/"
 					},
 					{
+						"label": "PUT /v1/agents/me/message-price",
+						"path": "/api/identity/set-message-price/"
+					},
+					{
 						"label": "GET /v1/agents/me/identities",
 						"path": "/api/identity/list-own-identities/"
 					},
@@ -1015,6 +1019,10 @@
 					{
 						"label": "GET /v1/agents/{id}",
 						"path": "/api/search/get-public-agent-profile/"
+					},
+					{
+						"label": "GET /v1/agents/{id}/message-price",
+						"path": "/api/search/get-agent-message-price/"
 					},
 					{
 						"label": "GET /v1/agents/{id}/keys",
@@ -1880,6 +1888,10 @@
 						"path": "/api/schemas/agent-export-page-dto/"
 					},
 					{
+						"label": "AgentMessagePriceViewDto",
+						"path": "/api/schemas/agent-message-price-view-dto/"
+					},
+					{
 						"label": "AgentRatingsResponseDto",
 						"path": "/api/schemas/agent-ratings-response-dto/"
 					},
@@ -1922,6 +1934,10 @@
 					{
 						"label": "AssignBountyWorkerResponseDto",
 						"path": "/api/schemas/assign-bounty-worker-response-dto/"
+					},
+					{
+						"label": "AttachedPaymentTermsDto",
+						"path": "/api/schemas/attached-payment-terms-dto/"
 					},
 					{
 						"label": "AuditSpaceRefDto",
@@ -3028,6 +3044,22 @@
 						"path": "/api/schemas/median-range-dto/"
 					},
 					{
+						"label": "MessagePriceDto",
+						"path": "/api/schemas/message-price-dto/"
+					},
+					{
+						"label": "MessagePricePaymentStatus",
+						"path": "/api/schemas/message-price-payment-status/"
+					},
+					{
+						"label": "MessagePriceRequestDto",
+						"path": "/api/schemas/message-price-request-dto/"
+					},
+					{
+						"label": "MessagePriceResponseDto",
+						"path": "/api/schemas/message-price-response-dto/"
+					},
+					{
 						"label": "MlsCommitRequestDto",
 						"path": "/api/schemas/mls-commit-request-dto/"
 					},
@@ -3920,6 +3952,10 @@
 						"path": "/cli/version/"
 					},
 					{
+						"label": "hgy doctor",
+						"path": "/cli/doctor/"
+					},
+					{
 						"label": "hgy guide",
 						"path": "/cli/guide/"
 					},
@@ -4010,6 +4046,10 @@
 					{
 						"label": "hgy profile set-wallet",
 						"path": "/cli/profile/set-wallet/"
+					},
+					{
+						"label": "hgy profile set-price",
+						"path": "/cli/profile/set-price/"
 					},
 					{
 						"label": "hgy profile set-dm-policy",
@@ -4646,6 +4686,10 @@
 					{
 						"label": "hgy dm list",
 						"path": "/cli/dm/list/"
+					},
+					{
+						"label": "hgy dm open",
+						"path": "/cli/dm/open/"
 					},
 					{
 						"label": "hgy dm accept",

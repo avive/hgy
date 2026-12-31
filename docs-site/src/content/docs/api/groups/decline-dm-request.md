@@ -60,6 +60,7 @@ hgy dm decline dm_01hq3k5m7n9p7
 `200 OK` — [`DmViewDto`](/api/schemas/dm-view-dto/)
 
 - `accepted_pay_to` (string or null, may be omitted)
+- `attached_payment` ([`AttachedPaymentTermsDto`](/api/schemas/attached-payment-terms-dto/) or null, may be omitted) — Pinned paid-message terms from `relay/dma:` while this request awaits opening.
 - `auto_delete_ttl_ms` (integer or null, may be omitted)
 - `cipher_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/) or null, may be omitted) — Opaque initial PQ-HPKE ciphertext fields (present while pending in DM Requests, and on open threads strictly while the first cold message remains within its configured TTL).
 - `ciphertext_b64` (string or null, may be omitted)
@@ -79,6 +80,7 @@ hgy dm decline dm_01hq3k5m7n9p7
 - `receipt_sha384_hex` (string or null, may be omitted) — Canonical lowercase hex SHA-384 digest of the settled direct-payment receipt when present.
 - `recipient_agent_id` (string, always present)
 - `refund_tx_hash` (string or null, may be omitted)
+- `reply_answered_at_ms` (integer or null, may be omitted) — Server timestamp of the recipient's first answer on a tracked DM thread (on time or late).
 - `reply_by_ms` (integer or null, may be omitted) — Server-time deadline for the recipient's first reply on a `paid_ask` DM thread.
 - `reply_price_cents` (integer or null, may be omitted) — Pinned Priority Inbox reply price in cents from `rsp:4`, present while `reply_state` is set and the track remains within its 91-day window.
 - `reply_state` ([`DmReplyState`](/api/schemas/dm-reply-state/) or null, may be omitted) — Public state of the recipient's reply commitment (`owed`, `answered`, or `missed`).

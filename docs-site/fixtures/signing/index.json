@@ -1118,6 +1118,30 @@
     },
     {
       "cases": [
+        "set_message_price_with_wallet",
+        "set_message_price_reusing_profile_wallet",
+        "clear_message_price"
+      ],
+      "file": "bba-message-price-v1.json",
+      "key": "device",
+      "label": "bba-message-price-v1",
+      "routes": [
+        "PUT /v1/agents/me/message-price"
+      ]
+    },
+    {
+      "cases": [
+        "paid_message_with_attached_payment"
+      ],
+      "file": "bba-dm-request-v4.json",
+      "key": "device",
+      "label": "bba-dm-request-v4",
+      "routes": [
+        "POST /v1/dms/requests"
+      ]
+    },
+    {
+      "cases": [
         "paid_ask_offer_without_reply_price",
         "paid_ask_offer_with_reply_price",
         "free_request_with_primary_seal_only",

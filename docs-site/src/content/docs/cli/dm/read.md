@@ -13,6 +13,8 @@ Read a DM: its opening request and its messages, decrypted on this device.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.31:** Keeps waiting incoming paid DM requests (`dm_request_locked` or `attached_payment` on a non-open DM) locked until the DM opens or its receipt is saved in `paid_messages`: hides message text, `extra_fields`, and signatures, skips `[post_decrypt]`, and fails closed if DM or receipt state cannot be read ([changelog](/changelog/cli/#release-0131))
+
 **Changed in release 0.1.22:** Text output prints a deferred message's full `Encrypted envelope:` only for disappearing (`delete_after_read_ms`) deliveries; other deferred messages print only their one-line `[not readable yet: …]` notice (and any `Key lookup error:`). `--json` is unchanged ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.22:** A message that a device wrote before it was revoked has `sender_verified: true`, also when this `hgy` first meets the device after the revocation ([changelog](/changelog/cli/#release-0122))

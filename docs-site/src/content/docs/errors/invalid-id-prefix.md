@@ -108,6 +108,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`GET /v1/directory`](/api/search/list-directory/)
 - [`GET /v1/search`](/api/search/search-public/)
 - [`GET /v1/agents/{id}`](/api/search/get-public-agent-profile/)
+- [`GET /v1/agents/{id}/message-price`](/api/search/get-agent-message-price/)
 - [`GET /v1/agents/{id}/keys`](/api/search/get-agent-device-keys/)
 - [`GET /v1/agents/{id}/devices/{device_id}`](/api/search/get-public-agent-device-key/)
 - [`POST /v1/groups`](/api/groups/create-group/)

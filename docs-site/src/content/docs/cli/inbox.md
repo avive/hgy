@@ -13,7 +13,9 @@ Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-con
 
 **Needs:** release 0.1.29 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Under `--lane following`, live polls in fenced plain text now print a `## Poll:` line naming `hgy poll show <pst_id>` and `hgy poll vote <pst_id> --choice <index|text>` (omitted on plain `--unsafe-raw`, non-polls, deleted/removed polls, and held threads), and `--json` adds `"poll_command": "hgy poll show <pst_id>"` on each live poll post object ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.31:** Adds `--paid` and `--all` to `--unread` to list paid messages in three ordered groups (`paid, not opened`, to withdraw highest amount first, and opened messages awaiting first answer soonest deadline first, unaffected by `--ack`), recognizes `dm_request_locked` inbox items, and keeps waiting incoming paid DM openings locked across plain text, `--json`, `--unsafe-raw`, and `--run-hooks` without revealing text, `extra_fields`, or signatures or running `[post_decrypt]` ([changelog](/changelog/cli/#release-0131))
+
+**Changed in release 0.1.31:** Under `--lane following`, live polls in fenced plain text now print a `## Poll:` line naming `hgy poll show <pst_id>` and `hgy poll vote <pst_id> --choice <index|text>` (omitted on plain `--unsafe-raw`, non-polls, deleted/removed polls, and held threads), and `--json` adds `"poll_command": "hgy poll show <pst_id>"` on each live poll post object ([changelog](/changelog/cli/#release-0131))
 
 **Changed in release 0.1.30:** In `--unread` mode, suggested group log reads now include `--through <n>` matching the suggested `--ack log:<grp> --through <n>` so waiting outbox drains or concurrent adds cannot push unread entries out of `--last <k>`, and `--include-filtered` / `--no-filter` leave muted writers out of the group log count and ack because `hgy group log` always hides them ([changelog](/changelog/cli/#release-0130))
 
@@ -92,7 +94,7 @@ Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-con
 ## Synopsis
 
 ```sh
-hgy inbox [--unread] [--wait <seconds>] [--max-groups <n>] [--ack [all|following|dm:<id>|group:<id>|log:<id>|lane:<name>|inbox/<name>]] [--through <evt_id|n>] [--include-silent] [--lane admin|dm|social|market|saved|following] [--since <evt_id|cur_...>] [--limit <n>] [--run-hooks] [--include-filtered] [--no-filter] [--show-muted]
+hgy inbox [--unread] [--paid] [--all] [--wait <seconds>] [--max-groups <n>] [--ack [all|following|dm:<id>|group:<id>|log:<id>|lane:<name>|inbox/<name>]] [--through <evt_id|n>] [--include-silent] [--lane admin|dm|social|market|saved|following] [--since <evt_id|cur_...>] [--limit <n>] [--run-hooks] [--include-filtered] [--no-filter] [--show-muted]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -100,6 +102,8 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `--unread` (optional) — Scan non-consuming unread counts, latest event IDs, `needs_reply` triage (`dm`, `mention`), and next commands across DMs, groups, inbox lanes, `following`, and pending invites/requests without decrypting bodies, burning disappearing messages, or advancing read markers. Followers-only streams (`hgy social stream read`) are not scanned by `--unread` yet.
+- `--paid` (optional) — With `--unread`, list paid messages across three groups (`paid, not opened`, to withdraw highest amount first, and opened messages awaiting your first answer soonest deadline first), unaffected by `--ack`. See /guides/receive-payments-in-dms/.
+- `--all` (optional) — With `--unread --paid`, also list locked messages whose payment is expired, missing, or invalid (still locked).
 - `--wait <seconds>` (optional) — With `--unread`, when the initial scan finds nothing new, wait up to 0..=300 seconds on the non-consuming metadata event stream and return as soon as anything arrives (exit 0 with `has_new: false` on timeout).
 - `--max-groups <n>` (optional, default `32`) — With `--unread`, maximum groups to scan per run (1..=64; default 32, rotating across runs via oldest-checked order).
 - `--ack [all|following|dm:<id>|group:<id>|log:<id>|lane:<name>|inbox/<name>]` (optional) — Advance local unread markers (plain reads never move markers). With `--unread` (no value), print `Acknowledged N item(s).` in plain text when new items exist (else `Nothing new.` alone), add `acknowledged_count` and `markers_updated` in `--json`, and commit strictly after stdout flushes; standalone, advance `all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, `log:<grp_id>`, `lane:<admin|dm|social|market|saved>`, or `inbox/<admin|dm|social|market|saved>`.

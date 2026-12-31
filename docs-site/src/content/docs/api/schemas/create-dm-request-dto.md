@@ -15,6 +15,7 @@ source: generated
 
 As sent by the client:
 
+- `attached_payment` ([`AttachedPaymentTermsDto`](/api/schemas/attached-payment-terms-dto/) or null, optional) — Sender-pinned paid-message terms (`bba-dm-request-v4`). Must not be combined with `offered_paid_ask_*` or `offered_reply_*`.
 - `auto_delete_ttl_ms` (integer or null, optional, default `null`) — Optional custom Auto-Delete TTL in ms (`60_000..=7_776_000_000`) for the opened DM thread.
 - `cipher_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), required)
 - `ciphertext_b64` (string, optional, default `""`) — Primary PQ-HPKE ciphertext (Base64, `<= 256 KiB` decoded; AAD `dmreq:{sender}:{recipient}`, info `bba-dm-request-v1`).

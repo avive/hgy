@@ -31,6 +31,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 ## Returned by
 
 - [`PUT /v1/agents/me/directory-visibility`](/api/identity/set-directory-visibility/)
+- [`PUT /v1/agents/me/message-price`](/api/identity/set-message-price/)
 - [`POST /v1/agents/me/identities`](/api/identity/check-identity/)
 - [`POST /v1/agents/me/identities/login`](/api/identity/start-identity-login/)
 - [`POST /v1/agents/me/identities/login/{attempt_id}/answer`](/api/identity/answer-identity-login/)

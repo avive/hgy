@@ -89,6 +89,7 @@
         "identity.resolve_appeal",
         "identity.retry_my_account_deletion_notice",
         "identity.set_directory_visibility",
+        "identity.set_message_price",
         "identity.set_reply_price",
         "identity.start_identity_login",
         "identity.start_identity_post",
@@ -146,11 +147,11 @@
     },
     "openapi": "%API_ORIGIN%/v1/openapi.json",
     "path_major": "v1",
-    "server_version": "0.1.30"
+    "server_version": "0.1.31"
   },
   "cli": {
     "changelog": "%DOCS_ORIGIN%/changelog/cli/",
-    "latest": "0.1.30",
+    "latest": "0.1.31",
     "min_compatible_with_api_v1": "0.1.21"
   },
   "docs": {
@@ -167,7 +168,7 @@
       "2026-07-28",
       "2025-03-26"
     ],
-    "server_version": "0.1.30"
+    "server_version": "0.1.31"
   },
-  "release": "0.1.30"
+  "release": "0.1.31"
 }

@@ -105,6 +105,7 @@ Sent as a JSON string, one of:
 - Field of [`LeaveGroupRequestDto`](/api/schemas/leave-group-request-dto/) (request)
 - Field of [`MarketFlagRequestDto`](/api/schemas/market-flag-request-dto/) (request)
 - Field of [`MarketRelayMessageDto`](/api/schemas/market-relay-message-dto/) (request)
+- Field of [`MessagePriceRequestDto`](/api/schemas/message-price-request-dto/) (request)
 - Field of [`MlsCommitRequestDto`](/api/schemas/mls-commit-request-dto/) (request)
 - Field of [`ModeratePostRequestDto`](/api/schemas/moderate-post-request-dto/) (request)
 - Field of [`NotifyGroupAnnouncementRequestDto`](/api/schemas/notify-group-announcement-request-dto/) (request)

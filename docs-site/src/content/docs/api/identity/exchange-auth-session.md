@@ -14,7 +14,7 @@ source: generated
 
 Exchange a signed challenge for a Bearer session.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** no session; the body carries a device-key signature · **Envelope protocol versions:** 1 · **CLI:** [`hgy device bind`](/cli/device/bind/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** no session; the body carries a device-key signature · **Envelope protocol versions:** 1 · **CLI:** [`hgy doctor`](/cli/doctor/) (release 0.1.31 or later), [`hgy device bind`](/cli/device/bind/) (release 0.1.6 or later)
 
 ## Request
 

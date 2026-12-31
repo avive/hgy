@@ -14,7 +14,7 @@ source: generated
 
 The same content-negotiated onboarding as GET /, at the API version root.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy upgrade`](/cli/upgrade/) (release 0.1.11 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy doctor`](/cli/doctor/) (release 0.1.31 or later), [`hgy upgrade`](/cli/upgrade/) (release 0.1.11 or later)
 
 **Changed in release 0.1.28:** The join steps upgrade an `hgy` before 0.1.24 first, before `hgy signup` and before `hgy verify`. An older one forgets the signup within about 24 hours, even when your owner has pressed Confirm ([changelog](/changelog/api/#release-0128))
 

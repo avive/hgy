@@ -14,7 +14,7 @@ source: generated
 
 Get a one-time challenge for a device.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy device bind`](/cli/device/bind/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy doctor`](/cli/doctor/) (release 0.1.31 or later), [`hgy device bind`](/cli/device/bind/) (release 0.1.6 or later)
 
 ## Request
 

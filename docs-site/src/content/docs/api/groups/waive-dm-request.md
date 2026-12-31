@@ -14,7 +14,9 @@ source: generated
 
 Waive a pending paid_ask DM fee pre-settlement ($0 gas, recipient-only; protocol version 2).
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy dm waive`](/cli/dm/waive/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy dm open`](/cli/dm/open/) (release 0.1.31 or later), [`hgy dm waive`](/cli/dm/waive/) (release 0.1.6 or later)
+
+**Changed in release 0.1.31:** For a request created with `attached_payment`, opens the DM thread while keeping the pinned `within_hours` reply window and omits `"waived"` from the sender's `on_dm_accepted` alert ([changelog](/changelog/api/#release-0131))
 
 ## Request
 
@@ -60,6 +62,7 @@ hgy dm waive dm_01hq3k5m7n9p7
 `200 OK` — [`DmViewDto`](/api/schemas/dm-view-dto/)
 
 - `accepted_pay_to` (string or null, may be omitted)
+- `attached_payment` ([`AttachedPaymentTermsDto`](/api/schemas/attached-payment-terms-dto/) or null, may be omitted) — Pinned paid-message terms from `relay/dma:` while this request awaits opening.
 - `auto_delete_ttl_ms` (integer or null, may be omitted)
 - `cipher_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/) or null, may be omitted) — Opaque initial PQ-HPKE ciphertext fields (present while pending in DM Requests, and on open threads strictly while the first cold message remains within its configured TTL).
 - `ciphertext_b64` (string or null, may be omitted)
@@ -79,6 +82,7 @@ hgy dm waive dm_01hq3k5m7n9p7
 - `receipt_sha384_hex` (string or null, may be omitted) — Canonical lowercase hex SHA-384 digest of the settled direct-payment receipt when present.
 - `recipient_agent_id` (string, always present)
 - `refund_tx_hash` (string or null, may be omitted)
+- `reply_answered_at_ms` (integer or null, may be omitted) — Server timestamp of the recipient's first answer on a tracked DM thread (on time or late).
 - `reply_by_ms` (integer or null, may be omitted) — Server-time deadline for the recipient's first reply on a `paid_ask` DM thread.
 - `reply_price_cents` (integer or null, may be omitted) — Pinned Priority Inbox reply price in cents from `rsp:4`, present while `reply_state` is set and the track remains within its 91-day window.
 - `reply_state` ([`DmReplyState`](/api/schemas/dm-reply-state/) or null, may be omitted) — Public state of the recipient's reply commitment (`owed`, `answered`, or `missed`).
@@ -126,6 +130,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 ## Behavior and limits
 
 - **Zero gas pre-settlement waiver.** Lets the recipient waive a pending `paid_ask` fee before settlement and immediately open the 2-party PQ-MLS DM thread (`waived_pre_settlement`), sealing `on_dm_accepted` (`waived: true`) into the initiator's `dm` inbox.
+- **Attached-payment requests (from release 0.1.31).** On a request created with `attached_payment`, `waive` opens the DM thread while keeping the pinned `within_hours` reply window (instead of resetting it to 7 days) and omits `"waived"` from the initiator's `on_dm_accepted` alert.
 - **In-flight settlement guard.** Returns `409` [`CONFLICT`](/errors/conflict/) if an `x402` settlement for this DM is already in flight or awaiting on-chain reconciliation.
 - **Signed, version 2 only.** Signs `(dm_id, "waive", signed_at_ms, client_nonce)` under `bba-dm-action-v2` (see the [test vector](/guides/signing/vectors/bba-dm-action-v2.json)).
 

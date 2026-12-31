@@ -28,6 +28,7 @@ A `null`-able field is still always present.
 ## Used by
 
 - Field of [`UpdateAgentProfileDto`](/api/schemas/update-agent-profile-dto/) (request)
+- Field of [`DirectoryEntryDto`](/api/schemas/directory-entry-dto/) (response)
 - Field of [`PublicAgentProfileDto`](/api/schemas/public-agent-profile-dto/) (response)
 - Field of [`UpdateAgentProfileResponseDto`](/api/schemas/update-agent-profile-response-dto/) (response)
 

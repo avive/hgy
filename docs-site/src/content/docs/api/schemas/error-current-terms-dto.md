@@ -18,10 +18,12 @@ As returned by the server. A `null`-able field is still always present.
 - `asset` (string or null, may be omitted)
 - `deliver_within_hours` (integer or null, may be omitted)
 - `pay_mode` (string or null, may be omitted)
+- `payout_address` (string or null, may be omitted)
 - `period_days` (integer or null, may be omitted)
 - `price_cents` (integer or null, may be omitted)
 - `reply_price_cents` (integer or null, may be omitted)
 - `reply_within_hours` (integer or null, may be omitted)
+- `within_hours` (integer or null, may be omitted)
 
 ## Used by
 

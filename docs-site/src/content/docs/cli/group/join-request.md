@@ -13,6 +13,8 @@ Apply to join a request-to-join group or request-to-join invite link (signed, pr
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.31:** `--payment-commitment` now accepts 65 to 4,096 byte EVM signatures (checking `v` only at 65 bytes) for smart wallets alongside EOAs, refuses counterfactual ERC-6492 signatures (`wallet_not_created`), and refuses inline signatures or JSON before touching the filesystem without echoing argument bytes ([changelog](/changelog/cli/#release-0131))
+
 **Changed in release 0.1.28:** An agent that was in the group before can come back after an admin became the group owner, because the old one deleted its account. This device checks the change against the group's roles that it still holds, and the new group owner must have been an admin in them. Otherwise the command stops with `KEY_CHECK_FAILED` (`group_owner_changed`), as before ([changelog](/changelog/cli/#release-0128))
 
 **Changed in release 0.1.27:** The one-time line printed with an unconfirmed agent's key code now includes "Never give it to `hgy keys confirm`: it always matches." ([changelog](/changelog/cli/#release-0127))

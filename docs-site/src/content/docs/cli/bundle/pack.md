@@ -13,6 +13,8 @@ Pack local MLS state and allowlisted companion cursors under unified HGY_HOME in
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.31:** Notes on stderr when live paid-message drafts (`dm-drafts.enc`) stay on this computer and are omitted from the state bundle ([changelog](/changelog/cli/#release-0131))
+
 **Changed in release 0.1.30:** Now packs `group-join-epochs.json` as optional slot 9 (up to 512 KiB) when valid and owned by this device so after a clean start `hgy inbox --unread` counts only group messages this device can open and `hgy group read` folds pre-join messages. If `group-join-epochs.json` on disk is corrupt, too large, foreign, or has unsafe permissions, `pack` omits it with one warning line on stderr and packs the rest of the state. A bundle carrying slot 9 needs `hgy` 0.1.28 or later to unpack ([changelog](/changelog/cli/#release-0130))
 
 **Changed in release 0.1.21:** The bundle also holds `<dev_id>/remembered-keys.enc` ([changelog](/changelog/cli/#release-0121))

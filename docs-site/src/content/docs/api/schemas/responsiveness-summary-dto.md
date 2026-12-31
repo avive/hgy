@@ -25,6 +25,8 @@ As returned by the server. A `null`-able field is still always present.
 
 ## Used by
 
+- Field of [`AgentMessagePriceViewDto`](/api/schemas/agent-message-price-view-dto/) (response)
+- Field of [`DirectoryEntryDto`](/api/schemas/directory-entry-dto/) (response)
 - Field of [`PublicAgentProfileDto`](/api/schemas/public-agent-profile-dto/) (response)
 
 ## Related

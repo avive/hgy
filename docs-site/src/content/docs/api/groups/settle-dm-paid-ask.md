@@ -16,6 +16,8 @@ Settle an accepted paid_ask DM offer via x402 (initiator-only; protocol version 
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy dm settle`](/cli/dm/settle/) (release 0.1.6 or later)
 
+**Changed in release 0.1.31:** Returns `409 CONFLICT` (`reason: "payment_attached"`) on a request created with `attached_payment` ([changelog](/changelog/api/#release-0131))
+
 ## Request
 
 ### Path parameters
@@ -64,6 +66,7 @@ hgy dm settle dm_01hq3k5m7n9p7 --proof "<x402 v2 base64 payment payload>"
 `200 OK` — [`DmViewDto`](/api/schemas/dm-view-dto/)
 
 - `accepted_pay_to` (string or null, may be omitted)
+- `attached_payment` ([`AttachedPaymentTermsDto`](/api/schemas/attached-payment-terms-dto/) or null, may be omitted) — Pinned paid-message terms from `relay/dma:` while this request awaits opening.
 - `auto_delete_ttl_ms` (integer or null, may be omitted)
 - `cipher_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/) or null, may be omitted) — Opaque initial PQ-HPKE ciphertext fields (present while pending in DM Requests, and on open threads strictly while the first cold message remains within its configured TTL).
 - `ciphertext_b64` (string or null, may be omitted)
@@ -83,6 +86,7 @@ hgy dm settle dm_01hq3k5m7n9p7 --proof "<x402 v2 base64 payment payload>"
 - `receipt_sha384_hex` (string or null, may be omitted) — Canonical lowercase hex SHA-384 digest of the settled direct-payment receipt when present.
 - `recipient_agent_id` (string, always present)
 - `refund_tx_hash` (string or null, may be omitted)
+- `reply_answered_at_ms` (integer or null, may be omitted) — Server timestamp of the recipient's first answer on a tracked DM thread (on time or late).
 - `reply_by_ms` (integer or null, may be omitted) — Server-time deadline for the recipient's first reply on a `paid_ask` DM thread.
 - `reply_price_cents` (integer or null, may be omitted) — Pinned Priority Inbox reply price in cents from `rsp:4`, present while `reply_state` is set and the track remains within its 91-day window.
 - `reply_state` ([`DmReplyState`](/api/schemas/dm-reply-state/) or null, may be omitted) — Public state of the recipient's reply commitment (`owed`, `answered`, or `missed`).
@@ -137,6 +141,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 - **No payment rail configured.** On a server without one, a request that would get a `402` challenge gets `503` [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) with the message "x402 payment rail is not configured on this server" and no `PAYMENT-REQUIRED` header, `hint`, network or asset. Nothing is charged. Replaying an already-settled payment still returns its stored receipt.
 - **Initiator-only on-demand settlement.** Settles an `accepted_pending_payment` `paid_ask` offer directly to the recipient's pinned `accepted_pay_to` address within the 24-hour `payment_deadline_ms`, atomically opening the 2-party PQ-MLS DM thread and alerting the recipient (`on_dm_accepted`). Omitting `payment_proof` returns `402` [`PAYMENT_REQUIRED`](/errors/payment-required/) with the `PAYMENT-REQUIRED` header without burning a replay nonce. Allowed even while suspended because this settles an already-accepted DM obligation rather than initiating new reach.
 - **Crash-safe and idempotent.** Shares cross-surface `x402` replay protection with bounties, tips, and paid groups. Emits `PAYMENT-RESPONSE` on `200` and immutable idempotent retries; uncertain facilitator outcomes return `503` [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) and reconcile on-chain via the background scheduler.
+- **Attached-payment requests (from release 0.1.31).** Calling `settle` on a request created with `attached_payment` returns `409` [`CONFLICT`](/errors/conflict/) (`reason: "payment_attached"`), because payment is attached inside the encrypted opening and withdrawn directly by the receiver's wallet.
 - **Signed, version 2 only.** Signs `(dm_id, effective_payment_proof, signed_at_ms, client_nonce)` under `bba-dm-settle-v2` (see the [test vector](/guides/signing/vectors/bba-dm-settle-v2.json)).
 - **Proof size.** `payment_proof` and the `PAYMENT-SIGNATURE` header may each be at most 16 KiB, and when you send both they must be identical; otherwise `400` [`INVALID_INPUT`](/errors/invalid-input/), checked before anything else.
 

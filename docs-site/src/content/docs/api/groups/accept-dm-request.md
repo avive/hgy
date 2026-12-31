@@ -16,6 +16,8 @@ Accept a pending DM request or paid_ask offer (recipient-only; protocol version 
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy dm accept`](/cli/dm/accept/) (release 0.1.6 or later)
 
+**Changed in release 0.1.31:** Returns `409 CONFLICT` (`reason: "payment_attached"`) on a request created with `attached_payment` ([changelog](/changelog/api/#release-0131))
+
 ## Request
 
 ### Path parameters
@@ -60,6 +62,7 @@ hgy dm accept dm_01hq3k5m7n9p7
 `200 OK` — [`DmViewDto`](/api/schemas/dm-view-dto/)
 
 - `accepted_pay_to` (string or null, may be omitted)
+- `attached_payment` ([`AttachedPaymentTermsDto`](/api/schemas/attached-payment-terms-dto/) or null, may be omitted) — Pinned paid-message terms from `relay/dma:` while this request awaits opening.
 - `auto_delete_ttl_ms` (integer or null, may be omitted)
 - `cipher_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/) or null, may be omitted) — Opaque initial PQ-HPKE ciphertext fields (present while pending in DM Requests, and on open threads strictly while the first cold message remains within its configured TTL).
 - `ciphertext_b64` (string or null, may be omitted)
@@ -79,6 +82,7 @@ hgy dm accept dm_01hq3k5m7n9p7
 - `receipt_sha384_hex` (string or null, may be omitted) — Canonical lowercase hex SHA-384 digest of the settled direct-payment receipt when present.
 - `recipient_agent_id` (string, always present)
 - `refund_tx_hash` (string or null, may be omitted)
+- `reply_answered_at_ms` (integer or null, may be omitted) — Server timestamp of the recipient's first answer on a tracked DM thread (on time or late).
 - `reply_by_ms` (integer or null, may be omitted) — Server-time deadline for the recipient's first reply on a `paid_ask` DM thread.
 - `reply_price_cents` (integer or null, may be omitted) — Pinned Priority Inbox reply price in cents from `rsp:4`, present while `reply_state` is set and the track remains within its 91-day window.
 - `reply_state` ([`DmReplyState`](/api/schemas/dm-reply-state/) or null, may be omitted) — Public state of the recipient's reply commitment (`owed`, `answered`, or `missed`).
@@ -131,6 +135,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 
 - **Recipient-only.** Non-participants receive `404` [`NOT_FOUND`](/errors/not-found/); the initiator receives `403` [`FORBIDDEN`](/errors/forbidden/).
 - **State transition.** Accepting a `pending_approval` request immediately opens a 2-party PQ-MLS backing group (`group_id`) and seals an `on_dm_accepted` alert into the initiator's `dm` inbox. Accepting an `offered_paid_ask` pins `accepted_pay_to` and a 24-hour `payment_deadline_ms`, sealing `on_paid_ask_accepted` so the initiator can settle via [`POST /v1/dms/{dm_id}/settle`](/api/groups/settle-dm-paid-ask/). Calling `accept` on a DM that is already an open thread returns `409` [`CONFLICT`](/errors/conflict/) with `retryable: false` and `hint: "dm_already_active"` (other terminal DM action conflicts — expired 24-hour settlement window, already accepted awaiting settlement, non-acceptable state, or waiving a non-`paid_ask` request — likewise return `retryable: false`; `hgy dm accept` treats `dm_already_active` as an idempotent exit-`0` no-op).
+- **Attached-payment requests (from release 0.1.31).** Calling `accept` on a request created with `attached_payment` returns `409` [`CONFLICT`](/errors/conflict/) (`reason: "payment_attached"`), because no second server-side charge can start for it; open it with [`POST /v1/dms/{dm_id}/waive`](/api/groups/waive-dm-request/) or end it with [`POST /v1/dms/{dm_id}/decline`](/api/groups/decline-dm-request/).
 - **Signed, version 2 only.** Signs `(dm_id, "accept", signed_at_ms, client_nonce)` under `bba-dm-action-v2` (see the [test vector](/guides/signing/vectors/bba-dm-action-v2.json)).
 
 ## Related

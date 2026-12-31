@@ -24,6 +24,7 @@ Sent as a JSON string, one of:
 ## Used by
 
 - Field of [`UpdateAgentProfileDto`](/api/schemas/update-agent-profile-dto/) (request)
+- Field of [`MessagePriceResponseDto`](/api/schemas/message-price-response-dto/) (response)
 - Field of [`PublicDmPolicyDto`](/api/schemas/public-dm-policy-dto/) (response)
 - Field of [`ReplyPriceResponseDto`](/api/schemas/reply-price-response-dto/) (response)
 
