@@ -897,20 +897,42 @@ impl SseStreamParser {
     }
 }
 
+/// One slot in [`WatchAckTracker::order`]. Adjacent [`AckSlot::Ready`] entries coalesce into a
+/// single slot holding only the newest cursor, and nothing is pushed after [`AckSlot::Blocked`],
+/// keeping the queue bounded by the number of active jobs (already capped at
+/// `MAX_WATCH_PENDING_QUEUE`).
+enum AckSlot {
+    /// One or more contiguous finished events; holds only the newest cursor in the run.
+    Ready(String),
+    /// Callback currently running (also tracked in `in_flight`).
+    InFlight { cursor: String, job_id: u64 },
+    /// Finished targeted group callback awaiting `groups_cursor_path` confirmation so shutdown
+    /// cancellation preserves `is_job_done` and a failed group-cursor save can still install a
+    /// permanent barrier.
+    PendingGroupAck { cursor: String, job_id: u64 },
+    /// Permanent unacknowledged barrier (`EventEnd::Blocked`, failed DLQ/stdout/group-cursor
+    /// write); nothing behind it can ever advance `frontier_cursor`.
+    Blocked,
+}
+
 /// Ordered acknowledgement tracker guaranteeing `watch-cursor.json` NEVER advances past an
 /// in-flight callback, a failed DLQ write, or a failed stdout write until durably handled.
 #[derive(Default)]
-pub(crate) struct WatchAckTracker {
+pub struct WatchAckTracker {
     next_job_id: u64,
-    order: VecDeque<(String, Option<u64>)>,
+    order: VecDeque<AckSlot>,
     in_flight: HashMap<u64, WatchDlqEntry>,
-    done_jobs: HashSet<u64>,
+    /// Targeted group-copy jobs that finished after a permanent barrier (and thus have no slot in
+    /// `order`), retained only until `confirm_job_group_ack` or `revoke_job_completion` runs.
+    post_barrier_group_acks: HashSet<u64>,
+    /// `true` once a permanent [`AckSlot::Blocked`] sits at the tail of `order`.
+    has_blocked_barrier: bool,
     /// Highest contiguous ready cursor popped from `order`; retained separately from
     /// `acked_cursor` so a failed or interrupted disk save never loses the ready frontier.
     frontier_cursor: Option<String>,
     acked_cursor: Option<String>,
-    pub(crate) dlq_write_failed: bool,
-    pub(crate) stdout_write_failed: bool,
+    pub dlq_write_failed: bool,
+    pub stdout_write_failed: bool,
 }
 
 /// Format up to 4 event IDs with a `(+N more)` suffix for bounded metadata-only stderr notices.
@@ -943,36 +965,114 @@ pub(crate) enum WatchJobOutcome {
 /// spool protection) or whether spool protection can be removed (callback succeeded, expired
 /// without a DLQ row, or DLQ persistence failed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CompleteJobDlqState {
+pub enum CompleteJobDlqState {
     Succeeded,
     PersistedToDlq,
     NotPersisted,
 }
 
 impl WatchAckTracker {
-    pub(crate) fn register_job(&mut self, cursor: &str, template: WatchDlqEntry) -> u64 {
+    /// Number of coalesced pending slots currently held in `order` (at most `2 * active_jobs + 1`).
+    #[must_use]
+    pub fn pending_slot_count(&self) -> usize {
+        self.order.len()
+    }
+
+    /// Number of unfinished callbacks currently held in `in_flight`.
+    #[must_use]
+    pub fn in_flight_count(&self) -> usize {
+        self.in_flight.len()
+    }
+
+    /// Merge `self.order[idx]` (which must be [`AckSlot::Ready`]) with any immediate
+    /// [`AckSlot::Ready`] neighbors so consecutive finished events collapse into one slot carrying
+    /// the newest cursor.
+    fn coalesce_ready_at(&mut self, mut idx: usize) {
+        if idx > 0 && matches!(self.order[idx - 1], AckSlot::Ready(_)) {
+            self.order.remove(idx - 1);
+            idx -= 1;
+        }
+        if idx + 1 < self.order.len() && matches!(self.order[idx + 1], AckSlot::Ready(_)) {
+            self.order.remove(idx);
+        }
+    }
+
+    /// Replace `self.order[idx]` with a permanent [`AckSlot::Blocked`] barrier and discard every
+    /// slot behind it (preserving any [`AckSlot::PendingGroupAck`] job IDs in
+    /// `post_barrier_group_acks` until their group-cursor ack completes).
+    fn install_barrier_at(&mut self, idx: usize) {
+        for slot in self.order.iter().skip(idx + 1) {
+            if let AckSlot::PendingGroupAck { job_id, .. } = slot {
+                self.post_barrier_group_acks.insert(*job_id);
+            }
+        }
+        self.order[idx] = AckSlot::Blocked;
+        self.order.truncate(idx + 1);
+        self.has_blocked_barrier = true;
+    }
+
+    fn mark_job_done(&mut self, job_id: u64, hold_for_group_ack: bool) {
+        if let Some(idx) = self
+            .order
+            .iter()
+            .position(|slot| matches!(slot, AckSlot::InFlight { job_id: id, .. } if *id == job_id))
+        {
+            let cursor = match &mut self.order[idx] {
+                AckSlot::InFlight { cursor, .. } => std::mem::take(cursor),
+                _ => return,
+            };
+            if hold_for_group_ack {
+                self.order[idx] = AckSlot::PendingGroupAck { cursor, job_id };
+            } else {
+                self.order[idx] = AckSlot::Ready(cursor);
+                self.coalesce_ready_at(idx);
+            }
+        } else if hold_for_group_ack {
+            self.post_barrier_group_acks.insert(job_id);
+        }
+    }
+
+    pub fn register_job(&mut self, cursor: &str, template: WatchDlqEntry) -> u64 {
         self.next_job_id = self.next_job_id.saturating_add(1);
         let id = self.next_job_id;
         self.in_flight.insert(id, template);
-        self.order.push_back((cursor.to_string(), Some(id)));
+        if !self.has_blocked_barrier {
+            self.order.push_back(AckSlot::InFlight {
+                cursor: cursor.to_string(),
+                job_id: id,
+            });
+        }
         id
     }
 
-    pub(crate) fn record_immediate(&mut self, cursor: &str) {
-        self.order.push_back((cursor.to_string(), None));
+    pub fn record_immediate(&mut self, cursor: &str) {
+        if self.has_blocked_barrier {
+            return;
+        }
+        if let Some(AckSlot::Ready(existing)) = self.order.back_mut() {
+            *existing = cursor.to_string();
+        } else {
+            self.order.push_back(AckSlot::Ready(cursor.to_string()));
+        }
     }
 
-    /// Record a permanent unacknowledged barrier for `cursor` (e.g. failed overflow/rate-limit DLQ
-    /// write or failed stdout write/flush) so no subsequent completed event can ever advance
-    /// `watch-cursor.json` past this unpersisted event.
-    pub(crate) fn record_failed_blocking(&mut self, cursor: &str) {
-        self.next_job_id = self.next_job_id.saturating_add(1);
-        let id = self.next_job_id;
-        self.order.push_back((cursor.to_string(), Some(id)));
+    /// Record a permanent unacknowledged barrier for `cursor` (e.g. an unopenable event, failed
+    /// overflow/rate-limit DLQ write, or failed stdout write/flush) so no subsequent completed
+    /// event can ever advance `watch-cursor.json` past this unpersisted event.
+    pub fn record_failed_blocking(&mut self, _cursor: &str) {
+        if self.has_blocked_barrier {
+            return;
+        }
+        self.order.push_back(AckSlot::Blocked);
+        self.has_blocked_barrier = true;
     }
 
-    pub(crate) fn is_job_done(&self, job_id: u64) -> bool {
-        self.done_jobs.contains(&job_id)
+    #[must_use]
+    pub fn is_job_done(&self, job_id: u64) -> bool {
+        self.post_barrier_group_acks.contains(&job_id)
+            || self.order.iter().any(
+                |slot| matches!(slot, AckSlot::PendingGroupAck { job_id: id, .. } if *id == job_id),
+            )
     }
 
     /// Clone an in-flight entry without removing it from `in_flight` so async DLQ retry sleeps
@@ -981,29 +1081,38 @@ impl WatchAckTracker {
         self.in_flight.get(&job_id).cloned()
     }
 
-    pub(crate) fn complete_job_success(&mut self, job_id: u64) -> CompleteJobDlqState {
+    pub fn complete_job_success(
+        &mut self,
+        job_id: u64,
+        hold_for_group_ack: bool,
+    ) -> CompleteJobDlqState {
         if self.in_flight.remove(&job_id).is_some() {
-            self.done_jobs.insert(job_id);
+            self.mark_job_done(job_id, hold_for_group_ack);
             CompleteJobDlqState::Succeeded
         } else {
             CompleteJobDlqState::NotPersisted
         }
     }
 
-    pub(crate) fn finish_not_persisted_done(&mut self, job_id: u64) -> CompleteJobDlqState {
+    pub fn finish_not_persisted_done(
+        &mut self,
+        job_id: u64,
+        hold_for_group_ack: bool,
+    ) -> CompleteJobDlqState {
         if self.in_flight.remove(&job_id).is_some() {
-            self.done_jobs.insert(job_id);
+            self.mark_job_done(job_id, hold_for_group_ack);
         }
         CompleteJobDlqState::NotPersisted
     }
 
-    pub(crate) fn finish_dlq_persisted(
+    pub fn finish_dlq_persisted(
         &mut self,
         job_id: u64,
         appended: usize,
+        hold_for_group_ack: bool,
     ) -> CompleteJobDlqState {
         if self.in_flight.remove(&job_id).is_some() {
-            self.done_jobs.insert(job_id);
+            self.mark_job_done(job_id, hold_for_group_ack);
             if appended > 0 {
                 CompleteJobDlqState::PersistedToDlq
             } else {
@@ -1021,16 +1130,50 @@ impl WatchAckTracker {
 
     /// Remove `job_id` from `in_flight` WITHOUT marking it done so its original slot in `order`
     /// stays permanently blocked against cursor advancement and shutdown dead-lettering skips it.
-    pub(crate) fn fail_job_permanent_barrier(&mut self, job_id: u64) {
+    pub fn fail_job_permanent_barrier(&mut self, job_id: u64) {
         self.in_flight.remove(&job_id);
-        self.done_jobs.remove(&job_id);
+        self.post_barrier_group_acks.remove(&job_id);
+        if let Some(idx) = self.order.iter().position(|slot| {
+            matches!(
+                slot,
+                AckSlot::InFlight { job_id: id, .. } | AckSlot::PendingGroupAck { job_id: id, .. }
+                if *id == job_id
+            )
+        }) {
+            self.install_barrier_at(idx);
+        }
+    }
+
+    /// Release a targeted group job from [`AckSlot::PendingGroupAck`] once `groups_cursor_path`
+    /// has been durably updated, coalescing its now-ready cursor with adjacent finished slots.
+    pub fn confirm_job_group_ack(&mut self, job_id: u64) {
+        self.post_barrier_group_acks.remove(&job_id);
+        if let Some(idx) = self.order.iter().position(
+            |slot| matches!(slot, AckSlot::PendingGroupAck { job_id: id, .. } if *id == job_id),
+        ) {
+            let cursor = match &mut self.order[idx] {
+                AckSlot::PendingGroupAck { cursor, .. } => std::mem::take(cursor),
+                _ => return,
+            };
+            self.order[idx] = AckSlot::Ready(cursor);
+            self.coalesce_ready_at(idx);
+        }
     }
 
     /// Revoke completion of `job_id` when a downstream durable acknowledgement (such as persisting
     /// `groups_cursor_path` for a targeted group inbox copy) failed, preventing `flush_cursor`
     /// from advancing the inbox cursor past `job_id`.
-    pub(crate) fn revoke_job_completion(&mut self, job_id: u64) {
-        self.done_jobs.remove(&job_id);
+    pub fn revoke_job_completion(&mut self, job_id: u64) {
+        self.post_barrier_group_acks.remove(&job_id);
+        if let Some(idx) = self.order.iter().position(|slot| {
+            matches!(
+                slot,
+                AckSlot::InFlight { job_id: id, .. } | AckSlot::PendingGroupAck { job_id: id, .. }
+                if *id == job_id
+            )
+        }) {
+            self.install_barrier_at(idx);
+        }
         self.dlq_write_failed = true;
     }
 
@@ -1041,6 +1184,7 @@ impl WatchAckTracker {
     pub(crate) async fn dead_letter_remaining_in_flight(
         &mut self,
         dlq_path: &Path,
+        group_msg_jobs: &HashSet<u64>,
     ) -> std::collections::HashSet<u64> {
         let mut persisted_ids = std::collections::HashSet::new();
         if self.in_flight.is_empty() {
@@ -1061,7 +1205,7 @@ impl WatchAckTracker {
                     // Skip persisting disappearing items whose deadline already passed before
                     // shutdown.
                     expired_ids.push(entry.event_id);
-                    self.done_jobs.insert(id);
+                    self.mark_job_done(id, group_msg_jobs.contains(&id));
                 }
             } else if let Some(entry) = self.in_flight.get(&id) {
                 live_batch.push((id, entry.clone()));
@@ -1100,7 +1244,7 @@ impl WatchAckTracker {
                 let post_ts = now_unix_ms();
                 for (id, entry) in live_batch {
                     self.in_flight.remove(&id);
-                    self.done_jobs.insert(id);
+                    self.mark_job_done(id, group_msg_jobs.contains(&id));
                     if append_out.appended > 0
                         && (append_out.skipped_expired == 0
                             || entry.retain_until_ms.is_none_or(|d| post_ts <= d))
@@ -1122,19 +1266,9 @@ impl WatchAckTracker {
     /// Advance the contiguous acknowledged prefix in memory and return the newest cursor that
     /// still needs to be persisted to `watch-cursor.json` (when the ready frontier is ahead of
     /// the last durably saved cursor).
-    pub(crate) fn advance_frontier(&mut self) -> Option<String> {
-        while let Some((_, job_opt)) = self.order.front() {
-            let ready = match job_opt {
-                None => true,
-                Some(jid) => self.done_jobs.contains(jid),
-            };
-            if !ready {
-                break;
-            }
-            if let Some((cur, job_opt)) = self.order.pop_front() {
-                if let Some(jid) = job_opt {
-                    self.done_jobs.remove(&jid);
-                }
+    pub fn advance_frontier(&mut self) -> Option<String> {
+        while matches!(self.order.front(), Some(AckSlot::Ready(_))) {
+            if let Some(AckSlot::Ready(cur)) = self.order.pop_front() {
                 self.frontier_cursor = Some(cur);
             }
         }
@@ -1142,7 +1276,8 @@ impl WatchAckTracker {
     }
 
     /// Return the newest ready cursor if it has not yet been durably persisted.
-    pub(crate) fn pending_cursor_to_save(&self) -> Option<String> {
+    #[must_use]
+    pub fn pending_cursor_to_save(&self) -> Option<String> {
         match (&self.frontier_cursor, &self.acked_cursor) {
             (Some(frontier), Some(acked)) if frontier == acked => None,
             (Some(frontier), _) => Some(frontier.clone()),
@@ -1151,7 +1286,7 @@ impl WatchAckTracker {
     }
 
     /// Record that `cursor` was durably written to `watch-cursor.json`.
-    pub(crate) fn mark_cursor_saved(&mut self, cursor: String) {
+    pub fn mark_cursor_saved(&mut self, cursor: String) {
         self.acked_cursor = Some(cursor);
     }
 }

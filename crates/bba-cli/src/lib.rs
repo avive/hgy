@@ -268,8 +268,8 @@ pub use watch::{
 };
 pub use watch_hints::{compute_group_callback_dlq_retention, is_group_watch_message_expired};
 pub use watch_stream::{
-    GroupWatchCursorEntry, MAX_GROUP_WATCH_ABOVE_HANDLED, WakeCursorState,
-    build_sse_stream_path_with_hints, build_sse_stream_path_with_hints_and_mode,
+    CompleteJobDlqState, GroupWatchCursorEntry, MAX_GROUP_WATCH_ABOVE_HANDLED, WakeCursorState,
+    WatchAckTracker, build_sse_stream_path_with_hints, build_sse_stream_path_with_hints_and_mode,
     is_valid_wake_sse_cursor, load_groups_cursor, load_wake_cursor, save_following_cursor,
     save_groups_cursor, save_wake_cursor, save_watch_cursor, wipe_following_cursor_if_owned,
     wipe_groups_cursor_if_owned, wipe_wake_cursor_if_owned, wipe_watch_cursor_if_owned,

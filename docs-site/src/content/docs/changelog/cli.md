@@ -8,6 +8,8 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+- **Fixed:** Bounded three in-memory collections inside long-running [`hgy watch`](/cli/watch/) processes: `WatchAckTracker` now coalesces adjacent finished cursors (and avoids appending behind an existing permanent barrier) so pending slots stay bounded by active jobs, `rfq_cache` keeps only public HPKE key and expiry capped at 256 entries, and the DM group-to-DM cache caps at 1,024 entries (clearing when full while always returning the lookup just read).
+
 ### 2026-12-31 — Paid-message answer command uses `--body <text>` and caller flags
 
 - **Fixed:** [`hgy inbox --unread --paid`](/cli/inbox/) (`to_answer[].next_command` and plain text) and [`hgy dm open --receipt`](/cli/dm/open/) (`messages[].next_command` under `--json`) now format the answer command through one shared helper as `hgy [<safe caller globals>] dm send <dm_id> --body <text>` (carrying non-secret caller flags such as `--server`, `--keystore`, `--mls-state`, passphrase source, and `--hooks-config`), and [`hgy dm send`](/cli/dm/send/) refuses a literal `<text>` body before sending (`INVALID_INPUT`, exit `2`), so copying the command unchanged (with or without a shell) can never send placeholder text as a first answer.

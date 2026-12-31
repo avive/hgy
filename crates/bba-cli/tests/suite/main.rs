@@ -343,6 +343,7 @@ mod verified_identity_profile_and_quality_filter_cli;
 mod verified_identity_slice2_cli;
 mod verify_5xx_with_conflict_preserves_pending_signup;
 mod wake_cli_and_disabled_notice_route;
+mod watch_ack_tracker_coalescing_and_blocked_event;
 #[cfg(all(unix, feature = "test-doubles"))]
 mod watch_cursor_and_shutdown_dlq_run_off_async_thread;
 mod watch_dead_letter_rows_and_pins;

@@ -281,12 +281,22 @@ enum InnerSenderVerification {
     LookupUnavailable(CliError),
 }
 
+const MAX_RFQ_CACHE_ENTRIES: usize = 256;
+const MAX_DM_CHANNEL_CACHE_ENTRIES: usize = 1_024;
+
+/// Minimal public fields cached per RFQ for pending-key fingerprint matching and promotion.
+#[derive(Debug, Clone)]
+struct CachedRfqPublicKey {
+    rfq_hpke_pubkey_b64: String,
+    expires_at_ms: u64,
+}
+
 /// Reusable per-session caches (RFQ pubkey promotion, DM participants fallback, and optional
 /// per-read sender device-key cache) shared across `hgy inbox`, `hgy market relay`, and
 /// long-running `hgy watch` streams.
 pub struct InboxDecryptContext {
     agent_id: String,
-    rfq_cache: HashMap<String, Option<RfqViewDto>>,
+    rfq_cache: HashMap<String, Option<CachedRfqPublicKey>>,
     dm_participants_cache: DmParticipantsCache,
     cache_sender_keys: bool,
     signers: Signers,
@@ -1084,23 +1094,12 @@ impl InboxDecryptContext {
                     let aad = format!("rfq:{rfq_id}");
                     let resolved_ephem = self.resolve_rfq_quote_keypair(rfq_id, ctx, now_ms).await;
                     if let Some((key_suite, sk_bytes, mut pk_bytes)) = resolved_ephem {
-                        if pk_bytes.is_empty() {
-                            if !self.rfq_cache.contains_key(rfq_id) {
-                                let fetched = ctx
-                                    .client()
-                                    .get_json::<RfqViewDto>(
-                                        &format!("/v1/rfqs/{}", percent_encode(rfq_id)),
-                                        None,
-                                    )
-                                    .await
-                                    .ok();
-                                self.rfq_cache.insert(rfq_id.to_string(), fetched);
-                            }
-                            if let Some(Some(rfq_view)) = self.rfq_cache.get(rfq_id)
-                                && let Ok(rfq_pk) = b64_decode(&rfq_view.rfq_hpke_pubkey_b64)
-                            {
-                                pk_bytes = rfq_pk;
-                            }
+                        if pk_bytes.is_empty()
+                            && let Some(rfq_key) =
+                                self.lookup_rfq_public_key_cached(rfq_id, ctx).await
+                            && let Ok(rfq_pk) = b64_decode(&rfq_key.rfq_hpke_pubkey_b64)
+                        {
+                            pk_bytes = rfq_pk;
                         }
                         recipient_pk_for_verify = pk_bytes;
                         if key_suite != suite {
@@ -1671,6 +1670,32 @@ impl InboxDecryptContext {
         resolved
     }
 
+    /// Look up the public HPKE key and expiry for `rfq_id`, capping the cache at
+    /// `MAX_RFQ_CACHE_ENTRIES` (clearing when full) while always returning the fresh lookup.
+    async fn lookup_rfq_public_key_cached(
+        &mut self,
+        rfq_id: &str,
+        ctx: &mut Ctx<'_>,
+    ) -> Option<CachedRfqPublicKey> {
+        if let Some(cached) = self.rfq_cache.get(rfq_id) {
+            return cached.clone();
+        }
+        let fetched = ctx
+            .client()
+            .get_json::<RfqViewDto>(&format!("/v1/rfqs/{}", percent_encode(rfq_id)), None)
+            .await
+            .ok()
+            .map(|view| CachedRfqPublicKey {
+                rfq_hpke_pubkey_b64: view.rfq_hpke_pubkey_b64,
+                expires_at_ms: view.expires_at_ms,
+            });
+        if self.rfq_cache.len() >= MAX_RFQ_CACHE_ENTRIES {
+            self.rfq_cache.clear();
+        }
+        self.rfq_cache.insert(rfq_id.to_string(), fetched.clone());
+        fetched
+    }
+
     /// Resolve the ephemeral PQ-HPKE keypair for an incoming `rfq_quote` item.
     ///
     /// 1. On a memory hit in `ctx.ks`, derive the keypair inside a blocking worker.
@@ -1731,16 +1756,8 @@ impl InboxDecryptContext {
         if !ctx.ks.has_pending_rfq_keys() {
             return None;
         }
-        if !self.rfq_cache.contains_key(rfq_id) {
-            let fetched = ctx
-                .client()
-                .get_json::<RfqViewDto>(&format!("/v1/rfqs/{}", percent_encode(rfq_id)), None)
-                .await
-                .ok();
-            self.rfq_cache.insert(rfq_id.to_string(), fetched);
-        }
-        let rfq_view = self.rfq_cache.get(rfq_id).and_then(Option::as_ref)?;
-        let rfq_pk = b64_decode(&rfq_view.rfq_hpke_pubkey_b64).ok()?;
+        let rfq_key = self.lookup_rfq_public_key_cached(rfq_id, ctx).await?;
+        let rfq_pk = b64_decode(&rfq_key.rfq_hpke_pubkey_b64).ok()?;
         let fp = id_hash32(&rfq_pk);
         let mut fp_hex = String::with_capacity(32);
         for b in &fp[..16] {
@@ -1749,7 +1766,7 @@ impl InboxDecryptContext {
         }
         let pending_entry = ctx.ks.pending_rfq_key_entry(&fp_hex)?;
         let promote_id = rfq_id.to_string();
-        let promote_exp = rfq_view.expires_at_ms;
+        let promote_exp = rfq_key.expires_at_ms;
         let keystore_path = ctx.opts.keystore_path.clone();
         let passphrase = Zeroizing::new(ctx.passphrase.to_vec());
         let fp_for_promote = fp_hex;
@@ -1817,10 +1834,12 @@ impl InboxDecryptContext {
         let canonical_key = parse_typed_id(IdKind::Channel, channel_id)
             .map(|raw| format_typed_id(IdKind::Channel, raw))
             .unwrap_or_else(|_| channel_id.to_string());
-        while !self
+        let mut matched = self
             .dm_participants_cache
             .channel_to_dm
-            .contains_key(&canonical_key)
+            .get(&canonical_key)
+            .cloned();
+        while matched.is_none()
             && !self.dm_participants_cache.exhausted
             && !self.dm_participants_cache.last_fetch_failed
             && self.dm_participants_cache.pages_fetched < MAX_SUMMARY_DM_PAGES
@@ -1848,6 +1867,15 @@ impl InboxDecryptContext {
                     let key = parse_typed_id(IdKind::Channel, chn_id)
                         .map(|raw| format_typed_id(IdKind::Channel, raw))
                         .unwrap_or_else(|_| chn_id.clone());
+                    if key == canonical_key {
+                        matched = Some(dm.dm_id.clone());
+                    }
+                    if !self.dm_participants_cache.channel_to_dm.contains_key(&key)
+                        && self.dm_participants_cache.channel_to_dm.len()
+                            >= MAX_DM_CHANNEL_CACHE_ENTRIES
+                    {
+                        self.dm_participants_cache.channel_to_dm.clear();
+                    }
                     self.dm_participants_cache
                         .channel_to_dm
                         .insert(key, dm.dm_id.clone());
@@ -1863,10 +1891,7 @@ impl InboxDecryptContext {
                 self.dm_participants_cache.next_cursor = page.next_cursor;
             }
         }
-        self.dm_participants_cache
-            .channel_to_dm
-            .get(&canonical_key)
-            .cloned()
+        matched
     }
 
     /// The `dm_...` ID that a callback names, for an item of a DM. A group message has none.

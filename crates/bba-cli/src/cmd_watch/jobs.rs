@@ -187,9 +187,13 @@ impl WatchJobs {
             // Remove ONLY after `end_group_msg` returns so bounded shutdown timeout never drops a
             // pending handback before `drain` completes it.
             self.group_msgs.remove(&job_id);
-            if handled && !durably_acked {
-                self.tracker.revoke_job_completion(job_id);
-                return true;
+            if handled {
+                if durably_acked {
+                    self.tracker.confirm_job_group_ack(job_id);
+                } else {
+                    self.tracker.revoke_job_completion(job_id);
+                    return true;
+                }
             }
         }
         false
@@ -203,7 +207,10 @@ impl WatchJobs {
 
     /// The dead-letter row is on disk. Its message stays protected as long as the row needs it.
     async fn finish_persisted(&mut self, job_id: u64, row: &WatchDlqEntry, appended: usize) {
-        let state = self.tracker.finish_dlq_persisted(job_id, appended);
+        let hold_for_group_ack = self.group_msgs.contains_key(&job_id);
+        let state = self
+            .tracker
+            .finish_dlq_persisted(job_id, appended, hold_for_group_ack);
         let Some(message) = self.burned_spooled.remove(&job_id) else {
             return;
         };
@@ -261,7 +268,10 @@ impl WatchJobs {
                 entry.event_id
             );
         }
-        let _ = self.tracker.finish_not_persisted_done(job_id);
+        let hold_for_group_ack = self.group_msgs.contains_key(&job_id);
+        let _ = self
+            .tracker
+            .finish_not_persisted_done(job_id, hold_for_group_ack);
         false
     }
 
@@ -277,7 +287,10 @@ impl WatchJobs {
             }
             WatchJobOutcome::Dispatched(Ok(())) | WatchJobOutcome::SkippedExpired => {
                 self.rate_limit_fallbacks.remove(&job_id);
-                let _ = self.tracker.complete_job_success(job_id);
+                let hold_for_group_ack = self.group_msgs.contains_key(&job_id);
+                let _ = self
+                    .tracker
+                    .complete_job_success(job_id, hold_for_group_ack);
                 self.release_burned(job_id).await;
                 self.ack_job_group_msg(job_id).await
             }
@@ -298,7 +311,10 @@ impl WatchJobs {
                         "hgy watch: callback failed for event {} past disappearing deadline; omitted from DLQ",
                         entry.event_id
                     );
-                    let _ = self.tracker.finish_not_persisted_done(job_id);
+                    let hold_for_group_ack = self.group_msgs.contains_key(&job_id);
+                    let _ = self
+                        .tracker
+                        .finish_not_persisted_done(job_id, hold_for_group_ack);
                     self.release_burned(job_id).await;
                     return self.ack_job_group_msg(job_id).await;
                 }
@@ -482,9 +498,10 @@ impl WatchJobs {
             })
             .copied()
             .collect();
+        let group_msg_jobs: HashSet<u64> = self.group_msgs.keys().copied().collect();
         let persisted_dlq_jobs = self
             .tracker
-            .dead_letter_remaining_in_flight(self.store.dlq_path())
+            .dead_letter_remaining_in_flight(self.store.dlq_path(), &group_msg_jobs)
             .await;
         let mut release_after_shutdown: Vec<BurnedMessage> = Vec::new();
         for (job_id, message) in std::mem::take(&mut self.burned_spooled) {
@@ -504,8 +521,12 @@ impl WatchJobs {
         for (job_id, group_msg) in pending_group_msgs {
             let handled = self.tracker.is_job_done(job_id);
             let durably_acked = self.end_group_msg(group_msg, handled).await;
-            if handled && !durably_acked {
-                self.tracker.revoke_job_completion(job_id);
+            if handled {
+                if durably_acked {
+                    self.tracker.confirm_job_group_ack(job_id);
+                } else {
+                    self.tracker.revoke_job_completion(job_id);
+                }
             }
         }
         drop(self.groups_tx.take());
