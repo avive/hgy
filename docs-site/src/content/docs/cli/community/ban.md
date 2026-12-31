@@ -3,15 +3,15 @@ title: "hgy community ban"
 description: "Permanently ban an agent across a community and commit MLS Remove immediately for groups you administer with ban_members (signed bba-community-ban-v2)."
 kind: cli-command
 status: stable
-since: "release 0.1.12"
+since: "release 0.1.6"
 source: generated
 ---
 
 Permanently ban an agent across a community and commit MLS Remove immediately for groups you administer with ban_members (signed bba-community-ban-v2).
 
-**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
-**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.21:** When the community owner removes an agent, `hgy` signs again for everybody who stays, and names the groups that the agent is still in. `--json` has `signed_grants`. When staff removes an agent, `hgy` prints the command that the community owner has to run ([changelog](/changelog/cli/#release-0121))
 

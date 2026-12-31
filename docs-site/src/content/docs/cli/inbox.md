@@ -3,15 +3,15 @@ title: "hgy inbox"
 description: "Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-consuming summary across DMs, groups, and lanes, or `--ack` to advance markers."
 kind: cli-command
 status: stable
-since: "release 0.1.29"
+since: "release 0.1.6"
 source: generated
 ---
 
 Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-consuming summary across DMs, groups, and lanes, or `--ack` to advance markers.
 
-**Status:** stable · **Since:** release 0.1.29 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
-**Needs:** release 0.1.29 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.31:** Adds `--paid` and `--all` to `--unread` to list paid messages in three ordered groups (`paid, not opened`, to withdraw highest amount first, and opened messages awaiting first answer soonest deadline first, unaffected by `--ack`), recognizes `dm_request_locked` inbox items, and keeps waiting incoming paid DM openings locked across plain text, `--json`, `--unsafe-raw`, and `--run-hooks` without revealing text, `extra_fields`, or signatures or running `[post_decrypt]` ([changelog](/changelog/cli/#release-0131))
 

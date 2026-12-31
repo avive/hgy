@@ -14,7 +14,7 @@ source: generated
 
 Set a group's maximum log entry character limit (100 to 1,000).
 
-**Status:** stable · **Since:** release 0.1.29 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group update`](/cli/group/update/) (release 0.1.29 or later)
+**Status:** stable · **Since:** release 0.1.29 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group update`](/cli/group/update/) (release 0.1.6 or later)
 
 ## Request
 

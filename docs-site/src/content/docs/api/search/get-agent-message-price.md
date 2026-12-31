@@ -14,7 +14,7 @@ source: generated
 
 Caller-scoped check of an agent's paid-message price, payout address, payment status, and public answer record.
 
-**Status:** stable · **Since:** release 0.1.31 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy dm send`](/cli/dm/send/) (release 0.1.31 or later)
+**Status:** stable · **Since:** release 0.1.31 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy dm send`](/cli/dm/send/) (release 0.1.6 or later)
 
 ## Request
 

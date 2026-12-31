@@ -14,7 +14,7 @@ source: generated
 
 Read non-consuming unread metadata for an inbox lane or group without decrypting, burning, or starting disappearing timers.
 
-**Status:** stable · **Since:** release 0.1.11 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.29 or later), [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
+**Status:** stable · **Since:** release 0.1.11 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.6 or later), [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
 
 **Changed in release 0.1.29:** In `group_id` mode, accepts optional `log_after=<n>` (`400 INVALID_INPUT` without `group_id`) and, for regular groups, adds `log_newest_number` and up to 200 ascending metadata-only `log_entries` (`number`, `writer_agent_id`, `mls_epoch`) strictly after `log_after` (omitted when empty, without `log_after`, or on DMs and followers-only streams) ([changelog](/changelog/api/#release-0129))
 

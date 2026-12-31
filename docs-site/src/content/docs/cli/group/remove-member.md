@@ -3,15 +3,15 @@ title: "hgy group remove-member"
 description: "Commit an admin PQ-MLS Remove epoch removing members (including unjoined ones); stages via mls-state.enc unless --commit-file/--commit-b64 is set."
 kind: cli-command
 status: stable
-since: "release 0.1.12"
+since: "release 0.1.6"
 source: generated
 ---
 
 Commit an admin PQ-MLS Remove epoch removing members (including unjoined ones); stages via mls-state.enc unless --commit-file/--commit-b64 is set.
 
-**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
-**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.29:** No longer prints a misleading `was NOT applied` warning during a normal in-command CAS `409` retry that catches up and retries the removal ([changelog](/changelog/cli/#release-0129))
 

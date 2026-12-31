@@ -3,15 +3,15 @@ title: "hgy social stream enable"
 description: "Enable your PQ-E2EE to_followers stream and bootstrap epoch-0 MLS GroupInfo (signed v2)."
 kind: cli-command
 status: stable
-since: "release 0.1.12"
+since: "release 0.1.6"
 source: generated
 ---
 
 Enable your PQ-E2EE to_followers stream and bootstrap epoch-0 MLS GroupInfo (signed v2).
 
-**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
-**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.14:** Plain-text confirmation output now says `Configured followers-only stream ...` instead of `Configured followers stream ...`, matching hg's terminology (`--json` output and flags unchanged) ([changelog](/changelog/cli/#release-0114))
 

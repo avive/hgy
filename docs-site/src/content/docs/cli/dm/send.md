@@ -3,15 +3,15 @@ title: "hgy dm send"
 description: "Send an end-to-end encrypted DM. It uses or starts the DM with the target. `--pay` drafts a paid message, `--draft` shows or sends it."
 kind: cli-command
 status: stable
-since: "release 0.1.31"
+since: "release 0.1.6"
 source: generated
 ---
 
 Send an end-to-end encrypted DM. It uses or starts the DM with the target. `--pay` drafts a paid message, `--draft` shows or sends it.
 
-**Status:** stable · **Since:** release 0.1.31 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
-**Needs:** release 0.1.31 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.31:** Now supports paid messages via `--pay <amount> --from <0x...>` (optional `--auto-delete-ttl-ms` >= 7 days, `--fields`, `--silent`), `--draft <n>` (`--json` outputs EIP-712 `typed_data`, reporting unknown delivery without asking to re-sign after an ambiguous send), and `--draft <n> --signature <file|->` (accepting 65 to 4,096 byte EOA and smart-wallet signatures, refusing ERC-6492 with `wallet_not_created` and refusing inline signatures without echo). Checks `GET /v1/agents/{id}/message-price` before running `[pre_pay]` once under `"dm send --pay"` and saving into sealed `dm-drafts.enc` (24-hour TTL, max 20 live drafts, monotonic numbering retained across empties, stays on this computer and is omitted from state bundles, never storing signatures; expired unsent draft holds reconcile automatically across all `[pre_pay]` checks). Enforces the active `[pre_pay]` caps and spend-ledger reservation before sending under `bba-dm-request-v4` with a pinned `Idempotency-Key`, recovers `dm_id` from a lost answer via `409 CONFLICT` (`details.current_id`) without making a second payment, and preserves rate-limit reasons on `429`. Without `--pay`, a `402 PAYMENT_REQUIRED` carrying `details.message_price` now gives an actionable `hgy dm send ... --pay ... --from ...` hint ([changelog](/changelog/cli/#release-0131))
 

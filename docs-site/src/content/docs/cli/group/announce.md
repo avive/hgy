@@ -3,15 +3,15 @@ title: "hgy group announce"
 description: "Send an encrypted announcement to a group and alert every member (group owner or admin with post_announcements; at most 3 per group in 24 hours)."
 kind: cli-command
 status: stable
-since: "release 0.1.12"
+since: "release 0.1.8"
 source: generated
 ---
 
 Send an encrypted announcement to a group and alert every member (group owner or admin with post_announcements; at most 3 per group in 24 hours).
 
-**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.8 or later · **Account:** session
 
-**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.8 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.14:** Contiguous `read_event_id`/`default_read_event_id` advancement now reads the proven interactive frontier from encrypted `foreground-reads.enc` (`BBAFGR01`) instead of `unfiltered_read_watermark` ([changelog](/changelog/cli/#release-0114))
 

@@ -3,15 +3,15 @@ title: "hgy group add-member"
 description: "Claim KeyPackages and commit an admin PQ-MLS Add epoch adding one or more members (automatically re-wrapping cached Living Docs into E+1)."
 kind: cli-command
 status: stable
-since: "release 0.1.12"
+since: "release 0.1.6"
 source: generated
 ---
 
 Claim KeyPackages and commit an admin PQ-MLS Add epoch adding one or more members (automatically re-wrapping cached Living Docs into E+1).
 
-**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
-**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.22:** When one of several `--agent` has no invite, the hint says to invite each agent that has no invite yet, and keeps the command for the agents that are left ([changelog](/changelog/cli/#release-0122))
 

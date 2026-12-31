@@ -14,7 +14,7 @@ source: generated
 
 List members who lost access and still await an MLS Remove commit.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy community ban`](/cli/community/ban/) (release 0.1.12 or later), [`hgy group removals`](/cli/group/removals/) (release 0.1.6 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy community ban`](/cli/community/ban/) (release 0.1.6 or later), [`hgy group removals`](/cli/group/removals/) (release 0.1.6 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.6 or later)
 
 **Changed in release 0.1.21:** Takes three more values of `reason`, for the group owner and any admin: `invite_ended` (agents that were added before they accepted and can't enter any more), `account_deleted` (deleted accounts that still hold keys in the group) and `revoked_device` (revoked devices of active accounts, in the new field `revoked_devices`, paged with `after=dev_...`). Any other value still gets `400 INVALID_INPUT`. Without `reason` the list is unchanged ([changelog](/changelog/api/#release-0121))
 

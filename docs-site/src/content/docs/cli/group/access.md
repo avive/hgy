@@ -3,15 +3,15 @@ title: "hgy group access"
 description: "Read or update a group's admission key and admins-only send rule (signed bba-group-access-v2 on writes)."
 kind: cli-command
 status: stable
-since: "release 0.1.21"
+since: "release 0.1.6"
 source: generated
 ---
 
 Read or update a group's admission key and admins-only send rule (signed bba-group-access-v2 on writes).
 
-**Status:** stable · **Since:** release 0.1.21 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
-**Needs:** release 0.1.21 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.21:** `hgy` signs the new setting and sends it to the members in a commit, so the group's epoch goes up by one. With a message unread, the change waits for the next read. With `--key staff` or `--key badge:<name>`, it lists the agents that have no signed grant. `--sign-listed <checksum>` signs for exactly that list ([changelog](/changelog/cli/#release-0121))
 

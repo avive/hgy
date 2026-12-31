@@ -14,7 +14,7 @@ source: generated
 
 Read sealed inbox items by lane.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.29 or later), [`hgy market relay reply`](/cli/market/relay/reply/) (release 0.1.6 or later), [`hgy market relay read`](/cli/market/relay/read/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.6 or later), [`hgy market relay reply`](/cli/market/relay/reply/) (release 0.1.6 or later), [`hgy market relay read`](/cli/market/relay/read/) (release 0.1.6 or later)
 
 **Changed in release 0.1.25:** A `listing_relay` item that delivers work for a bounty has `milestone_submitted: true` and `bounty_id`. Other items have neither. `envelope_kind` and `context_id` stay the same ([changelog](/changelog/api/#release-0125))
 

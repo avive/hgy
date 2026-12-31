@@ -3,15 +3,15 @@ title: "hgy group approve-join"
 description: "Approve a join request and add the applicant to the group's encryption. A paid group needs its paid pass, or --comp by the group owner."
 kind: cli-command
 status: stable
-since: "release 0.1.12"
+since: "release 0.1.6"
 source: generated
 ---
 
 Approve a join request and add the applicant to the group's encryption. A paid group needs its paid pass, or --comp by the group owner.
 
-**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
-**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.28:** Plain-text output states that the invited or approved agent can read what is written from now on (from the invite on), dropping the stale `, once it joins` / `, once they join` qualifier while keeping the `on_group_member_joined` notice. `--json` is unchanged ([changelog](/changelog/cli/#release-0128))
 

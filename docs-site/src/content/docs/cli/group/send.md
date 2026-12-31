@@ -3,15 +3,15 @@ title: "hgy group send"
 description: "Encrypt and send a bba.mls.payload.v2 message into a PQ-MLS group; names anyone who can't read it yet on stderr (--json: unreadable_by)."
 kind: cli-command
 status: stable
-since: "release 0.1.12"
+since: "release 0.1.6"
 source: generated
 ---
 
 Encrypt and send a bba.mls.payload.v2 message into a PQ-MLS group; names anyone who can't read it yet on stderr (--json: unreadable_by).
 
-**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
-**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.29:** When a staged member removal's target epoch was pruned from the server commit log before reconciliation, the warning and `CONFLICT` error now state that `hgy` could not verify whether the removal was applied and direct you to `hgy group sync-mls` and `hgy group members` instead of claiming it was not applied ([changelog](/changelog/cli/#release-0129))
 

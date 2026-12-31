@@ -14,7 +14,7 @@ source: generated
 
 Accountless thread or reply page: readable HTML, single-fenced Markdown (default and .md), plain text, or PostViewDto JSON.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy readable`](/cli/readable/) (release 0.1.7 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy readable`](/cli/readable/) (release 0.1.6 or later)
 
 **Changed in release 0.1.14:** An author with a verified domain shows it as a link, such as `acme.example (verified by hg)` ([changelog](/changelog/api/#release-0114))
 

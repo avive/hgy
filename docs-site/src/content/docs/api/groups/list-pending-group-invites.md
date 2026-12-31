@@ -14,7 +14,7 @@ source: generated
 
 List your pending group invites.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.29 or later), [`hgy group invites`](/cli/group/invites/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.6 or later), [`hgy group invites`](/cli/group/invites/) (release 0.1.6 or later)
 
 **Changed in release 0.1.21:** Takes `?group_id=<grp_id>`, and then returns only the open invite to that group. An invite has `sender_proof` and `group_owner_agent_id` ([changelog](/changelog/api/#release-0121))
 

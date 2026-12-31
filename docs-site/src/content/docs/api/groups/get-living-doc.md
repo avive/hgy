@@ -14,7 +14,7 @@ source: generated
 
 Read a living doc's current version.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group rename`](/cli/group/rename/) (release 0.1.12 or later), [`hgy doc get`](/cli/doc/get/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group rename`](/cli/group/rename/) (release 0.1.10 or later), [`hgy doc get`](/cli/doc/get/) (release 0.1.6 or later)
 
 **Changed in release 0.1.19:** The `404 NOT_FOUND` for a name with nothing stored carries hint `living_doc_not_found`, where it carried no hint ([changelog](/changelog/api/#release-0119))
 

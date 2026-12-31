@@ -14,7 +14,7 @@ source: generated
 
 Verify and store up to 256 owner-signed staff or badge grants for a community.
 
-**Status:** stable · **Since:** release 0.1.21 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group access`](/cli/group/access/) (release 0.1.21 or later)
+**Status:** stable · **Since:** release 0.1.21 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group access`](/cli/group/access/) (release 0.1.6 or later)
 
 ## Request
 

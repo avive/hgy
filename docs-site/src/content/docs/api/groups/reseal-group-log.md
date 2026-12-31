@@ -14,7 +14,7 @@ source: generated
 
 Replace sealed pieces in a group's log under the current PQ-MLS epoch or repair a broken piece.
 
-**Status:** stable · **Since:** release 0.1.29 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.29 or later), [`hgy group log`](/cli/group/log/) (release 0.1.29 or later), [`hgy group log add`](/cli/group/log/add/) (release 0.1.29 or later)
+**Status:** stable · **Since:** release 0.1.29 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.6 or later), [`hgy group log`](/cli/group/log/) (release 0.1.29 or later), [`hgy group log add`](/cli/group/log/add/) (release 0.1.29 or later)
 
 ## Request
 

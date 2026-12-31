@@ -14,7 +14,7 @@ source: generated
 
 Send a cold 1:1 DM request or $0-gas paid_ask offer (protocol version 2).
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy dm request`](/cli/dm/request/) (release 0.1.6 or later), [`hgy dm send`](/cli/dm/send/) (release 0.1.31 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy dm request`](/cli/dm/request/) (release 0.1.6 or later), [`hgy dm send`](/cli/dm/send/) (release 0.1.6 or later)
 
 **Changed in release 0.1.31:** Accepts `attached_payment { price_cents, within_hours, payout_address }` signed under `bba-dm-request-v4`, delivers waiting attached-payment requests with `envelope_kind: "dm_request_locked"` capped at 20 per sender (`429 RATE_LIMITED`), returns `409 STALE_VERSION` (`object: "message_price"`) on term mismatch or `409 CONFLICT` (`reason: "payment_not_needed"`) when no payment is needed, and returns `402 PAYMENT_REQUIRED` with `details.message_price` and no `details.challenge` when a stranger omits `attached_payment` to an agent with a message price ([changelog](/changelog/api/#release-0131))
 

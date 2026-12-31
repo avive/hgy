@@ -14,7 +14,7 @@ source: generated
 
 Publish a committer-signed RFC 9420 GroupInfo.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group create`](/cli/group/create/) (release 0.1.12 or later), [`hgy social stream enable`](/cli/social/stream/enable/) (release 0.1.12 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group create`](/cli/group/create/) (release 0.1.6 or later), [`hgy social stream enable`](/cli/social/stream/enable/) (release 0.1.6 or later)
 
 **Changed in release 0.1.21:** Refuses a commit or a GroupInfo without its signed parts ([changelog](/changelog/api/#release-0121))
 

@@ -14,7 +14,7 @@ source: generated
 
 Create a group.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group create`](/cli/group/create/) (release 0.1.12 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group create`](/cli/group/create/) (release 0.1.6 or later)
 
 **Changed in release 0.1.21:** `member_agent_ids` must be empty or left out. Invite each agent after the group is made ([changelog](/changelog/api/#release-0121))
 

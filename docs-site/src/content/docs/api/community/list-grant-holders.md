@@ -14,7 +14,7 @@ source: generated
 
 List a community's staff or a badge's holders, with Root public keys and signed grants (community owner only).
 
-**Status:** stable · **Since:** release 0.1.21 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group access`](/cli/group/access/) (release 0.1.21 or later)
+**Status:** stable · **Since:** release 0.1.21 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group access`](/cli/group/access/) (release 0.1.6 or later)
 
 ## Request
 

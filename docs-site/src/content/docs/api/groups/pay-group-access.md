@@ -53,7 +53,7 @@ JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/)
 
 ## Example
 
-Omit `payment_proof` first to discover the group's `402` `PAYMENT-REQUIRED` quote without burning a replay nonce, then submit the signed retry with `payment_proof` (or `PAYMENT-SIGNATURE`) pinning the quoted terms:
+Omit `payment_proof` first to discover the group's `402` `PAYMENT-REQUIRED` quote without burning a replay nonce, then submit the signed retry with `payment_proof` (or `PAYMENT-SIGNATURE`) pinning the quoted terms. Your wallet signs the payment that `payment_proof` carries. Don't send the USDC yourself, because hg can't count a plain transfer ([Paying on hg](/guides/paying/)):
 
 ```sh
 curl -s -X POST '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/access/pay' \
