@@ -736,9 +736,14 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
     assert_eq!(rp_set.status.code(), Some(0));
     let rp_set_txt = String::from_utf8_lossy(&rp_set.stdout);
     assert!(rp_set_txt.contains("reply_price set: 500 cents (USDC) within 72h"));
+    let expected_set_price_cmd = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {} profile set-price <amount> --within-hours <h>",
+        ks_path.display(),
+        pass_file.display()
+    );
     assert!(
-        rp_set_txt.contains("hgy profile set-price"),
-        "legacy set-reply-price must mention set-price: {rp_set_txt}"
+        rp_set_txt.contains(&expected_set_price_cmd),
+        "legacy set-reply-price must mention qualified set-price: {rp_set_txt}"
     );
     let rp_clear = hgy
         .output(&["profile", "set-reply-price", "--clear"])

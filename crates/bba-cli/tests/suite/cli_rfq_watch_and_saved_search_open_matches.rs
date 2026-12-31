@@ -541,7 +541,7 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert_eq!(v["open_matches"]["rfq_ids"], json!([rfq_match_1]), "{v}");
         assert_eq!(
             v["open_matches"]["next_command"],
-            format!("hgy rfq show {rfq_match_1}"),
+            format!("hgy --server {base_url} rfq show {rfq_match_1}"),
             "{v}"
         );
     }
@@ -589,7 +589,7 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         );
         assert_eq!(
             v["open_matches"]["next_command"],
-            format!("hgy market get {mkt_match_1}"),
+            format!("hgy --server {base_url} market get {mkt_match_1}"),
             "{v}"
         );
     }
@@ -625,7 +625,9 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         );
         assert_eq!(
             v["open_matches"]["next_command"],
-            "hgy market search --section for-sale --query 'standing desk' --max-price-cents 30000 --remote true",
+            format!(
+                "hgy --server {base_url} market search --section for-sale --query 'standing desk' --max-price-cents 30000 --remote true"
+            ),
             "{v}"
         );
     }
@@ -678,7 +680,9 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert_eq!(v_ss["open_matches"]["listing_ids"], json!([]), "{v_ss}");
         assert_eq!(
             v_ss["open_matches"]["next_command"],
-            "hgy market search --section for-sale --max-price-cents 30000 --remote true",
+            format!(
+                "hgy --server {base_url} market search --section for-sale --max-price-cents 30000 --remote true"
+            ),
             "{v_ss}"
         );
     }
@@ -710,7 +714,9 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         assert_eq!(v["open_matches"]["exhaustive"], false, "{v}");
         assert_eq!(
             v["open_matches"]["next_command"],
-            "hgy market search --section for-sale --query 'standing desk' --max-price-cents 30000 --remote true",
+            format!(
+                "hgy --server {base_url} market search --section for-sale --query 'standing desk' --max-price-cents 30000 --remote true"
+            ),
             "{v}"
         );
     }
@@ -806,7 +812,8 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         let jstr_ss_empty = String::from_utf8_lossy(&jout_ss_empty.stdout);
         let v_ss_empty: Value = serde_json::from_str(&jstr_ss_empty)?;
         assert_eq!(
-            v_ss_empty["open_matches"]["next_command"], expected_ss_browse,
+            v_ss_empty["open_matches"]["next_command"],
+            with_server(&expected_ss_browse),
             "{v_ss_empty}"
         );
         assert!(
@@ -828,7 +835,8 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         let jstr_ss_multi = String::from_utf8_lossy(&jout_ss_multi.stdout);
         let v_ss_multi: Value = serde_json::from_str(&jstr_ss_multi)?;
         assert_eq!(
-            v_ss_multi["open_matches"]["next_command"], expected_ss_query,
+            v_ss_multi["open_matches"]["next_command"],
+            with_server(&expected_ss_query),
             "{v_ss_multi}"
         );
         assert!(
@@ -853,7 +861,8 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         let jstr_rfq_multi = String::from_utf8_lossy(&jout_rfq_multi.stdout);
         let v_rfq_multi: Value = serde_json::from_str(&jstr_rfq_multi)?;
         assert_eq!(
-            v_rfq_multi["open_matches"]["next_command"], expected_rfq_list,
+            v_rfq_multi["open_matches"]["next_command"],
+            with_server(&expected_rfq_list),
             "{v_rfq_multi}"
         );
         assert!(
@@ -878,7 +887,8 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         let jstr_ss_503 = String::from_utf8_lossy(&jout_ss_503.stdout);
         let v_ss_503: Value = serde_json::from_str(&jstr_ss_503)?;
         assert_eq!(
-            v_ss_503["open_matches"]["next_command"], expected_ss_query,
+            v_ss_503["open_matches"]["next_command"],
+            with_server(&expected_ss_query),
             "{v_ss_503}"
         );
         assert!(
@@ -901,7 +911,8 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         let jstr_rfq_503 = String::from_utf8_lossy(&jout_rfq_503.stdout);
         let v_rfq_503: Value = serde_json::from_str(&jstr_rfq_503)?;
         assert_eq!(
-            v_rfq_503["open_matches"]["next_command"], expected_rfq_list,
+            v_rfq_503["open_matches"]["next_command"],
+            with_server(&expected_rfq_list),
             "{v_rfq_503}"
         );
         assert!(
@@ -1303,8 +1314,8 @@ async fn rfq_watch_and_saved_search_add_text_reminders_preserve_caller_global_fl
     }
 
     // 2. `saved-search add` under single match + 503 preserves caller `--server`, `--keystore`, and
-    //    `--hooks-config` while executing verbatim in `/bin/sh` with nothing on stdin and keeping
-    //    `--json` `open_matches.next_command` bare (unchanged).
+    //    `--hooks-config` in BOTH plain text and `--json` `open_matches.next_command`, while
+    //    executing verbatim in `/bin/sh` with nothing on stdin.
     mode.store(MODE_SINGLE, Ordering::Relaxed);
     {
         let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
@@ -1391,9 +1402,8 @@ async fn rfq_watch_and_saved_search_add_text_reminders_preserve_caller_global_fl
         assert!(jout.status.success());
         let v: Value = serde_json::from_slice(&jout.stdout)?;
         assert_eq!(
-            v["open_matches"]["next_command"],
-            format!("hgy market get {mkt_match_1}"),
-            "--json open_matches.next_command must stay unchanged: {v}"
+            v["open_matches"]["next_command"], expected_cmd,
+            "--json open_matches.next_command must match qualified text command: {v}"
         );
     }
 

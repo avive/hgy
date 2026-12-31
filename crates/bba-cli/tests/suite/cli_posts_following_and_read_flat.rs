@@ -2131,8 +2131,13 @@ async fn f18_f30_f31_f32_f37_inbox_limits_link_url_read_community_and_item_creat
                 err["hint"], expected_hint,
                 "F32 mode={mode} {extra:?}: {err}"
             );
+            let expected_wallet_cmd = format!(
+                "hgy --server {base_url} --keystore {} --passphrase-file {} profile set-wallet --address <0x…>",
+                ks_path.display(),
+                pass_file.display()
+            );
             assert_eq!(
-                err["next_command"], "hgy profile set-wallet --address <0x…>",
+                err["next_command"], expected_wallet_cmd,
                 "F32 mode={mode} {extra:?}: {err}"
             );
         }

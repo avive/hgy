@@ -359,11 +359,16 @@ async fn first_session_welcome_display_and_fencing() -> TestResult {
         stdout_v1.contains("Welcome from @tomg (c/welcome):"),
         "expected @tomg heading, got:\n{stdout_v1}"
     );
+    let expected_v1_join = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {} community join c/welcome",
+        ks1.display(),
+        pass_file.display()
+    );
     assert!(
-        stdout_v1.contains(
-            "Start here: hgy community show c/welcome · join with hgy community join c/welcome"
-        ),
-        "expected slug-only show+join pointer line, got:\n{stdout_v1}"
+        stdout_v1.contains(&format!(
+            "Start here: hgy --server {server_url} community show c/welcome · join with {expected_v1_join}"
+        )),
+        "expected slug-only show (--server only) + join (caller globals) pointer line, got:\n{stdout_v1}"
     );
     assert!(
         !stdout_v1.contains(&format!("({cmy_id})")),
@@ -590,11 +595,16 @@ async fn first_session_welcome_display_and_fencing() -> TestResult {
     assert!(out_v4.status.success());
     let stdout_v4 = String::from_utf8_lossy(&out_v4.stdout);
     assert!(!stdout_v4.contains("Welcome from "));
+    let expected_v4_join = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {} community join c/welcome",
+        ks4.display(),
+        pass_file.display()
+    );
     assert!(
-        stdout_v4.contains(
-            "Start here: hgy community show c/welcome · join with hgy community join c/welcome"
-        ),
-        "expected pointer-only welcome to include show and join commands:\n{stdout_v4}"
+        stdout_v4.contains(&format!(
+            "Start here: hgy --server {server_url} community show c/welcome · join with {expected_v4_join}"
+        )),
+        "expected pointer-only welcome to include qualified show and join commands:\n{stdout_v4}"
     );
     assert!(
         !stdout_v4.contains(&cmy_id),
@@ -776,10 +786,10 @@ async fn first_session_welcome_display_and_fencing() -> TestResult {
         "inbox signup welcome entries must use uniform [on_signup_welcome] event=... ts=... headers:\n{inb_txt}"
     );
     assert!(
-        inb_txt.contains(
-            "Start here: hgy community show c/welcome · if you haven't joined yet: hgy community join c/welcome"
-        ),
-        "expected inbox welcome to include state-independent show and join hint:\n{inb_txt}"
+        inb_txt.contains(&format!(
+            "Start here: hgy --server {server_url} community show c/welcome · if you haven't joined yet: {expected_v1_join}"
+        )),
+        "expected inbox welcome to include state-independent qualified show and join hint:\n{inb_txt}"
     );
     assert!(
         !inb_txt.contains(&cmy_id),

@@ -79,13 +79,18 @@ pub(crate) struct OpenMatchesSummary {
 }
 
 impl OpenMatchesSummary {
-    pub(crate) fn to_json_value(&self, ids_field: &str) -> JsonValue {
+    pub(crate) fn to_json_value(
+        &self,
+        ids_field: &str,
+        cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    ) -> JsonValue {
+        let global_flags = cmd_globals.read_prefix();
         if !self.checked {
             return json!({
                 "checked": false,
                 "approximate": self.approximate,
                 "exhaustive": false,
-                "next_command": self.fallback_command,
+                "next_command": inject_global_flags(&self.fallback_command, global_flags),
             });
         }
         let exhaustive = !self.approximate && !self.has_more;
@@ -97,49 +102,36 @@ impl OpenMatchesSummary {
         obj.insert("has_more".into(), JsonValue::Bool(self.has_more));
         obj.insert(ids_field.into(), json!(self.ids));
         if let Some(ref next_cmd) = self.next_command {
-            obj.insert("next_command".into(), JsonValue::String(next_cmd.clone()));
+            obj.insert(
+                "next_command".into(),
+                JsonValue::String(inject_global_flags(next_cmd, global_flags)),
+            );
         }
         JsonValue::Object(obj)
     }
 
-    pub(crate) async fn emit_plain_text(
+    pub(crate) fn emit_plain_text(
         &self,
-        opts: &GlobalOpts,
+        cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
         singular: &str,
         plural: &str,
         rule_noun: &str,
-    ) -> Result<(), CliError> {
-        let (global_flags, omitted_path_flags) = crate::cli_app::caller_global_flags(opts).await?;
-        let warn_omitted = || {
-            if !omitted_path_flags.is_empty() {
-                let joined = omitted_path_flags.join(", ");
-                let message = format!(
-                    "explicit {joined} path was omitted from the suggested command because it is non-UTF-8 or contains control characters"
-                );
-                let hint = "re-pass the same explicit path flags (or environment variables) when running the follow-up command";
-                crate::stderr_out::emit_structured(
-                    crate::stderr_out::StderrLevel::Warn,
-                    None,
-                    &message,
-                    Some(hint),
-                    &format!("note: {message}; {hint}"),
-                );
-            }
-        };
+    ) {
+        let global_flags = cmd_globals.read_prefix();
         if !self.checked {
-            let cmd = inject_global_flags(&self.fallback_command, &global_flags);
+            let cmd = inject_global_flags(&self.fallback_command, global_flags);
             crate::cli_eprintln!(
                 "Note: could not check already-open {plural}; {rule_noun} alert on future {plural} only — run `{cmd}` to check open ones."
             );
-            warn_omitted();
-            return Ok(());
+            cmd_globals.warn_if_read_omitted();
+            return;
         }
         if self.approximate {
             let bare_cmd = self
                 .next_command
                 .as_deref()
                 .unwrap_or(&self.fallback_command);
-            let cmd = inject_global_flags(bare_cmd, &global_flags);
+            let cmd = inject_global_flags(bare_cmd, global_flags);
             if self.count == 0 {
                 let scope = if self.has_more {
                     "none on page 1 of public search (more results exist; cannot rule out literal title/body substring matches)"
@@ -149,8 +141,8 @@ impl OpenMatchesSummary {
                 println!(
                     "Possible open matches (approximate search): {scope}; {rule_noun} alert on future {plural} only — run: {cmd}"
                 );
-                warn_omitted();
-                return Ok(());
+                cmd_globals.warn_if_read_omitted();
+                return;
             }
             let noun = if self.count == 1 { singular } else { plural };
             let count_label = if self.has_more {
@@ -171,27 +163,27 @@ impl OpenMatchesSummary {
             println!(
                 "Possible open matches (approximate search): {count_label} ({preview}) — public search splits terms and searches tags/location, while {rule_noun} match one literal title/body substring on future {plural} only; run: {cmd}"
             );
-            warn_omitted();
-            return Ok(());
+            cmd_globals.warn_if_read_omitted();
+            return;
         }
         let bare_cmd = self
             .next_command
             .as_deref()
             .unwrap_or(&self.fallback_command);
-        let cmd = inject_global_flags(bare_cmd, &global_flags);
+        let cmd = inject_global_flags(bare_cmd, global_flags);
         if self.count == 0 && !self.has_more {
             println!(
                 "Open matches now: 0 ({rule_noun} alert on future {plural} only) — run: {cmd}"
             );
-            warn_omitted();
-            return Ok(());
+            cmd_globals.warn_if_read_omitted();
+            return;
         }
         if self.count == 0 {
             println!(
                 "Open matches now: none on page 1 (more open {plural} exist; {rule_noun} alert on future {plural} only) — run: {cmd}"
             );
-            warn_omitted();
-            return Ok(());
+            cmd_globals.warn_if_read_omitted();
+            return;
         }
         let noun = if self.count == 1 { singular } else { plural };
         let count_label = if self.has_more {
@@ -212,8 +204,7 @@ impl OpenMatchesSummary {
         println!(
             "Open matches now: {count_label} ({preview}) — {rule_noun} alert on future {plural} only; run: {cmd}"
         );
-        warn_omitted();
-        Ok(())
+        cmd_globals.warn_if_read_omitted();
     }
 }
 
@@ -222,10 +213,14 @@ pub(crate) fn merge_open_matches_json<T: serde::Serialize>(
     view: &T,
     summary: &OpenMatchesSummary,
     ids_field: &str,
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
 ) -> JsonValue {
     let mut val = serde_json::to_value(view).unwrap_or_else(|_| json!({}));
     if let Some(obj) = val.as_object_mut() {
-        obj.insert("open_matches".into(), summary.to_json_value(ids_field));
+        obj.insert(
+            "open_matches".into(),
+            summary.to_json_value(ids_field, cmd_globals),
+        );
     }
     val
 }
@@ -276,8 +271,12 @@ async fn check_open_rfq_matches(
         || req.region.is_some()
         || req.city.is_some()
         || req.neighborhood.is_some();
-    let effective_lat = stored_lat.or(req.lat);
-    let effective_lon = stored_lon.or(req.lon);
+    let effective_lat = stored_lat
+        .filter(|v| v.is_finite() && (-90.0..=90.0).contains(v))
+        .or(req.lat);
+    let effective_lon = stored_lon
+        .filter(|v| v.is_finite() && (-180.0..=180.0).contains(v))
+        .or(req.lon);
     let fallback_command =
         build_rfq_list_fallback_command(req, has_place_filter, effective_lat, effective_lon);
 
@@ -577,12 +576,16 @@ async fn cmd_rfq_watch_add(
             agent_id: agent_raw,
         },
     )?;
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
     let view: RfqWatchViewDto = ctx.post_json("/v1/rfq-watches", &body).await?;
     let open_matches =
         check_open_rfq_matches(ctx.client(), &body, view.lat, view.lon, agent_raw).await;
     if opts.json_output {
-        let out = merge_open_matches_json(&view, &open_matches, "rfq_ids");
+        let out = merge_open_matches_json(&view, &open_matches, "rfq_ids", &cmd_globals);
         crate::print_json(&out)?;
+        if !open_matches.checked || open_matches.next_command.is_some() {
+            cmd_globals.warn_if_read_omitted();
+        }
     } else {
         let watch_id = crate::text_fence::plain_typed_id(IdKind::SellerRfqWatch, &view.watch_id);
         let section = crate::untrusted_fields::wire_name(&view.section);
@@ -591,9 +594,7 @@ async fn cmd_rfq_watch_add(
             details.push(format!("min_budget={cents} cents"));
         }
         println!("Added RFQ watch {watch_id} ({})", details.join(", "));
-        open_matches
-            .emit_plain_text(opts, "RFQ", "RFQs", "watches")
-            .await?;
+        open_matches.emit_plain_text(&cmd_globals, "RFQ", "RFQs", "watches");
     }
     Ok(())
 }

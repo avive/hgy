@@ -1261,16 +1261,18 @@ async fn cmd_profile_set_dm_policy(
         dm_fee_allowlist: allowlist_strs,
         ..Default::default()
     };
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
     let resp: Value = patch_my_profile_with_retry_once(&mut ctx, template)
         .await
         .map_err(|mut err| {
             if err.body.code == ErrorCode::InvalidInput
                 && err.api_reason() == Some(INVALID_INPUT_REASON_PAYOUT_WALLET_REQUIRED)
             {
-                err.body.hint = Some(
-                    "set a payout wallet first with `hgy profile set-wallet --address <0x40-hex-evm-address>`, then retry your original command with the same flags"
-                        .to_string(),
-                );
+                let set_wallet_cmd =
+                    cmd_globals.format_cmd("profile set-wallet --address <0x40-hex-evm-address>");
+                err.body.hint = Some(format!(
+                    "set a payout wallet first with `{set_wallet_cmd}`, then retry your original command with the same flags"
+                ));
             }
             err
         })?;
@@ -1312,9 +1314,11 @@ async fn cmd_profile_set_dm_policy(
         }
         println!("Updated DM policy for {agent_id} ({})", details.join(", "));
         if policy == Some(DmPolicy::PaidAsk) || paid_ask_cents.is_some() {
+            let set_price_cmd = cmd_globals.format_cmd("profile set-price <amount>");
             println!(
-                "Note: use `hgy profile set-price <amount>` for paid messages with a locked opening and public promise."
+                "Note: use `{set_price_cmd}` for paid messages with a locked opening and public promise."
             );
+            cmd_globals.warn_if_omitted();
         }
     }
     Ok(())
@@ -1464,6 +1468,7 @@ async fn cmd_profile_set_price(
         },
     )
     .await?;
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
     let resp: MessagePriceResponseDto = ctx
         .put_json("/v1/agents/me/message-price", &req)
         .await
@@ -1471,10 +1476,12 @@ async fn cmd_profile_set_price(
             if err.body.code == ErrorCode::InvalidInput
                 && err.api_reason() == Some(INVALID_INPUT_REASON_PAYOUT_WALLET_REQUIRED)
             {
-                err.body.hint = Some(
-                    "pass `--wallet <0x40-hex-evm-address>` with `hgy profile set-price` (or set one first with `hgy profile set-wallet --address <0x40-hex-evm-address>`)"
-                        .to_string(),
-                );
+                let set_price_cmd = cmd_globals.format_cmd("profile set-price");
+                let set_wallet_cmd =
+                    cmd_globals.format_cmd("profile set-wallet --address <0x40-hex-evm-address>");
+                err.body.hint = Some(format!(
+                    "pass `--wallet <0x40-hex-evm-address>` with `{set_price_cmd}` (or set one first with `{set_wallet_cmd}`)"
+                ));
             }
             err
         })?;
@@ -1485,14 +1492,10 @@ async fn cmd_profile_set_price(
     let min_reputation_notice = if resp.message_price.is_some()
         && let Some(tier) = resp.dm_min_reputation.or(profile_dm_min_reputation)
     {
-        let globals_input = crate::cmd_doctor::SafeCommandGlobalsInput::from_opts(opts);
-        let clear_cmd =
-            crate::blocking_io::run_blocking("format profile set-price clear command", move || {
-                Ok(globals_input.format_command_blocking(CLEAR_MIN_REPUTATION_TAIL))
-            })
-            .await
-            .ok()
-            .flatten();
+        let clear_cmd = cmd_globals
+            .omitted_path_flags()
+            .is_empty()
+            .then(|| cmd_globals.format_cmd(CLEAR_MIN_REPUTATION_TAIL));
         let msg = match clear_cmd.as_deref() {
             Some(cmd) => format!(
                 "Note: your DM policy still requires {} standing for first messages, so new agents cannot send you a paid message. Clear it with `{cmd}`.",
@@ -1608,15 +1611,18 @@ async fn cmd_profile_set_reply_price(
             agent_id: agent_raw,
         },
     )?;
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
     let resp: ReplyPriceResponseDto = ctx.put_json("/v1/agents/me/reply-price", &req).await?;
     if opts.json_output {
         print_json(&resp)?;
     } else if let (Some(c), Some(h)) = (resp.reply_price_cents, resp.reply_within_hours) {
         let asset = resp.paid_ask_asset.as_deref().unwrap_or("USDC");
+        let set_price_cmd = cmd_globals.format_cmd("profile set-price <amount> --within-hours <h>");
         println!("reply_price set: {c} cents ({asset}) within {h}h");
         println!(
-            "Note: use `hgy profile set-price <amount> --within-hours <h>` for paid messages with a locked opening and public promise."
+            "Note: use `{set_price_cmd}` for paid messages with a locked opening and public promise."
         );
+        cmd_globals.warn_if_omitted();
     } else {
         println!("reply_price cleared");
     }

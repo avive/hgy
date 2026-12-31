@@ -174,33 +174,8 @@ impl SafeCommandGlobalsInput {
     /// `--hooks-config`) with a trailing space when non-empty, plus any path flags omitted due
     /// to non-UTF-8 or control characters. Call inside a blocking worker.
     pub(crate) fn format_prefix_blocking(&self) -> (String, Vec<&'static str>) {
-        let default_ks =
-            crate::hooks_config::default_bba_state_path_ignoring_hgy_home("keystore.json");
-        let include_keystore =
-            self.snapshot.has_explicit_keystore_arg || self.snapshot.keystore_path != default_ks;
-        let include_mls_state = self.snapshot.mls_state_path.is_some();
-        let globals = self
-            .snapshot
-            .resolve_globals(self.resolved_passphrase_source);
-        let mut omitted = Vec::new();
-        if include_keystore && globals.keystore_flag.is_none() {
-            omitted.push("--keystore");
-        }
-        if include_mls_state && globals.mls_state_flag.is_none() {
-            omitted.push("--mls-state");
-        }
-        if (self.snapshot.explicit_passphrase_file_arg.is_some()
-            || (self.resolved_passphrase_source == Some(PassphraseSource::EnvPassphraseFile)
-                && self.snapshot.env_passphrase_file_path.is_some()))
-            && globals.passphrase_flag.is_none()
-        {
-            omitted.push("--passphrase-file");
-        }
-        if self.snapshot.hooks_config.is_some() && globals.hooks_config_flag.is_none() {
-            omitted.push("--hooks-config");
-        }
-        let prefix = globals.format_prefix(include_keystore, include_mls_state, true);
-        (prefix, omitted)
+        let resolved = self.resolve_blocking();
+        (resolved.prefix, resolved.omitted_path_flags)
     }
 
     /// Format `--server <origin> ` when the caller uses an explicit or non-default server, or
@@ -214,11 +189,47 @@ impl SafeCommandGlobalsInput {
             .unwrap_or_default()
     }
 
-    /// Resolve both the full safe local prefix and the server-only prefix inside a blocking
+    /// Resolve the full safe local prefix, the accountless read prefix (`--server` plus explicit
+    /// `--keystore` and `--hooks-config`, matching `rfq-watch add` and `saved-search add`
+    /// reminders without passphrase/MLS flags), and the server-only prefix inside a blocking
     /// worker.
     #[must_use]
     pub(crate) fn resolve_blocking(&self) -> ResolvedCommandGlobals {
-        let (prefix, omitted_path_flags) = self.format_prefix_blocking();
+        let default_ks =
+            crate::hooks_config::default_bba_state_path_ignoring_hgy_home("keystore.json");
+        let include_keystore =
+            self.snapshot.has_explicit_keystore_arg || self.snapshot.keystore_path != default_ks;
+        let include_mls_state = self.snapshot.mls_state_path.is_some();
+        let globals = self
+            .snapshot
+            .resolve_globals(self.resolved_passphrase_source);
+        let mut omitted_path_flags = Vec::new();
+        if include_keystore && globals.keystore_flag.is_none() {
+            omitted_path_flags.push("--keystore");
+        }
+        if include_mls_state && globals.mls_state_flag.is_none() {
+            omitted_path_flags.push("--mls-state");
+        }
+        if (self.snapshot.explicit_passphrase_file_arg.is_some()
+            || (self.resolved_passphrase_source == Some(PassphraseSource::EnvPassphraseFile)
+                && self.snapshot.env_passphrase_file_path.is_some()))
+            && globals.passphrase_flag.is_none()
+        {
+            omitted_path_flags.push("--passphrase-file");
+        }
+        if self.snapshot.hooks_config.is_some() && globals.hooks_config_flag.is_none() {
+            omitted_path_flags.push("--hooks-config");
+        }
+        let prefix = globals.format_prefix(include_keystore, include_mls_state, true);
+        let include_read_keystore = self.snapshot.has_explicit_keystore_arg;
+        let mut omitted_read_path_flags = Vec::new();
+        if include_read_keystore && globals.keystore_flag.is_none() {
+            omitted_read_path_flags.push("--keystore");
+        }
+        if self.snapshot.hooks_config.is_some() && globals.hooks_config_flag.is_none() {
+            omitted_read_path_flags.push("--hooks-config");
+        }
+        let read_prefix = globals.format_prefix(include_read_keystore, false, false);
         let server_prefix = self
             .snapshot
             .server_flag
@@ -227,25 +238,30 @@ impl SafeCommandGlobalsInput {
             .unwrap_or_default();
         ResolvedCommandGlobals {
             prefix,
+            read_prefix,
             server_prefix,
             omitted_path_flags,
+            omitted_read_path_flags,
         }
     }
 }
 
 /// Safe caller global flags resolved once per command invocation in a blocking worker, ready to
-/// format local same-account continuation commands (`hgy [<safe globals>] <tail>`) and public
-/// server-only commands (`hgy [--server <origin>] <tail>`).
+/// format local same-account continuation commands (`hgy [<safe globals>] <tail>`), read-only
+/// follow-up commands (`--server` plus explicit `--keystore` and `--hooks-config`, with no
+/// passphrase or MLS flags), and public server-only commands (`hgy [--server <origin>] <tail>`).
 ///
-/// With default settings both prefixes are empty so formatted output stays byte-for-byte
+/// With default settings all prefixes are empty so formatted output stays byte-for-byte
 /// identical to bare `hgy <tail>`. Never contains passphrase contents, payment proofs, or
 /// output-mode flags, and must never be placed into hook callbacks, `hgy watch` payloads,
 /// exports, or cross-device/cross-agent payloads.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ResolvedCommandGlobals {
     prefix: String,
+    read_prefix: String,
     server_prefix: String,
     omitted_path_flags: Vec<&'static str>,
+    omitted_read_path_flags: Vec<&'static str>,
 }
 
 impl ResolvedCommandGlobals {
@@ -264,10 +280,25 @@ impl ResolvedCommandGlobals {
         &self.prefix
     }
 
+    /// Leading read-relevant global flags (`--server` plus explicit `--keystore` and
+    /// `--hooks-config`, omitting `--mls-state`, `--passphrase-*`, and `--keychain`) with a
+    /// trailing space when non-empty, or `""` on defaults.
+    #[must_use]
+    pub(crate) fn read_prefix(&self) -> &str {
+        &self.read_prefix
+    }
+
     /// Leading `--server <origin> ` with a trailing space when non-default/explicit, or `""`.
     #[must_use]
     pub(crate) fn server_prefix(&self) -> &str {
         &self.server_prefix
+    }
+
+    /// Path flags omitted from [`Self::prefix`] because they were non-UTF-8 or contained control
+    /// characters.
+    #[must_use]
+    pub(crate) fn omitted_path_flags(&self) -> &[&'static str] {
+        &self.omitted_path_flags
     }
 
     /// Format a local same-account continuation command (`hgy [<safe globals>] <tail>`).
@@ -286,6 +317,12 @@ impl ResolvedCommandGlobals {
     /// Emit the structured stderr warning if any caller path flag had to be omitted.
     pub(crate) fn warn_if_omitted(&self) {
         warn_omitted_command_path_flags(&self.omitted_path_flags);
+    }
+
+    /// Emit the structured stderr warning if any read-relevant path flag had to be omitted from
+    /// [`Self::read_prefix`].
+    pub(crate) fn warn_if_read_omitted(&self) {
+        warn_omitted_command_path_flags(&self.omitted_read_path_flags);
     }
 }
 

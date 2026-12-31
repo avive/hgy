@@ -2441,8 +2441,11 @@ impl InboxDecryptContext {
                 dec.sanitized_body.as_deref(),
             ) {
                 crate::welcome_display::ParsedSignupWelcomeEvent::Valid(welcome) => {
-                    return match crate::welcome_display::render_inbox_signup_welcome_parts(&welcome)
-                    {
+                    return match crate::welcome_display::render_inbox_signup_welcome_parts(
+                        &welcome,
+                        server_prefix,
+                        globals_prefix,
+                    ) {
                         Some((first_line, Some(rest))) => format!(
                             "[on_signup_welcome] event={event_id} ts={ts}{pi_suffix} — {first_line}\n{rest}"
                         ),
@@ -2463,6 +2466,7 @@ impl InboxDecryptContext {
                     item.envelope_kind.as_deref(),
                     has_peer_sender,
                     dec.sanitized_body.as_deref(),
+                    globals_prefix,
                 )
             {
                 return format!("[{event_name}] event={event_id} ts={ts}{pi_suffix} — {summary}");

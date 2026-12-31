@@ -85,13 +85,17 @@ async fn signup_timed_out_request_stores_no_pending_entry_and_warns_code_may_be_
             || combined.contains("may have been mailed"),
         "timeout error must say mail may have been sent: {err}"
     );
-    let wait_pos = combined.find("hgy verify --wait");
+    let expected_wait = format!(
+        "hgy --server {server} --keystore {} verify --wait",
+        ks_path.display()
+    );
+    let wait_pos = combined.find(&expected_wait);
     let code_pos = combined.find("newest fallback code");
     assert!(
         combined.contains("hgy signup")
             && combined.contains("press Confirm")
             && matches!((wait_pos, code_pos), (Some(w), Some(c)) if w < c),
-        "timeout error must point to `hgy signup`, Confirm, and `hgy verify --wait` ahead of fallback code: {err}"
+        "timeout error must point to `hgy signup`, Confirm, and `{expected_wait}` ahead of fallback code: {err}"
     );
 
     // Keystore must hold no pending signup entry (and no bound trusted origin).
@@ -168,14 +172,18 @@ async fn signup_resend_timed_out_request_recommends_repeating_resend() -> TestRe
     let err = error_body(&resend)?;
     assert_eq!(err["code"], "SERVICE_UNAVAILABLE", "{err}");
     let hint = err["hint"].as_str().unwrap_or_default();
-    let resend_wait_pos = hint.find("hgy verify --wait");
+    let expected_wait = format!(
+        "hgy --server {server} --keystore {} verify --wait",
+        ks_path.display()
+    );
+    let resend_wait_pos = hint.find(&expected_wait);
     let resend_code_pos = hint.find("newest fallback code");
     assert!(
         hint.contains("hgy signup --resend")
             && hint.contains("same arguments")
             && hint.contains("press Confirm")
             && matches!((resend_wait_pos, resend_code_pos), (Some(w), Some(c)) if w < c),
-        "resend timeout hint must recommend repeating `hgy signup --resend` with same arguments, Confirm, and `hgy verify --wait` ahead of fallback code: {err}"
+        "resend timeout hint must recommend repeating `hgy signup --resend` with same arguments, Confirm, and `{expected_wait}` ahead of fallback code: {err}"
     );
 
     let after = load_keystore(&ks_path, pass.as_bytes()).map_err(|e| format!("reload ks: {e}"))?;

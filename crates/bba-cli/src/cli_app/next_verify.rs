@@ -28,7 +28,7 @@ pub(super) struct NextVerify {
 
 impl NextVerify {
     /// `global_flags` and `omitted_path_flags` come from
-    /// [`super::signup_next_command_globals`].
+    /// [`crate::cmd_doctor::ResolvedCommandGlobals`].
     pub(super) fn after(
         global_flags: &str,
         omitted_path_flags: &[&'static str],

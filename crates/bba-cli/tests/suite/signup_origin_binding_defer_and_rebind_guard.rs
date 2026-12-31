@@ -4,7 +4,9 @@
 //! - Once `POST /v1/signup/request` succeeds, `trusted_origin` is bound before returning.
 //! - An explicit `hgy trust-origin` binding on an unenrolled keystore still refuses silent rebind
 //!   via `hgy signup` against another origin (`403 FORBIDDEN`, exit `3`), keeping `message` free
-//!   of `--force` while attaching a `hint` naming `hgy trust-origin --server <target> --force`.
+//!   of `--force` while attaching a `hint` naming `hgy <safe caller globals> trust-origin --force`
+//!   with `--server <target>` once (or omitting a runnable `--force` command when an active path
+//!   flag cannot be printed safely).
 //! - An enrolled keystore bound to another origin refuses `hgy signup` with neither `message` nor
 //!   `hint` suggesting `--force`.
 
@@ -413,7 +415,11 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     .await?;
     assert_eq!(failed_connect.status.code(), Some(1));
     let connect_err = parse_err_body(&failed_connect)?;
-    let expected_transport_hint = "a confirmation email may have been mailed without a saved token; run `hgy signup` again on the same server, ask your owner to press Confirm in the newest email, then run `hgy verify --wait` (or use only the newest fallback code)";
+    let expected_transport_hint = format!(
+        "a confirmation email may have been mailed without a saved token; run `hgy signup` again on the same server, ask your owner to press Confirm in the newest email, then run `hgy --server {mock_url} --keystore {} --passphrase-file {} verify --wait` (or use only the newest fallback code)",
+        ks_a.display(),
+        pass_file.display()
+    );
     assert_eq!(connect_err.code, ErrorCode::ServiceUnavailable);
     assert!(connect_err.retryable);
     assert_eq!(
@@ -487,7 +493,10 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     assert_eq!(dropped_resp.status.code(), Some(1));
     let dropped_err = parse_err_body(&dropped_resp)?;
     assert_eq!(dropped_err.code, ErrorCode::ServiceUnavailable);
-    assert_eq!(dropped_err.hint.as_deref(), Some(expected_transport_hint));
+    assert_eq!(
+        dropped_err.hint.as_deref(),
+        Some(expected_transport_hint.as_str())
+    );
     let state_after_drop = load_keystore(&ks_a, pass_str.as_bytes())
         .map_err(|e| format!("load ks_a after drop: {e}"))?;
     assert_eq!(
@@ -552,12 +561,17 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         String::from_utf8_lossy(&ok_signup.stderr)
     );
     let ok_stdout = String::from_utf8_lossy(&ok_signup.stdout);
+    let expected_ok_wait = format!(
+        "hgy --server {mock_url} --keystore {} --passphrase-file {} verify --wait",
+        ks_a.display(),
+        pass_file.display()
+    );
     assert!(
         ok_stdout.starts_with(
             "Ask your owner to open the link in the email and press Confirm, then run:"
-        ) && ok_stdout.contains(&format!("hgy --server {mock_url} verify --wait"))
+        ) && ok_stdout.contains(&expected_ok_wait)
             && !ok_stdout.contains("verify --code"),
-        "expected plain-text signup output to start with confirm/wait guidance and carry --server {mock_url}: {ok_stdout}"
+        "expected plain-text signup output to start with confirm/wait guidance and carry caller globals: {ok_stdout}"
     );
     let state_after_ok = load_keystore(&ks_a, pass_str.as_bytes())
         .map_err(|e| format!("load ks_a after ok: {e}"))?;
@@ -668,37 +682,122 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
 
     // 2. Explicit `hgy trust-origin` on an unenrolled keystore still refuses silent rebind on a
     //    different-origin `hgy signup`, preserving message without `--force` while attaching a
-    //    `hint` naming `hgy trust-origin --server <target> --force`.
-    let ks_b = dir.join("ks_b.json");
-    let init_b = run_bba(&dir, None, &ks_b, &pass_file, &["init", "--label", "dev-b"]).await?;
+    //    `hint` carrying the selected keystore's safe global flags (with `--server <target>`
+    //    exactly once) so running the printed command verbatim in a clean shell rebinds ONLY B
+    //    and leaves a distinct enrolled default account A in `$HOME/.hgy/keystore.json` untouched.
+    let default_a_dir = dir.join(".hgy");
+    fs::create_dir_all(&default_a_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&default_a_dir, fs::Permissions::from_mode(0o700))?;
+    }
+    let default_a_ks = default_a_dir.join("keystore.json");
+    let default_a_pass = "default-account-a-passphrase-9901";
+    let default_a_origin = "http://127.0.0.1:19990";
+    let default_a_init = HgyRun::new(&dir)
+        .passphrase_env(default_a_pass)
+        .output(&["init", "--label", "default-a"])
+        .await?;
+    assert_eq!(default_a_init.status.code(), Some(0));
+    let default_a_agent_id = format_typed_id(IdKind::Agent, 730_900);
+    let default_a_dev_id = format_typed_id(IdKind::Device, 830_900);
+    let default_a_sess = format!("bba_sess_{}", "a".repeat(64));
+    let _ = update_keystore(&default_a_ks, default_a_pass.as_bytes(), |ks| {
+        ks.bind_trusted_origin(default_a_origin, true)?;
+        ks.agent_id = Some(default_a_agent_id.clone());
+        ks.device_id = Some(default_a_dev_id.clone());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
+        ks.set_session(default_a_origin, default_a_sess.clone(), 4_102_444_800_000);
+        Ok(())
+    })
+    .map_err(|e| format!("enroll default A fixture: {e}"))?;
+
+    let b_dir = dir.join("agent b rebind");
+    fs::create_dir_all(&b_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&b_dir, fs::Permissions::from_mode(0o700))?;
+    }
+    let ks_b = b_dir.join("ks b.json");
+    let pass_b_str = "selected-b-secret-passphrase-7482";
+    let pass_b = b_dir.join("pass b.txt");
+    write_mode(&pass_b, format!("{pass_b_str}\n").as_bytes(), 0o600)?;
+    let hook_b_log = b_dir.join("hook calls.log");
+    let hook_b_script = b_dir.join("allow pre send.sh");
+    write_mode(
+        &hook_b_script,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\nprintf 'hit\\n' >> '{}'\nprintf '{{\"allow\":true}}\\n'\n",
+            hook_b_log.display()
+        )
+        .as_bytes(),
+        0o700,
+    )?;
+    let hooks_b = b_dir.join("hooks b.toml");
+    write_mode(
+        &hooks_b,
+        format!(
+            "[pre_send]\ncommand = [\"{}\"]\ntimeout_ms = 5000\n",
+            hook_b_script.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+    let ks_b_str = ks_b.to_str().ok_or("ks_b utf8")?;
+    let pass_b_path_str = pass_b.to_str().ok_or("pass_b utf8")?;
+    let hooks_b_str = hooks_b.to_str().ok_or("hooks_b utf8")?;
+
+    let init_b = HgyRun::new(&dir)
+        .output(&[
+            "--keystore",
+            ks_b_str,
+            "--passphrase-file",
+            pass_b_path_str,
+            "--hooks-config",
+            hooks_b_str,
+            "init",
+            "--label",
+            "dev-b",
+        ])
+        .await?;
     assert_eq!(init_b.status.code(), Some(0));
 
     let bound_other = "http://127.0.0.1:19991";
-    let trust_b = run_bba(
-        &dir,
-        Some(bound_other),
-        &ks_b,
-        &pass_file,
-        &["trust-origin"],
-    )
-    .await?;
+    let trust_b = HgyRun::new(&dir)
+        .output(&[
+            "--server",
+            bound_other,
+            "--keystore",
+            ks_b_str,
+            "--passphrase-file",
+            pass_b_path_str,
+            "--hooks-config",
+            hooks_b_str,
+            "trust-origin",
+        ])
+        .await?;
     assert_eq!(trust_b.status.code(), Some(0));
 
     mock_clear_count(&ctrl_tx).await?;
-    let refused_unenrolled = run_bba(
-        &dir,
-        Some(&mock_url),
-        &ks_b,
-        &pass_file,
-        &[
+    let refused_unenrolled = HgyRun::new(&dir)
+        .output(&[
+            "--server",
+            &mock_url,
+            "--keystore",
+            ks_b_str,
+            "--passphrase-file",
+            pass_b_path_str,
+            "--hooks-config",
+            hooks_b_str,
             "signup",
             "--email",
             "agent-b@example.com",
             "--username",
             "signup_rebind_b",
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     assert_eq!(refused_unenrolled.status.code(), Some(3));
     assert_eq!(
         mock_count(&ctrl_tx).await?,
@@ -713,41 +812,231 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         "message must name bound origin without --force: {}",
         err_b.message
     );
-    let expected_rebind_cmd = format!("hgy trust-origin --server {mock_url} --force");
+    let expected_rebind_cmd = format!(
+        "hgy --server {mock_url} --keystore {} --passphrase-file {} --hooks-config {} trust-origin --force",
+        test_posix_quote(ks_b_str),
+        test_posix_quote(pass_b_path_str),
+        test_posix_quote(hooks_b_str),
+    );
+    let hint_b = err_b.hint.as_deref().ok_or("missing rebind hint")?;
+    let extracted_rebind_cmd = hint_b
+        .split_once("run `")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .map(|(cmd, _)| cmd)
+        .ok_or_else(|| format!("missing backticked command in hint: {hint_b}"))?;
+    assert_eq!(
+        extracted_rebind_cmd, expected_rebind_cmd,
+        "unenrolled mismatch hint must retain B's flags with --server once"
+    );
+    assert_eq!(
+        extracted_rebind_cmd.matches("--server").count(),
+        1,
+        "rebind command must contain --server exactly once: {extracted_rebind_cmd}"
+    );
     assert!(
-        err_b
-            .hint
-            .as_deref()
-            .is_some_and(|h| h.contains(&expected_rebind_cmd)),
-        "unenrolled mismatch hint must name `{expected_rebind_cmd}`, got: {:?}",
-        err_b.hint
+        !extracted_rebind_cmd.contains(pass_b_str),
+        "rebind command must never leak passphrase contents: {extracted_rebind_cmd}"
     );
 
-    // Running the hinted command unblocks signup cleanly.
-    let force_rebind = run_bba(
-        &dir,
-        Some(&mock_url),
-        &ks_b,
-        &pass_file,
-        &["trust-origin", "--force"],
-    )
-    .await?;
-    assert_eq!(force_rebind.status.code(), Some(0));
-    let signup_b_ok = run_bba(
-        &dir,
-        Some(&mock_url),
-        &ks_b,
-        &pass_file,
-        &[
+    // 2a. When an active path flag cannot be printed safely (contains a control character),
+    //     omit the runnable `--force` command so copying it cannot rebind default account A.
+    #[cfg(unix)]
+    {
+        let bad_mls_path = b_dir.join("bad\x01mls.enc");
+        let refused_unsafe_path = HgyRun::new(&dir)
+            .output(&[
+                "--server",
+                &mock_url,
+                "--keystore",
+                ks_b_str,
+                "--mls-state",
+                bad_mls_path.to_str().ok_or("bad mls utf8")?,
+                "--passphrase-file",
+                pass_b_path_str,
+                "--hooks-config",
+                hooks_b_str,
+                "signup",
+                "--email",
+                "agent-b@example.com",
+                "--username",
+                "signup_rebind_b",
+            ])
+            .await?;
+        assert_eq!(refused_unsafe_path.status.code(), Some(3));
+        let err_unsafe = parse_err_body(&refused_unsafe_path)?;
+        let hint_unsafe = err_unsafe
+            .hint
+            .as_deref()
+            .ok_or("missing unsafe-path rebind hint")?;
+        assert!(
+            !hint_unsafe.contains("`hgy ") && hint_unsafe.contains("--mls-state"),
+            "unsafe path flag must omit runnable `hgy ... --force` command and name omitted flag: {hint_unsafe}"
+        );
+    }
+
+    // 2b. Execute the extracted command verbatim in a clean shell where `$HOME/.hgy/keystore.json`
+    //     holds enrolled default account A AND `HGY_PASSPHRASE` unlocks A. Prove ONLY B changes
+    //     and B's `[pre_send]` hook runs while A stays completely untouched.
+    let hook_hits_before = fs::read_to_string(&hook_b_log)
+        .map(|s| s.lines().count())
+        .unwrap_or(0);
+    let hgy_bin = Path::new(env!("CARGO_BIN_EXE_hgy"));
+    let hgy_dir = hgy_bin.parent().ok_or("hgy parent dir")?;
+    let sys_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string());
+    let force_rebind = Command::new("/bin/sh")
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", format!("{}:{sys_path}", hgy_dir.display()))
+        .env("HGY_PASSPHRASE", default_a_pass)
+        .env("HGY_CONNECT_RETRIES", "0")
+        .current_dir(&dir)
+        .args(["-c", extracted_rebind_cmd])
+        .output()
+        .await?;
+    assert_eq!(
+        force_rebind.status.code(),
+        Some(0),
+        "verbatim rebind failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&force_rebind.stdout),
+        String::from_utf8_lossy(&force_rebind.stderr)
+    );
+    let hook_hits_after = fs::read_to_string(&hook_b_log)
+        .map(|s| s.lines().count())
+        .unwrap_or(0);
+    assert!(
+        hook_hits_after > hook_hits_before,
+        "verbatim rebind must run B's [pre_send] hook"
+    );
+    let ks_b_after =
+        load_keystore(&ks_b, pass_b_str.as_bytes()).map_err(|e| format!("load ks_b: {e}"))?;
+    assert_eq!(
+        ks_b_after.effective_trusted_origin(),
+        Some(mock_url.as_str()),
+        "B must now be bound to mock_url"
+    );
+    let ks_a_after = load_keystore(&default_a_ks, default_a_pass.as_bytes())
+        .map_err(|e| format!("load default A: {e}"))?;
+    assert_eq!(
+        ks_a_after.effective_trusted_origin(),
+        Some(default_a_origin),
+        "default enrolled account A's trusted_origin must stay untouched"
+    );
+    assert_eq!(
+        ks_a_after.agent_id.as_deref(),
+        Some(default_a_agent_id.as_str())
+    );
+    assert_eq!(
+        ks_a_after.device_id.as_deref(),
+        Some(default_a_dev_id.as_str())
+    );
+    assert!(
+        ks_a_after.has_cached_session(),
+        "default enrolled account A's cached session must stay untouched"
+    );
+
+    let signup_b_ok = HgyRun::new(&dir)
+        .output(&[
+            "--server",
+            &mock_url,
+            "--keystore",
+            ks_b_str,
+            "--passphrase-file",
+            pass_b_path_str,
+            "--hooks-config",
+            hooks_b_str,
             "signup",
             "--email",
             "agent-b@example.com",
             "--username",
             "signup_rebind_b",
-        ],
+        ])
+        .await?;
+    assert_eq!(signup_b_ok.status.code(), Some(0));
+
+    // 2c. Post-response concurrent unenrolled rebind race (second refusal branch in cmd_signup):
+    //     another process binds the fresh unenrolled keystore to `bound_other` while
+    //     `POST /v1/signup/request` is in flight -> refusal hint carries B's exact flags with
+    //     `--server <mock_url>` once.
+    let ks_b_race = b_dir.join("ks b race.json");
+    let ks_b_race_str = ks_b_race.to_str().ok_or("ks_b_race utf8")?;
+    let init_b_race = HgyRun::new(&dir)
+        .output(&[
+            "--keystore",
+            ks_b_race_str,
+            "--passphrase-file",
+            pass_b_path_str,
+            "--hooks-config",
+            hooks_b_str,
+            "init",
+            "--label",
+            "dev-b-race",
+        ])
+        .await?;
+    assert_eq!(init_b_race.status.code(), Some(0));
+
+    let (race_u_arrived_tx, race_u_arrived_rx) = oneshot::channel();
+    let (race_u_release_tx, race_u_release_rx) = oneshot::channel();
+    mock_set_next_action(
+        &ctrl_tx,
+        NextAction::HoldResponse {
+            arrived: race_u_arrived_tx,
+            release: race_u_release_rx,
+        },
     )
     .await?;
-    assert_eq!(signup_b_ok.status.code(), Some(0));
+    let mut race_u_child = Command::new(env!("CARGO_BIN_EXE_hgy"));
+    race_u_child
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .args([
+            "--server",
+            &mock_url,
+            "--keystore",
+            ks_b_race_str,
+            "--passphrase-file",
+            pass_b_path_str,
+            "--hooks-config",
+            hooks_b_str,
+            "signup",
+            "--email",
+            "agent-b-race@example.com",
+            "--username",
+            "signup_rebind_race",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let spawned_u = race_u_child.spawn()?;
+    race_u_arrived_rx
+        .await
+        .map_err(|_| "mock did not receive held unenrolled race signup request")?;
+    let _ = update_keystore(&ks_b_race, pass_b_str.as_bytes(), |ks| {
+        ks.bind_trusted_origin(bound_other, true)?;
+        Ok(())
+    })
+    .map_err(|e| format!("concurrently bind ks_b_race: {e}"))?;
+    let _ = race_u_release_tx.send(());
+    let race_u_out = spawned_u.wait_with_output().await?;
+    assert_eq!(race_u_out.status.code(), Some(3));
+    let err_race_u = parse_err_body(&race_u_out)?;
+    assert_eq!(err_race_u.code, ErrorCode::Forbidden);
+    let expected_race_rebind = format!(
+        "hgy --server {mock_url} --keystore {} --passphrase-file {} --hooks-config {} trust-origin --force",
+        test_posix_quote(ks_b_race_str),
+        test_posix_quote(pass_b_path_str),
+        test_posix_quote(hooks_b_str),
+    );
+    let race_hint = err_race_u
+        .hint
+        .as_deref()
+        .ok_or("missing post-request rebind hint")?;
+    let extracted_race_cmd = race_hint
+        .split_once("run `")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .map(|(cmd, _)| cmd)
+        .ok_or_else(|| format!("missing backticked command in post-request hint: {race_hint}"))?;
+    assert_eq!(extracted_race_cmd, expected_race_rebind);
+    assert_eq!(extracted_race_cmd.matches("--server").count(), 1);
 
     // 3. Control: enrolled keystore bound to origin A refuses cross-origin `hgy signup` WITHOUT
     //    `--force` in either `message` or `hint`, and sends zero HTTP requests.
@@ -948,13 +1237,16 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     assert_eq!(err_race_same.code, ErrorCode::AlreadyExists);
     assert!(!err_race_same.retryable);
     assert_eq!(err_race_same.hint, None);
+    let expected_race_whoami = format!(
+        "hgy --server {mock_url} --keystore {} --passphrase-file {} whoami",
+        ks_race_same.display(),
+        pass_file.display()
+    );
     assert!(
         err_race_same
             .message
             .starts_with("This computer already belongs to an agent")
-            && err_race_same
-                .message
-                .contains(&format!("hgy --server {mock_url} whoami"))
+            && err_race_same.message.contains(&expected_race_whoami)
             && err_race_same
                 .message
                 .contains("hgy --keystore <new-folder>/keystore.json init")
@@ -1026,7 +1318,11 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         "hgy signup --json must omit signup_token: {signup_json}"
     );
     assert_eq!(signup_json["expires_in_secs"].as_u64(), Some(900));
-    let expected_next = format!("hgy --server {mock_url} verify --code <8-char-code>");
+    let expected_next = format!(
+        "hgy --server {mock_url} --keystore {} --passphrase-file {} verify --code <8-char-code>",
+        ks_json.display(),
+        pass_file.display()
+    );
     assert_eq!(
         signup_json["next_command"].as_str(),
         Some(expected_next.as_str()),
@@ -1076,7 +1372,11 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         ) && !signup_text.contains("verify --code"),
         "plain-text signup output must start with confirm/wait guidance without --code: {signup_text}"
     );
-    let expected_wait = format!("hgy --server {mock_url} verify --wait");
+    let expected_wait = format!(
+        "hgy --server {mock_url} --keystore {} --passphrase-file {} verify --wait",
+        ks_text.display(),
+        pass_file.display()
+    );
     let text_next = signup_text
         .lines()
         .map(str::trim)
@@ -1212,8 +1512,10 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     let signup_rel_json: serde_json::Value = serde_json::from_slice(&signup_rel.stdout)?;
     let abs_ks_str = abs_ks_expected.to_str().ok_or("utf8 abs keystore path")?;
     let quoted_abs_ks = format!("'{}'", abs_ks_str.replace('\'', "'\\''"));
-    let expected_rel_next =
-        format!("hgy --server {mock_url} --keystore {quoted_abs_ks} verify --code <8-char-code>");
+    let expected_rel_next = format!(
+        "hgy --server {mock_url} --keystore {quoted_abs_ks} --passphrase-file {} verify --code <8-char-code>",
+        pass_file.display()
+    );
     assert_eq!(
         signup_rel_json["next_command"].as_str(),
         Some(expected_rel_next.as_str()),
@@ -1269,8 +1571,9 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         assert_eq!(signup_sub.status.code(), Some(0));
         let sub_json: serde_json::Value = serde_json::from_slice(&signup_sub.stdout)?;
         let expected_sub = format!(
-            "hgy --server {mock_url} --keystore '{}' verify --code <8-char-code>",
-            abs_expected.to_str().ok_or("utf8 abs path")?
+            "hgy --server {mock_url} --keystore '{}' --passphrase-file {} verify --code <8-char-code>",
+            abs_expected.to_str().ok_or("utf8 abs path")?,
+            pass_file.display()
         );
         assert_eq!(
             sub_json["next_command"].as_str(),
@@ -1332,7 +1635,8 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     let abs_env_rel = fs::canonicalize(&env_rel_dir)?.join("agent.json");
     let quoted_abs_env_rel = test_posix_quote(abs_env_rel.to_str().ok_or("utf8 abs env_rel path")?);
     let expected_env_rel_next = format!(
-        "hgy --server {mock_url} --keystore {quoted_abs_env_rel} verify --code <8-char-code>"
+        "hgy --server {mock_url} --keystore {quoted_abs_env_rel} --passphrase-file {} verify --code <8-char-code>",
+        pass_file.display()
     );
     assert_eq!(
         env_rel_json["next_command"].as_str(),
@@ -1380,7 +1684,11 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
             String::from_utf8_lossy(&signup_v6.stderr)
         );
         let v6_json: serde_json::Value = serde_json::from_slice(&signup_v6.stdout)?;
-        let expected_v6_next = format!("hgy --server '{ipv6_url}' verify --code <8-char-code>");
+        let expected_v6_next = format!(
+            "hgy --server '{ipv6_url}' --keystore {} --passphrase-file {} verify --code <8-char-code>",
+            ks_v6.display(),
+            pass_file.display()
+        );
         assert_eq!(
             v6_json["next_command"].as_str(),
             Some(expected_v6_next.as_str()),
@@ -1443,7 +1751,10 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         String::from_utf8_lossy(&signup_ctrl_json_out.stderr)
     );
     let ctrl_json: serde_json::Value = serde_json::from_slice(&signup_ctrl_json_out.stdout)?;
-    let expected_ctrl_json_next = format!("hgy --server {mock_url} verify --code <8-char-code>");
+    let expected_ctrl_json_next = format!(
+        "hgy --server {mock_url} --passphrase-file {} verify --code <8-char-code>",
+        pass_file.display()
+    );
     assert_eq!(
         ctrl_json["next_command"].as_str(),
         Some(expected_ctrl_json_next.as_str()),
@@ -1525,7 +1836,10 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         String::from_utf8_lossy(&signup_nl_text.stderr)
     );
     let nl_stdout = String::from_utf8_lossy(&signup_nl_text.stdout);
-    let expected_nl_wait = format!("hgy --server {mock_url} verify --wait");
+    let expected_nl_wait = format!(
+        "hgy --server {mock_url} --passphrase-file {} verify --wait",
+        pass_file.display()
+    );
     assert!(
         nl_stdout.starts_with(
             "Ask your owner to open the link in the email and press Confirm, then run:"
@@ -1547,8 +1861,9 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         "plain-text stderr note must warn about default keystore: {nl_stderr}"
     );
 
-    // Negative control: using `HGY_KEYSTORE` for that same control-char path (without passing
-    // `--keystore` explicitly) emits no omission note because `HGY_KEYSTORE` already applies.
+    // Using `HGY_KEYSTORE` for that same control-char path also omits `--keystore` from
+    // `next_command` and emits the omission note alongside the resend newest-code warning so a
+    // caller copying `next_command` into a clean shell does not silently open the default keystore.
     mock_set_next_action(
         &ctrl_tx,
         NextAction::CustomToken("tok_ctrl_env_9012".into()),
@@ -1582,15 +1897,26 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         "hgy signup --resend --json must omit signup_token: {ctrl_env_json}"
     );
     let ctrl_env_stderr = String::from_utf8_lossy(&signup_ctrl_env.stderr);
-    let ctrl_env_warn: serde_json::Value = serde_json::from_str(ctrl_env_stderr.trim())?;
-    assert_eq!(
-        ctrl_env_warn["code"].as_str(),
-        Some("signup_resend_newest_code"),
-        "HGY_KEYSTORE --resend --json must emit only the resend newest-code warning (no omission note): {ctrl_env_stderr}"
+    let ctrl_env_lines: Vec<serde_json::Value> = ctrl_env_stderr
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    assert!(
+        ctrl_env_lines
+            .iter()
+            .any(|v| v["code"].as_str() == Some("signup_resend_newest_code")),
+        "HGY_KEYSTORE --resend --json must emit the resend newest-code warning: {ctrl_env_stderr}"
     );
     assert!(
-        !ctrl_env_stderr.contains("omitted from next_command"),
-        "HGY_KEYSTORE without explicit --keystore must not emit an omission note: {ctrl_env_stderr}"
+        ctrl_env_lines.iter().any(|v| {
+            v["level"].as_str() == Some("warn")
+                && v["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("explicit --keystore path was omitted from next_command")
+        }),
+        "HGY_KEYSTORE with unsafe control-char path must emit the omission note so clean shells do not fall back to default keystore: {ctrl_env_stderr}"
     );
 
     // On filesystems that allow raw non-UTF-8 filenames (e.g. Linux ext4/tmpfs), exercise a real
@@ -1641,7 +1967,10 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
                 .await?;
             assert_eq!(signup_nu.status.code(), Some(0));
             let nu_json: serde_json::Value = serde_json::from_slice(&signup_nu.stdout)?;
-            let expected_nu_next = format!("hgy --server {mock_url} verify --code <8-char-code>");
+            let expected_nu_next = format!(
+                "hgy --server {mock_url} --passphrase-file {} verify --code <8-char-code>",
+                pass_file.display()
+            );
             assert_eq!(
                 nu_json["next_command"].as_str(),
                 Some(expected_nu_next.as_str())
@@ -1716,10 +2045,13 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
             String::from_utf8_lossy(&out.stderr)
         );
         let expected_json = format!(
-            "hgy --server {mock_url} --keystore {quoted_rel_home_ks} verify --code <8-char-code>"
+            "hgy --server {mock_url} --keystore {quoted_rel_home_ks} --passphrase-file {} verify --code <8-char-code>",
+            pass_file.display()
         );
-        let expected_wait =
-            format!("hgy --server {mock_url} --keystore {quoted_rel_home_ks} verify --wait");
+        let expected_wait = format!(
+            "hgy --server {mock_url} --keystore {quoted_rel_home_ks} --passphrase-file {} verify --wait",
+            pass_file.display()
+        );
         if mode_idx == 0 {
             let v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
             assert_eq!(
@@ -1937,11 +2269,16 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         2,
         "expected both resend newest-code warn and omitted-path warn on --resend --json stderr: {ctrl_mls_stderr}"
     );
+    let expected_ctrl_mls_wait = format!(
+        "hgy --server {mock_url} --keystore {} --passphrase-file {} verify --wait",
+        test_posix_quote(abs_ks_g.to_str().ok_or("utf8 abs_ks_g")?),
+        test_posix_quote(abs_pf.to_str().ok_or("utf8 abs_pf")?),
+    );
     assert!(
         ctrl_mls_warns.iter().any(|w| {
             let msg = w["message"].as_str().unwrap_or("");
             let confirm_pos = msg.find("press Confirm in only the newest email");
-            let wait_pos = msg.find("hgy verify --wait");
+            let wait_pos = msg.find(&expected_ctrl_mls_wait);
             let code_pos = msg.find("newest fallback code");
             w["level"].as_str() == Some("warn")
                 && w["code"].as_str() == Some("signup_resend_newest_code")
@@ -1950,7 +2287,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
                     (Some(c), Some(wt), Some(cd)) if c < wt && wt < cd
                 )
         }),
-        "expected structured signup_resend_newest_code warning leading with Confirm and verify --wait before fallback code: {ctrl_mls_warns:?}"
+        "expected structured signup_resend_newest_code warning leading with Confirm and qualified verify --wait before fallback code: {ctrl_mls_warns:?}"
     );
     assert!(
         ctrl_mls_warns.iter().any(|w| {
@@ -3558,7 +3895,11 @@ async fn verify_wait_enforces_hard_deadline_on_delayed_headers_body_and_429()
         .success()
     );
 
-    let rerun = format!("hgy --server {mock_url} verify --wait --timeout 1");
+    let rerun = format!(
+        "hgy --server {mock_url} --keystore {} --passphrase-file {} verify --wait --timeout 1",
+        ks_path.display(),
+        pass_file.display()
+    );
     // 1. Delayed response headers (> --timeout 1): hard deadline aborts near 1s before `200 OK`
     //    can arrive, preserves `pending_signup`, and advises rerunning the same command.
     let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(

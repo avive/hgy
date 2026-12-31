@@ -531,6 +531,14 @@ pub async fn run_with_args_and_floor_paths(
                     err.set_hooks_floor_warning(warning);
                 }
             }
+            if err.needs_wallet_next_command()
+                && let Ok(cmd_globals) =
+                    crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(&opts).await
+            {
+                err.set_wallet_next_command(
+                    cmd_globals.format_cmd("profile set-wallet --address <0x…>"),
+                );
+            }
             Err(err)
         }
     }
@@ -1813,6 +1821,14 @@ async fn run() -> Result<(), CliError> {
                     err.set_hooks_floor_warning(warning);
                 }
             }
+            if err.needs_wallet_next_command()
+                && let Ok(cmd_globals) =
+                    crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(&opts).await
+            {
+                err.set_wallet_next_command(
+                    cmd_globals.format_cmd("profile set-wallet --address <0x…>"),
+                );
+            }
             Err(err)
         }
     }
@@ -2809,7 +2825,8 @@ fn run_init_blocking(
         }
     }
     let already_exists = || {
-        let (globals, _) = format_signup_next_command_globals(opts);
+        let (globals, _) =
+            crate::cmd_doctor::SafeCommandGlobalsInput::from_opts(opts).format_prefix_blocking();
         CliError::local(
             ErrorCode::AlreadyExists,
             init_refusal(
@@ -4748,148 +4765,6 @@ pub(crate) fn server_flag_if_needed(opts: &GlobalOpts) -> Option<String> {
     .then(|| format!("--server {}", posix_shell_quote_if_needed(&bound_origin)))
 }
 
-/// Format the leading global flags that `hgy signup`'s `next_command` and follow-up commands
-/// (such as `hgy identity post`) must repeat so the caller reaches the same server and identity:
-/// non-default or explicit `--server`, and any explicit `--keystore`, `--mls-state`,
-/// `--passphrase-file`, or `--passphrase-fd` passed on argv.
-/// Returns `(prefix_with_trailing_space_if_nonempty, omitted_unsafe_path_flags)`.
-///
-/// Reads the disk to make relative paths absolute, so call this only inside a blocking worker;
-/// async commands call [`signup_next_command_globals`].
-fn format_signup_next_command_globals(opts: &GlobalOpts) -> (String, Vec<&'static str>) {
-    SignupGlobals::of(opts).format()
-}
-
-/// [`format_signup_next_command_globals`] in a blocking worker, for an async command.
-pub(crate) async fn signup_next_command_globals(
-    opts: &GlobalOpts,
-) -> Result<(String, Vec<&'static str>), CliError> {
-    let globals = SignupGlobals::of(opts);
-    run_blocking("resolve the paths of the next command", move || {
-        Ok(globals.format())
-    })
-    .await
-}
-
-/// The global flags of a run as they were given. Only [`Self::format`] reads the disk, to make a
-/// relative path absolute, so it belongs in a blocking worker.
-struct SignupGlobals {
-    server_flag: Option<String>,
-    keystore: Option<PathBuf>,
-    mls_state: Option<PathBuf>,
-    passphrase_file: Option<PathBuf>,
-    passphrase_fd: Option<i32>,
-}
-
-impl SignupGlobals {
-    fn of(opts: &GlobalOpts) -> Self {
-        Self {
-            server_flag: server_flag_if_needed(opts),
-            keystore: opts.explicit_keystore_arg.clone(),
-            mls_state: opts.mls_state_path.clone(),
-            passphrase_file: opts.explicit_passphrase_file_arg.clone(),
-            passphrase_fd: opts.explicit_passphrase_fd_arg,
-        }
-    }
-
-    fn format(&self) -> (String, Vec<&'static str>) {
-        let mut parts: Vec<String> = Vec::new();
-        let mut omitted: Vec<&'static str> = Vec::new();
-        parts.extend(self.server_flag.clone());
-        for (flag, path) in [
-            ("--keystore", &self.keystore),
-            ("--mls-state", &self.mls_state),
-            ("--passphrase-file", &self.passphrase_file),
-        ] {
-            let Some(path) = path else { continue };
-            match format_explicit_path_flag(flag, path) {
-                Ok(flag) => parts.push(flag),
-                Err(name) => omitted.push(name),
-            }
-        }
-        if self.passphrase_file.is_none()
-            && let Some(fd) = self.passphrase_fd
-        {
-            parts.push(format!("--passphrase-fd {fd}"));
-        }
-        let prefix = if parts.is_empty() {
-            String::new()
-        } else {
-            format!("{} ", parts.join(" "))
-        };
-        (prefix, omitted)
-    }
-}
-
-/// Format the caller's read-relevant global flags in [`crate::commands::GLOBAL_FLAGS`] order in a
-/// blocking worker so accountless plain-text follow-up reminders (such as after
-/// `hgy rfq-watch add` and `hgy saved-search add`) stay runnable against the same server and local
-/// config without failing on expired fds/prompts or weakening fencing: non-default or explicit
-/// `--server`, plus explicit `--keystore` and `--hooks-config`. Never echoes `--passphrase-file`,
-/// `--passphrase-fd`, `--mls-state`, `--keychain`, `--non-interactive`, `--unsafe-raw`,
-/// `HGY_PASSPHRASE`, or `--json`.
-/// Returns `(prefix_with_trailing_space_if_nonempty, omitted_unsafe_path_flags)`.
-pub(crate) async fn caller_global_flags(
-    opts: &GlobalOpts,
-) -> Result<(String, Vec<&'static str>), CliError> {
-    let globals = CallerGlobalFlags::of(opts);
-    run_blocking("resolve the paths of the suggested command", move || {
-        Ok(globals.format())
-    })
-    .await
-}
-
-/// The read-relevant global flags of a run as they were given. Only [`Self::format`] reads the
-/// disk, to make a relative path absolute, so it belongs in a blocking worker.
-struct CallerGlobalFlags {
-    server_flag: Option<String>,
-    keystore: Option<PathBuf>,
-    hooks_config: Option<PathBuf>,
-}
-
-impl CallerGlobalFlags {
-    fn of(opts: &GlobalOpts) -> Self {
-        let bound_origin = crate::keystore::normalize_server_origin(&opts.server_url);
-        let server_flag = (!bound_origin.is_empty()
-            && !bound_origin
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-            && (opts.explicit_server_arg
-                || bound_origin
-                    != crate::keystore::normalize_server_origin(
-                        crate::commands::DEFAULT_SERVER_URL,
-                    )))
-        .then(|| format!("--server {}", posix_shell_quote_if_needed(&bound_origin)));
-        Self {
-            server_flag,
-            keystore: opts.explicit_keystore_arg.clone(),
-            hooks_config: opts.hooks_config.clone(),
-        }
-    }
-
-    fn format(&self) -> (String, Vec<&'static str>) {
-        let mut parts: Vec<String> = Vec::new();
-        let mut omitted: Vec<&'static str> = Vec::new();
-        parts.extend(self.server_flag.clone());
-        for (flag, path) in [
-            ("--keystore", &self.keystore),
-            ("--hooks-config", &self.hooks_config),
-        ] {
-            let Some(path) = path else { continue };
-            match format_explicit_path_flag(flag, path) {
-                Ok(flag) => parts.push(flag),
-                Err(name) => omitted.push(name),
-            }
-        }
-        let prefix = if parts.is_empty() {
-            String::new()
-        } else {
-            format!("{} ", parts.join(" "))
-        };
-        (prefix, omitted)
-    }
-}
-
 /// The flag that names where this run's passphrase came from, unless it came from `HGY_PASSPHRASE`
 /// or was typed.
 fn passphrase_source_flag(opts: &GlobalOpts) -> Option<String> {
@@ -4970,6 +4845,38 @@ fn validate_verification_code(raw: &str) -> Result<String, CliError> {
         ));
     }
     Ok(trimmed.to_string())
+}
+
+/// Build the cross-origin rebind hint for an unenrolled keystore during `hgy signup`.
+///
+/// Carries the caller's safe non-secret global flags with the intended `--server <target>`
+/// appearing exactly once so running the hinted command verbatim in a clean shell rebinds only
+/// the selected keystore (never mutating a default keystore under `$HOME/.hgy/keystore.json`).
+/// If any active path flag had to be omitted because it is non-UTF-8 or contains control
+/// characters, omits the runnable `--force` command so copying it cannot act on the default
+/// keystore.
+fn unenrolled_signup_rebind_hint(
+    target: &str,
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+) -> String {
+    let quoted_target = posix_shell_quote_if_needed(target);
+    if !cmd_globals.omitted_path_flags().is_empty() {
+        let joined = cmd_globals.omitted_path_flags().join(", ");
+        return format!(
+            "if this keystore has never enrolled and you meant to sign up on {target}, run trust-origin with `--server {quoted_target} --force` and your explicit {joined} flags first (omitted runnable command because {joined} is non-UTF-8 or contains control characters)"
+        );
+    }
+    let cmd = if cmd_globals.server_prefix().is_empty() {
+        format!(
+            "hgy --server {quoted_target} {}trust-origin --force",
+            cmd_globals.prefix()
+        )
+    } else {
+        cmd_globals.format_cmd("trust-origin --force")
+    };
+    format!(
+        "if this keystore has never enrolled and you meant to sign up on {target}, run `{cmd}` first"
+    )
 }
 
 async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
@@ -5090,17 +4997,17 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let _ = opts.pre_screened_unauthed_origin.set(canonical_origin);
     let pass = require_passphrase_async(opts).await?;
     let ks = load_keystore_async(&opts.keystore_path, pass).await?;
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
     ks.ensure_can_bind_origin(&opts.server_url).map_err(|e| {
         let mut err = CliError::local(ErrorCode::Forbidden, e);
         if !ks.is_enrolled() && ks.effective_trusted_origin().is_some() {
             let target = normalize_server_origin(&opts.server_url);
-            err = err.with_hint(format!(
-                "if this keystore has never enrolled and you meant to sign up on {target}, run `hgy trust-origin --server {target} --force` first"
-            ));
+            err = err.with_hint(unenrolled_signup_rebind_hint(&target, &cmd_globals));
         }
         err
     })?;
-    let (global_flags, omitted_path_flags) = signup_next_command_globals(opts).await?;
+    let global_flags = cmd_globals.prefix().to_string();
+    let omitted_path_flags = cmd_globals.omitted_path_flags().to_vec();
     if ks.is_enrolled() {
         return Err(signup_pending::already_enrolled_signup_error(
             &ks,
@@ -5168,10 +5075,16 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 && err.network_error().is_none()
                 && err.body.hint.is_none()
             {
+                let wait_cmd = format!("hgy {global_flags}verify --wait");
+                let repass_note = signup_pending::repass_flags_note(&omitted_path_flags);
                 let hint = if resend {
-                    "a confirmation email may have been mailed without a saved token; repeat `hgy signup --resend` with the same arguments on the same server, ask your owner to press Confirm in the newest email, then run `hgy verify --wait` (or use only the newest fallback code)"
+                    format!(
+                        "a confirmation email may have been mailed without a saved token; repeat `hgy signup --resend` with the same arguments on the same server, ask your owner to press Confirm in the newest email, then run `{wait_cmd}` (or use only the newest fallback code){repass_note}"
+                    )
                 } else {
-                    "a confirmation email may have been mailed without a saved token; run `hgy signup` again on the same server, ask your owner to press Confirm in the newest email, then run `hgy verify --wait` (or use only the newest fallback code)"
+                    format!(
+                        "a confirmation email may have been mailed without a saved token; run `hgy signup` again on the same server, ask your owner to press Confirm in the newest email, then run `{wait_cmd}` (or use only the newest fallback code){repass_note}"
+                    )
                 };
                 err = err.with_hint(hint);
             }
@@ -5188,8 +5101,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         received_at_ms.saturating_add(signup_pending::pending_ttl_ms(resp.expires_in_secs));
     let ks_path = opts.keystore_path.clone();
     let pass_bytes = Zeroizing::new(pass.to_vec());
-    let global_flags_w = global_flags.clone();
-    let omitted_path_flags_w = omitted_path_flags.clone();
+    let cmd_globals_w = cmd_globals.clone();
     run_blocking("persist signup pending state", move || {
         // Derive enrollment state from the latest locked keystore (not the pre-request snapshot) so
         // a concurrent enrollment on another origin while `/v1/signup/request` was in flight never
@@ -5207,8 +5119,8 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 enrolled_refusal = Some(signup_pending::already_enrolled_signup_error(
                     latest,
                     &ks_path,
-                    &global_flags_w,
-                    &omitted_path_flags_w,
+                    cmd_globals_w.prefix(),
+                    cmd_globals_w.omitted_path_flags(),
                 ));
                 return Err("keystore is already enrolled".to_string());
             }
@@ -5233,9 +5145,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 // A keystore that never enrolled is refused only when it is bound to another origin.
                 if !latest_is_enrolled {
                     let target = normalize_server_origin(&signup_origin);
-                    err = err.with_hint(format!(
-                        "if this keystore has never enrolled and you meant to sign up on {target}, run `hgy trust-origin --server {target} --force` first"
-                    ));
+                    err = err.with_hint(unenrolled_signup_rebind_hint(&target, &cmd_globals_w));
                 }
                 err
             } else {
@@ -5245,17 +5155,17 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         Ok(())
     })
     .await?;
-    // Carry a non-default or explicit `--server` and every explicit identity/passphrase global
-    // (`--keystore`, `--mls-state`, `--passphrase-file`, `--passphrase-fd`), with relative paths
-    // made absolute and shell-unsafe characters or IPv6 brackets quoted, into both `--json`
-    // `next_command` and plain-text `verify --wait` so running it verbatim reaches the bound
-    // origin and exact identity. The signup token lives encrypted in the keystore so commands stay
-    // short and survive cut-off tool output; `--json` keeps `verify --code <8-char-code>` for
-    // additive compatibility while plain text directs the confirmation-link `--wait` flow. When an
-    // explicit path is non-UTF-8 or contains ASCII control characters, omit it from the printed
-    // command (never embed lossy replacement chars or raw control bytes) and print one explicit
-    // stderr warning so the caller re-passes it rather than falling back to the default keystore
-    // or default paths.
+    // Carry a non-default or explicit `--server` and every safe identity/passphrase/hooks global
+    // (`--keystore`, `--mls-state`, `--passphrase-file`, `--passphrase-fd`, `--keychain`,
+    // `--hooks-config`), with relative paths made absolute and shell-unsafe characters or IPv6
+    // brackets quoted, into both `--json` `next_command` and plain-text `verify --wait` so running
+    // it verbatim reaches the bound origin and exact identity. The signup token lives encrypted in
+    // the keystore so commands stay short and survive cut-off tool output; `--json` keeps
+    // `verify --code <8-char-code>` for additive compatibility while plain text directs the
+    // confirmation-link `--wait` flow. When an explicit path is non-UTF-8 or contains ASCII
+    // control characters, omit it from the printed command (never embed lossy replacement chars or
+    // raw control bytes) and print one explicit stderr warning so the caller re-passes it rather
+    // than falling back to the default keystore or default paths.
     let next_command = format!("hgy {global_flags}verify --code <8-char-code>");
     let wait_command = format!("hgy {global_flags}verify --wait");
     let link_ends_at = crate::http_date::format_iso8601_utc_ms(pending_expires_at_ms);
@@ -5275,14 +5185,17 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             "next_command": next_command,
         }))?;
         if resend {
+            let resend_msg = format!(
+                "resend signup request accepted; ask your owner to press Confirm in only the newest email, then run `{wait_command}` (or use only the newest fallback code)"
+            );
             crate::stderr_out::emit_structured(
                 crate::stderr_out::StderrLevel::Warn,
                 Some("signup_resend_newest_code"),
-                "resend signup request accepted; ask your owner to press Confirm in only the newest email, then run `hgy verify --wait` (or use only the newest fallback code)",
+                &resend_msg,
                 Some(
                     "previous confirmation links and verification codes are invalidated once a newer signup email is issued",
                 ),
-                "warning: resend signup request accepted; ask your owner to press Confirm in only the newest email, then run `hgy verify --wait` (or use only the newest fallback code)",
+                &format!("warning: {resend_msg}"),
             );
         }
     } else if resend {
@@ -5387,10 +5300,10 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         VerifyMode::Code(verification_code)
     };
     let explicit_token_used = explicit_token.is_some();
-    let (global_flags, omitted_path_flags) = signup_next_command_globals(opts).await?;
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
     let next_verify = NextVerify::after(
-        &global_flags,
-        &omitted_path_flags,
+        cmd_globals.prefix(),
+        cmd_globals.omitted_path_flags(),
         &VerifyOptions {
             explicit_token_used,
             given_timeout_secs,
@@ -5436,8 +5349,8 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             return Err(signup_pending::already_enrolled_verify_error(
                 username.as_deref(),
                 agent_id.as_deref(),
-                &global_flags,
-                &omitted_path_flags,
+                cmd_globals.prefix(),
+                cmd_globals.omitted_path_flags(),
             ));
         }
         signup_pending::VerifyPrepOutcome::NoPendingSignup {
@@ -6120,7 +6033,11 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 .filter(|c| !c.is_control())
                 .take(240)
                 .collect();
-            let hint = "run `hgy group sync-mls --upload-key-packages` or any authenticated DM/inbox command to retry";
+            let sync_cmd = cmd_globals.format_cmd("group sync-mls --upload-key-packages");
+            let repass_note = signup_pending::repass_flags_note(cmd_globals.omitted_path_flags());
+            let hint = format!(
+                "run `{sync_cmd}` or any authenticated DM/inbox command to retry{repass_note}"
+            );
             let warning_text = format!(
                 "account verified, but initial PQ-MLS KeyPackage upload failed ({safe_code}: {safe_detail}); {hint}"
             );
@@ -6132,7 +6049,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                     crate::stderr_out::StderrLevel::Warn,
                     Some(safe_code),
                     &warning_text,
-                    Some(hint),
+                    Some(&hint),
                     extra,
                 );
             } else {
@@ -6180,12 +6097,21 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             resp.standing,
             resp.welcome.as_ref(),
             opts.unsafe_raw,
+            &cmd_globals,
             |out, source_label| out.finish_always_wrapped(source_label),
         );
         println!(
             "{summary}\n\nNext steps:\n1. {}\n2. {}",
             next_steps[0], next_steps[1]
         );
+        if resp
+            .welcome
+            .as_ref()
+            .and_then(crate::welcome_display::validate_signup_welcome)
+            .is_some()
+        {
+            cmd_globals.warn_if_omitted();
+        }
     }
     Ok(())
 }
@@ -6317,11 +6243,14 @@ fn render_verify_plain_text<F>(
     standing: bba_proto::StandingTier,
     welcome: Option<&bba_proto::SignupWelcomeDto>,
     unsafe_raw: bool,
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
     finish_wrapped: F,
 ) -> String
 where
     F: FnOnce(crate::text_fence::TextOutputBuilder, &str) -> Result<String, CliError>,
 {
+    let server_prefix = cmd_globals.server_prefix();
+    let globals_prefix = cmd_globals.prefix();
     let validated = welcome.and_then(crate::welcome_display::validate_signup_welcome);
     if let Some(valid) = validated
         && let Some(pinned) = valid.pinned
@@ -6339,7 +6268,13 @@ where
             .lit(standing.as_str())
             .lit("; session stored encrypted in keystore)")
             .finish();
-        crate::welcome_display::push_signup_welcome_with_message(&mut out, &valid, &pinned);
+        crate::welcome_display::push_signup_welcome_with_message(
+            &mut out,
+            &valid,
+            &pinned,
+            server_prefix,
+            globals_prefix,
+        );
         if let Ok(rendered) = finish_wrapped(out, &format!("verify:c/{}", valid.community_slug)) {
             return rendered;
         }
@@ -6350,7 +6285,8 @@ where
     let mut rendered =
         format_verify_confirmation_without_welcome(agent_id, device_id, standing, unsafe_raw);
     if let Some(w) = welcome
-        && let Some(pointer) = crate::welcome_display::render_signup_welcome_text(w)
+        && let Some(pointer) =
+            crate::welcome_display::render_signup_welcome_text(w, server_prefix, globals_prefix)
     {
         rendered.push('\n');
         rendered.push_str(&pointer);
@@ -6370,12 +6306,14 @@ pub fn render_verify_plain_text_for_test(
     unsafe_raw: bool,
     simulate_fence_failure: bool,
 ) -> String {
+    let default_globals = crate::cmd_doctor::ResolvedCommandGlobals::default();
     render_verify_plain_text(
         agent_id,
         device_id,
         standing,
         welcome,
         unsafe_raw,
+        &default_globals,
         |out, source_label| {
             if simulate_fence_failure {
                 Err(CliError::local(

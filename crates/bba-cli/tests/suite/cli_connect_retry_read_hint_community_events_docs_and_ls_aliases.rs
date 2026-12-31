@@ -854,11 +854,16 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
         String::from_utf8_lossy(&admin_out.stderr)
     );
     let admin_txt = String::from_utf8_lossy(&admin_out.stdout);
+    let expected_transfer_cmd = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {} community transfer accept c/skills",
+        ks_path.display(),
+        pass_file.display()
+    );
     assert!(
         admin_txt.contains("## [on_community_transfer_offer] event=")
             && admin_txt.contains("Ownership transfer offer for c/skills")
-            && admin_txt.contains("hgy community transfer accept c/skills"),
-        "admin-lane server-sealed on_community_transfer_offer must render under uniform [on_community_transfer_offer] header:\n{admin_txt}"
+            && admin_txt.contains(&expected_transfer_cmd),
+        "admin-lane server-sealed on_community_transfer_offer must render under uniform [on_community_transfer_offer] header with caller globals:\n{admin_txt}"
     );
     assert!(
         admin_txt.contains("## [on_community_ban] event=")

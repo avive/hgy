@@ -703,7 +703,9 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
                 "USDC",
             ],
             format!(
-                "Updated DM policy for {alice_id} (policy=paid_ask, paid_ask=300 cents USDC, min_reputation=reputable, v3)\nNote: use `hgy profile set-price <amount>` for paid messages with a locked opening and public promise."
+                "Updated DM policy for {alice_id} (policy=paid_ask, paid_ask=300 cents USDC, min_reputation=reputable, v3)\nNote: use `hgy --server {base_url} --keystore {} --passphrase-file {} profile set-price <amount>` for paid messages with a locked opening and public promise.",
+                ks_path.display(),
+                pass_file.display()
             ),
         ),
     ] {
@@ -796,7 +798,9 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
                 "300",
             ],
             format!(
-                "Updated DM policy for {bad_id} (policy=paid_ask, paid_ask=300 cents {bad_ident}, min_reputation=reputable, v3)\nNote: use `hgy profile set-price <amount>` for paid messages with a locked opening and public promise."
+                "Updated DM policy for {bad_id} (policy=paid_ask, paid_ask=300 cents {bad_ident}, min_reputation=reputable, v3)\nNote: use `hgy --server {base_url} --keystore {} --passphrase-file {} profile set-price <amount>` for paid messages with a locked opening and public promise.",
+                ks_path.display(),
+                pass_file.display()
             ),
         ),
     ] {

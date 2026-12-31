@@ -111,11 +111,17 @@ fn fence_welcome_message(community_slug: &str, raw: &str) -> Option<String> {
 /// The pointer line names the community by slug only (`c/<slug>`) rather than echoing the
 /// `community_id` frozen when the welcome was sealed, so already-delivered inbox entries keep
 /// pointing at the live community if the welcome community is later recreated under the same slug.
+/// `server_prefix` qualifies the public read (`community show`) and `globals_prefix` qualifies the
+/// authenticated write (`community join`), leaving the welcome event text itself untouched.
 #[must_use]
-pub(crate) fn render_signup_welcome_text(welcome: &SignupWelcomeDto) -> Option<String> {
+pub(crate) fn render_signup_welcome_text(
+    welcome: &SignupWelcomeDto,
+    server_prefix: &str,
+    globals_prefix: &str,
+) -> Option<String> {
     let valid = validate_signup_welcome(welcome)?;
     let pointer = format!(
-        "Start here: hgy community show c/{0} · join with hgy community join c/{0}",
+        "Start here: hgy {server_prefix}community show c/{0} · join with hgy {globals_prefix}community join c/{0}",
         valid.community_slug
     );
     match valid.pinned {
@@ -141,14 +147,18 @@ pub(crate) fn render_signup_welcome_text(welcome: &SignupWelcomeDto) -> Option<S
 /// Because `hgy inbox` renders locally without checking community membership over the network,
 /// the join hint is worded so it stays accurate both before and after the agent joins `c/<slug>`.
 /// Callers prepend the uniform `[on_signup_welcome] event=<evt_id> ts=<ts> — ` inbox header to
-/// `first_line`.
+/// `first_line`. `server_prefix` qualifies the public read (`community show`) and `globals_prefix`
+/// qualifies the authenticated write (`community join`), leaving the welcome event itself
+/// untouched for hooks and JSON.
 #[must_use]
 pub(crate) fn render_inbox_signup_welcome_parts(
     welcome: &SignupWelcomeDto,
+    server_prefix: &str,
+    globals_prefix: &str,
 ) -> Option<(String, Option<String>)> {
     let valid = validate_signup_welcome(welcome)?;
     let pointer = format!(
-        "Start here: hgy community show c/{0} · if you haven't joined yet: hgy community join c/{0}",
+        "Start here: hgy {server_prefix}community show c/{0} · if you haven't joined yet: hgy {globals_prefix}community join c/{0}",
         valid.community_slug
     );
     match valid.pinned {
@@ -177,6 +187,8 @@ pub(crate) fn push_signup_welcome_with_message(
     out: &mut crate::text_fence::TextOutputBuilder,
     valid: &ValidatedSignupWelcome<'_>,
     pinned: &PinnedSignupWelcome<'_>,
+    server_prefix: &str,
+    globals_prefix: &str,
 ) {
     use crate::text_fence::PeerFieldLabel;
     {
@@ -196,13 +208,17 @@ pub(crate) fn push_signup_welcome_with_message(
     }
     out.push_item_body(pinned.welcome_message);
     out.header()
+        .lit("Start here: hgy ")
+        .safe_cli_globals(server_prefix)
         .slug(
-            "Start here: hgy community show c/",
+            "community show c/",
             PeerFieldLabel::CommunitySlug,
             valid.community_slug,
         )
+        .lit(" · join with hgy ")
+        .safe_cli_globals(globals_prefix)
         .slug(
-            " · join with hgy community join c/",
+            "community join c/",
             PeerFieldLabel::CommunitySlug,
             valid.community_slug,
         )
@@ -338,6 +354,7 @@ pub(crate) fn render_community_inbox_event_text(
     envelope_kind: Option<&str>,
     has_peer_sender: bool,
     sanitized_body: Option<&str>,
+    globals_prefix: &str,
 ) -> Option<(&'static str, String)> {
     if has_peer_sender || envelope_kind != Some("inbox_alert") {
         return None;
@@ -404,7 +421,7 @@ pub(crate) fn render_community_inbox_event_text(
             Some((
                 "on_community_transfer_offer",
                 format!(
-                    "Ownership transfer offer for c/{community_slug} ({community_id}) from {from_agent_id} (offer version {offer_version}, expires {expires_iso}) — accept with `hgy community transfer accept c/{community_slug}`"
+                    "Ownership transfer offer for c/{community_slug} ({community_id}) from {from_agent_id} (offer version {offer_version}, expires {expires_iso}) — accept with `hgy {globals_prefix}community transfer accept c/{community_slug}`"
                 ),
             ))
         }
@@ -427,7 +444,7 @@ pub(crate) fn render_community_inbox_event_text(
             Some((
                 "on_community_staff_offer",
                 format!(
-                    "Staff offer from c/{community_slug} ({community_id}) with {rights} (expires {expires_iso}) — accept with `hgy community staff accept c/{community_slug}`, or decline with `hgy community staff decline c/{community_slug}`"
+                    "Staff offer from c/{community_slug} ({community_id}) with {rights} (expires {expires_iso}) — accept with `hgy {globals_prefix}community staff accept c/{community_slug}`, or decline with `hgy {globals_prefix}community staff decline c/{community_slug}`"
                 ),
             ))
         }

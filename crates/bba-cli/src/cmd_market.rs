@@ -1871,8 +1871,12 @@ async fn check_open_listing_matches(
         || req.region.is_some()
         || req.city.is_some()
         || req.neighborhood.is_some();
-    let effective_lat = stored_lat.or(req.lat);
-    let effective_lon = stored_lon.or(req.lon);
+    let effective_lat = stored_lat
+        .filter(|v| v.is_finite() && (-90.0..=90.0).contains(v))
+        .or(req.lat);
+    let effective_lon = stored_lon
+        .filter(|v| v.is_finite() && (-180.0..=180.0).contains(v))
+        .or(req.lon);
     let fallback_command = build_market_search_fallback_command(
         req,
         has_place_filter,
@@ -2106,6 +2110,8 @@ pub async fn cmd_saved_search(
                     agent_id: agent_id_raw,
                 },
             )?;
+            let cmd_globals =
+                crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
             let view: SavedSearchViewDto = ctx.post_json("/v1/saved-searches", &req).await?;
             let open_matches =
                 check_open_listing_matches(ctx.client(), &req, view.lat, view.lon, agent_id_raw)
@@ -2115,16 +2121,18 @@ pub async fn cmd_saved_search(
                     &view,
                     &open_matches,
                     "listing_ids",
+                    &cmd_globals,
                 );
                 crate::print_json(&out)?;
+                if !open_matches.checked || open_matches.next_command.is_some() {
+                    cmd_globals.warn_if_read_omitted();
+                }
             } else {
                 let rule_id = crate::text_fence::plain_typed_id(IdKind::SavedSearch, &view.rule_id);
                 let section = crate::untrusted_fields::wire_name(&view.section);
                 let expires = crate::http_date::format_iso8601_utc_ms_or_never(view.expires_at_ms);
                 println!("Added saved search {rule_id} (section={section}, expires={expires})");
-                open_matches
-                    .emit_plain_text(opts, "listing", "listings", "saved searches")
-                    .await?;
+                open_matches.emit_plain_text(&cmd_globals, "listing", "listings", "saved searches");
             }
             Ok(())
         }

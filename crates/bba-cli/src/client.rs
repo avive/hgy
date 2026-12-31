@@ -438,6 +438,10 @@ pub struct CliErrorExtra {
     /// Validated `X-Request-Id` response header (`req_<13 lowercase Crockford Base32 chars>`)
     /// returned by the server on the failed HTTP response, if present.
     pub request_id: Option<String>,
+    /// Qualified `profile set-wallet --address <0x…>` continuation prepared at the CLI error
+    /// boundary when `hint` is `payable_x402_address_required` or `payable_address_missing`, so
+    /// [`CliError::to_stderr_json_line`] stays pure in-memory without touching disk.
+    pub wallet_next_command: Option<String>,
     /// Serializable structured recovery/progress detail blocks flattened into `stderr` JSON.
     pub details: Vec<ErrorDetails>,
 }
@@ -897,15 +901,39 @@ impl CliError {
         body
     }
 
+    /// `true` when this error's machine hint calls for a `profile set-wallet` `next_command` on
+    /// `stderr` JSON.
+    #[must_use]
+    pub(crate) fn needs_wallet_next_command(&self) -> bool {
+        matches!(
+            self.body.hint.as_deref(),
+            Some("payable_x402_address_required" | "payable_address_missing")
+        )
+    }
+
+    /// Pre-formatted `profile set-wallet` command attached at the CLI error boundary, if any.
+    #[must_use]
+    pub(crate) fn wallet_next_command(&self) -> Option<&str> {
+        self.extra
+            .as_deref()
+            .and_then(|e| e.wallet_next_command.as_deref())
+    }
+
+    /// Attach a pre-formatted `profile set-wallet` command prepared at the CLI error boundary.
+    pub(crate) fn set_wallet_next_command(&mut self, cmd: String) {
+        self.extra
+            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
+            .wallet_next_command = Some(cmd);
+    }
+
     /// Format this error as the single JSON line emitted on `stderr`, preserving both `--json`
     /// (`level`/`hint` envelope) and default plain-mode extra recovery fields.
     pub fn to_stderr_json_line(&self, json_stderr: bool) -> String {
         let body = self.printed_body();
-        let wallet_next_command = matches!(
-            self.body.hint.as_deref(),
-            Some("payable_x402_address_required" | "payable_address_missing")
-        )
-        .then_some("hgy profile set-wallet --address <0x…>");
+        let wallet_next_command = self.needs_wallet_next_command().then(|| {
+            self.wallet_next_command()
+                .unwrap_or("hgy profile set-wallet --address <0x…>")
+        });
         let has_stderr_extras = self.extra.as_deref().is_some_and(|e| {
             e.request_id.is_some()
                 || e.payment_required.is_some()
