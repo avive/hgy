@@ -202,6 +202,37 @@ impl SafeCommandGlobalsInput {
         let prefix = globals.format_prefix(include_keystore, include_mls_state, true);
         (prefix, omitted)
     }
+
+    /// Resolve the safe leading global flags prefix and any omitted path flags inside a blocking
+    /// worker so async command handlers outside `hgy doctor` share the exact same flag formatting.
+    pub(crate) async fn format_prefix_async(
+        opts: &GlobalOpts,
+    ) -> Result<(String, Vec<&'static str>), CliError> {
+        let input = Self::from_opts(opts);
+        run_blocking("resolve safe command global flags", move || {
+            Ok(input.format_prefix_blocking())
+        })
+        .await
+    }
+}
+
+/// Emit a structured stderr warning when any caller path flag had to be omitted from a suggested
+/// command because it is non-UTF-8 or contains control characters.
+pub(crate) fn warn_omitted_command_path_flags(omitted_path_flags: &[&'static str]) {
+    if !omitted_path_flags.is_empty() {
+        let joined = omitted_path_flags.join(", ");
+        let message = format!(
+            "explicit {joined} path was omitted from the suggested command because it is non-UTF-8 or contains control characters"
+        );
+        let hint = "re-pass the same explicit path flags (or environment variables) when running the follow-up command";
+        crate::stderr_out::emit_structured(
+            crate::stderr_out::StderrLevel::Warn,
+            None,
+            &message,
+            Some(hint),
+            &format!("note: {message}; {hint}"),
+        );
+    }
 }
 
 /// Snapshot of local options moved into the Stage 2+3 blocking worker so filesystem metadata,

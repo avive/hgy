@@ -1975,6 +1975,13 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         ));
     }
     let body = body_flag.or(pos_body);
+    if body.as_deref() == Some("<text>") {
+        return Err(
+            bad_input("`--body <text>` is a placeholder, not a message").with_hint(
+                "replace `<text>` with the real message text before running `hgy dm send`",
+            ),
+        );
+    }
 
     if pay_arg.is_some() || from_arg.is_some() {
         let Some(pay_raw) = pay_arg else {

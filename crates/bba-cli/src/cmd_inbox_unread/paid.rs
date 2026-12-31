@@ -5,14 +5,16 @@
 //! `extra_fields`, or EIP-3009 signatures.
 
 use crate::client::{CliError, percent_encode};
+use crate::cmd_doctor::{SafeCommandGlobalsInput, warn_omitted_command_path_flags};
 use crate::cmd_inbox_unread::scan::fetch_all_dms;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
 use crate::key_check::signers::Signers;
 use crate::paid_dm_lock::{
     LockedOpeningInfo, LockedOpeningPaymentStatus, LockedPaymentIssue,
-    inspect_locked_dm_openings_batch, is_dm_request_locked_for_receiver, load_paid_messages_slot,
-    locked_opening_to_json_fields, push_locked_opening_text,
+    format_paid_dm_answer_command, inspect_locked_dm_openings_batch,
+    is_dm_request_locked_for_receiver, load_paid_messages_slot, locked_opening_to_json_fields,
+    push_locked_opening_text, push_paid_dm_answer_command,
 };
 use crate::paid_dm_receipts::{WithdrawablePaidCandidate, select_withdrawable_paid_candidates};
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
@@ -116,6 +118,7 @@ fn build_to_answer_item(
     dm: &DmViewDto,
     self_agent_id: &str,
     paid_dm_amounts: &BTreeMap<String, u64>,
+    globals_prefix: &str,
 ) -> Option<PaidToAnswerItem> {
     if !dm.status.is_open_thread()
         || dm.recipient_agent_id != self_agent_id
@@ -159,7 +162,7 @@ fn build_to_answer_item(
         reply_state,
         late: reply_state == DmReplyState::Missed,
         reply_by_ms: dm.reply_by_ms,
-        next_command: format!("hgy dm send {}", dm.dm_id),
+        next_command: format_paid_dm_answer_command(globals_prefix, &dm.dm_id),
     })
 }
 
@@ -182,6 +185,7 @@ fn push_to_answer_text_line(
     out: &mut TextOutputBuilder,
     item: &PaidToAnswerItem,
     usernames: &HashMap<String, String>,
+    globals_prefix: &str,
 ) {
     let mut h = out.header();
     if item.free {
@@ -211,14 +215,15 @@ fn push_to_answer_text_line(
         h.lit(" | answer by ");
         push_utc_day_month_hm(&mut h, due_ms);
     }
-    h.lit(" -> hgy dm send ")
-        .id(IdKind::Dm, PeerFieldLabel::DmId, &item.dm_id);
+    h.lit(" -> ");
+    push_paid_dm_answer_command(&mut h, globals_prefix, &item.dm_id);
     h.finish();
 }
 
 fn render_paid_text(
     report: &PaidInboxReport,
     usernames: &HashMap<String, String>,
+    globals_prefix: &str,
     unsafe_raw: bool,
 ) -> Result<String, CliError> {
     let mut out = TextOutputBuilder::new(unsafe_raw);
@@ -230,7 +235,7 @@ fn render_paid_text(
         push_locked_opening_text(&mut out, info, usernames);
     }
     for item in &report.to_answer {
-        push_to_answer_text_line(&mut out, item, usernames);
+        push_to_answer_text_line(&mut out, item, usernames, globals_prefix);
     }
     if report.include_all {
         for info in &report.without_valid_payment {
@@ -532,8 +537,13 @@ pub(crate) async fn run_inbox_unread_paid(
         }
     }
 
+    let (globals_prefix, omitted_path_flags) =
+        SafeCommandGlobalsInput::format_prefix_async(opts).await?;
+
     for dm in &all_dms {
-        if let Some(item) = build_to_answer_item(dm, &self_agent_id, &paid_dm_amounts) {
+        if let Some(item) =
+            build_to_answer_item(dm, &self_agent_id, &paid_dm_amounts, &globals_prefix)
+        {
             report.to_answer.push(item);
         }
     }
@@ -602,10 +612,13 @@ pub(crate) async fn run_inbox_unread_paid(
         let _ = writeln!(out, "{serialized}");
         let _ = out.flush();
     } else {
-        let rendered = render_paid_text(&report, &usernames, opts.unsafe_raw)?;
+        let rendered = render_paid_text(&report, &usernames, &globals_prefix, opts.unsafe_raw)?;
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{rendered}");
         let _ = out.flush();
+    }
+    if !report.to_answer.is_empty() {
+        warn_omitted_command_path_flags(&omitted_path_flags);
     }
 
     Ok(())

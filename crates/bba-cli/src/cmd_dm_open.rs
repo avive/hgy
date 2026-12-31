@@ -1161,6 +1161,11 @@ async fn unlock_and_waive_named_dms(
     top_level_receipt_tx: Option<&str>,
 ) -> Result<(), CliError> {
     let post_decrypt_cfg = load_post_decrypt_config_async(ctx.opts).await?;
+    let (globals_prefix, omitted_path_flags) = if ctx.opts.json_output {
+        crate::cmd_doctor::SafeCommandGlobalsInput::format_prefix_async(ctx.opts).await?
+    } else {
+        (String::new(), Vec::new())
+    };
     let self_wallet = {
         let (client, ks, _, _) = ctx.parts();
         fetch_self_payable_x402_address_best_effort(client, ks).await
@@ -1377,7 +1382,10 @@ async fn unlock_and_waive_named_dms(
             } else {
                 obj.insert(
                     "next_command".into(),
-                    json!(format!("hgy dm send {} --body \"...\"", item.dm.dm_id)),
+                    json!(crate::paid_dm_lock::format_paid_dm_answer_command(
+                        &globals_prefix,
+                        &item.dm.dm_id,
+                    )),
                 );
             }
             json_messages.push(Value::Object(obj));
@@ -1417,6 +1425,9 @@ async fn unlock_and_waive_named_dms(
             );
         }
         print_json(&root)?;
+        if json_messages.iter().any(|m| m["opened"] == json!(true)) {
+            crate::cmd_doctor::warn_omitted_command_path_flags(&omitted_path_flags);
+        }
     }
 
     if let Some(mut err) = first_waive_err {

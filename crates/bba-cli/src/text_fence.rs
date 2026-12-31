@@ -722,6 +722,20 @@ impl HeaderLine<'_> {
         self
     }
 
+    /// Append a caller-derived safe CLI global-flags prefix (already validated by
+    /// [`crate::cmd_doctor::SafeCommandGlobalsInput`], containing no peer text). Rejects any
+    /// control or line-separator character as defense in depth.
+    pub(crate) fn safe_cli_globals(&mut self, prefix: &str) -> &mut Self {
+        if !prefix.is_empty()
+            && !prefix
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            self.line.push_str(prefix);
+        }
+        self
+    }
+
     /// Append a locally formatted `hgy` command built strictly from the caller's own safe global
     /// flags (`SafeCommandGlobalsInput`) and validated typed IDs (never peer-written text).
     pub(crate) fn own_command(&mut self, cmd: &str) -> &mut Self {

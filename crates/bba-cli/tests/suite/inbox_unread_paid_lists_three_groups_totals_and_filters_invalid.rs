@@ -729,9 +729,18 @@ async fn inbox_unread_paid_lists_three_groups_totals_and_filters_invalid() -> Te
     assert_eq!(to_answer[0]["reply_state"], "missed");
     assert_eq!(to_answer[0]["free"], false);
     assert_eq!(to_answer[0]["amount_usdc"], "20.00");
-    assert_eq!(
-        to_answer[0]["next_command"],
-        format!("hgy dm send {dm_late_unanswered}")
+    let expected_late_answer_cmd = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {} dm send {dm_late_unanswered} --body <text>",
+        ks_path.display(),
+        pass_file.display()
+    );
+    assert_eq!(to_answer[0]["next_command"], expected_late_answer_cmd);
+    assert!(
+        !to_answer[0]["next_command"]
+            .as_str()
+            .unwrap_or("")
+            .contains(pass),
+        "answer next_command must never echo passphrase contents"
     );
 
     assert_eq!(to_answer[1]["dm_id"], dm_pat_free);
@@ -866,6 +875,10 @@ async fn inbox_unread_paid_lists_three_groups_totals_and_filters_invalid() -> Te
             && idx_sam < idx_late
             && idx_late < idx_free
             && idx_free < idx_lee
+    );
+    assert!(
+        paid_txt.contains(&format!("-> {expected_late_answer_cmd}")),
+        "plain-text to_answer line must use the shared answer command with caller flags and --body <text>:\n{paid_txt}"
     );
     assert!(paid_txt.contains(&format!("(old address {OLD_WALLET})")));
     assert!(

@@ -970,3 +970,36 @@ pub fn locked_opening_to_json_fields(info: &LockedOpeningInfo, obj: &mut Map<Str
         obj.remove(forbidden);
     }
 }
+
+const PAID_DM_ANSWER_CMD_HEAD: &str = "hgy ";
+const PAID_DM_ANSWER_CMD_VERB: &str = "dm send ";
+const PAID_DM_ANSWER_CMD_TAIL: &str = " --body <text>";
+
+/// Format the continuation command to answer an opened paid message
+/// (`hgy [<safe caller globals>] dm send <dm_id> --body <text>`), shared by
+/// `hgy inbox --unread --paid` (text and JSON) and `hgy dm open --receipt` (`--json`).
+///
+/// Validates `dm_id` through [`crate::text_fence::plain_typed_id`] and keeps `<text>` as an
+/// unrunnable placeholder so copying the command unchanged can never send placeholder prose as a
+/// first answer.
+#[must_use]
+pub(crate) fn format_paid_dm_answer_command(globals_prefix: &str, dm_id: &str) -> String {
+    let safe_id = crate::text_fence::plain_typed_id(IdKind::Dm, dm_id);
+    format!(
+        "{PAID_DM_ANSWER_CMD_HEAD}{globals_prefix}{PAID_DM_ANSWER_CMD_VERB}{safe_id}{PAID_DM_ANSWER_CMD_TAIL}"
+    )
+}
+
+/// Append [`format_paid_dm_answer_command`] onto a [`crate::text_fence::HeaderLine`] while keeping
+/// typed-ID quarantine checks on `dm_id` intact.
+pub(crate) fn push_paid_dm_answer_command(
+    h: &mut crate::text_fence::HeaderLine<'_>,
+    globals_prefix: &str,
+    dm_id: &str,
+) {
+    h.lit(PAID_DM_ANSWER_CMD_HEAD)
+        .safe_cli_globals(globals_prefix)
+        .lit(PAID_DM_ANSWER_CMD_VERB)
+        .id(IdKind::Dm, PeerFieldLabel::DmId, dm_id)
+        .lit(PAID_DM_ANSWER_CMD_TAIL);
+}

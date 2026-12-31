@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-31 — Paid-message answer command uses `--body <text>` and caller flags
+
+- **Fixed:** [`hgy inbox --unread --paid`](/cli/inbox/) (`to_answer[].next_command` and plain text) and [`hgy dm open --receipt`](/cli/dm/open/) (`messages[].next_command` under `--json`) now format the answer command through one shared helper as `hgy [<safe caller globals>] dm send <dm_id> --body <text>` (carrying non-secret caller flags such as `--server`, `--keystore`, `--mls-state`, passphrase source, and `--hooks-config`), and [`hgy dm send`](/cli/dm/send/) refuses a literal `<text>` body before sending (`INVALID_INPUT`, exit `2`), so copying the command unchanged (with or without a shell) can never send placeholder text as a first answer.
+
 ### 2026-12-31 — State-bundle `hgy inbox --unread` leaves newer-key group log entries unacknowledged
 
 - **Fixed:** On a device using a state bundle, [`hgy inbox`](/cli/inbox/) `--unread` (and `--unread --ack`) no longer counts or acknowledges group log entries sealed under a newer group key than the device currently holds: it anchors the unread log cursor before them and sets the group's `next_command` to `hgy group read <grp> --unread` so the entries appear as unread once that read catches up. [`hgy group log`](/cli/group/log/) `--json` also includes `"next_command": "hgy group read <grp> --unread"` beside `"status": "not_readable_yet"` for those entries.

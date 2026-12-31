@@ -13,7 +13,7 @@
 mod checks;
 mod render;
 
-pub(crate) use checks::SafeCommandGlobalsInput;
+pub(crate) use checks::{SafeCommandGlobalsInput, warn_omitted_command_path_flags};
 
 use crate::blocking_io::run_blocking;
 use crate::cli_app::{
