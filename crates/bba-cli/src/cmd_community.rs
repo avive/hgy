@@ -1312,10 +1312,17 @@ pub(crate) async fn join_or_leave_community_target(
                             &ob.welcome_message,
                         )
                 });
-                if suppress_duplicate_welcome {
-                    out.push_label(
-                        "Welcome message already shown at signup — see `hgy inbox --lane admin`.",
-                    );
+                let welcome_cmd_globals = if suppress_duplicate_welcome {
+                    Some(crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?)
+                } else {
+                    None
+                };
+                if let Some(ref cmd_globals) = welcome_cmd_globals {
+                    out.header()
+                        .lit("Welcome message already shown at signup — see `hgy ")
+                        .safe_cli_globals(cmd_globals.prefix())
+                        .lit("inbox --lane admin`.")
+                        .finish();
                 }
                 // The rules agreed to, and the welcome (unless already shown at signup), inside
                 // the join's one answer.
@@ -1341,6 +1348,9 @@ pub(crate) async fn join_or_leave_community_target(
                     "community:join:{}",
                     resp.membership.community_id
                 ))?;
+                if let Some(ref cmd_globals) = welcome_cmd_globals {
+                    cmd_globals.warn_if_omitted();
+                }
             } else {
                 let community_id = crate::text_fence::plain_typed_id(
                     IdKind::Community,

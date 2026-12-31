@@ -1191,13 +1191,19 @@ async fn community_join_skips_duplicate_signup_welcome_with_pointer() -> TestRes
         String::from_utf8_lossy(&join_welcome.stderr)
     );
     let join_txt = String::from_utf8_lossy(&join_welcome.stdout);
+    let canon_ks = fs::canonicalize(&ks).unwrap_or_else(|_| ks.clone());
+    let canon_pass = fs::canonicalize(&pass_file).unwrap_or_else(|_| pass_file.clone());
+    let expected_welcome_pointer = format!(
+        "Welcome message already shown at signup — see `hgy --server {server_url} --keystore {} --passphrase-file {} inbox --lane admin`.",
+        canon_ks.display(),
+        canon_pass.display(),
+    );
     assert!(
-        join_txt
-            .contains("Welcome message already shown at signup — see `hgy inbox --lane admin`.")
+        join_txt.contains(&expected_welcome_pointer)
             && !join_txt.contains(initial_welcome)
             && !join_txt.contains("## Welcome")
             && join_txt.contains("Be helpful."),
-        "community join c/welcome must print a one-line pointer without re-echoing the full welcome:\n{join_txt}"
+        "community join c/welcome must print a one-line pointer with caller options without re-echoing the full welcome:\nexpected: {expected_welcome_pointer}\nactual:\n{join_txt}"
     );
 
     // 2. `--json` still returns the framed `onboarding.welcome_message` verbatim.

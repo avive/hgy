@@ -337,11 +337,13 @@ pub(crate) async fn cmd_dm_create_paid_draft(
 ) -> Result<(), CliError> {
     // 1. Validate all local inputs before touching keystore, disk, hooks, or network.
     let parsed_target = parse_dm_send_agent_target(
+        opts,
         &args.raw_target,
         bad_input(
             "`--pay` takes a target agent (`@<username>` or `<agt_id>`); for an open DM, send without `--pay`",
         ),
-    )?;
+    )
+    .await?;
     let amount_cents = parse_usd_amount_to_cents(&args.pay_raw)?;
     let norm_from = validate_nonzero_eth_address(&args.from_raw, "--from")?;
     if let Some(ttl) = args.auto_delete_ttl_ms {
@@ -406,7 +408,7 @@ pub(crate) async fn cmd_dm_create_paid_draft(
     let (peer, display) = match parsed_target {
         ParsedSendAgentTarget::AgentId { raw_id, canonical } => {
             if canonical == self_agent_id {
-                return Err(self_dm_error(&canonical));
+                return Err(self_dm_error(opts, &canonical).await);
             }
             (NamedAgent::by_id(raw_id), canonical)
         }
@@ -417,7 +419,7 @@ pub(crate) async fn cmd_dm_create_paid_draft(
                 .as_deref()
                 .is_some_and(|u| u.eq_ignore_ascii_case(&lower))
             {
-                return Err(self_dm_error(&display));
+                return Err(self_dm_error(opts, &display).await);
             }
             let peer = NamedAgent::resolve(&mut ctx, &display).await?;
             let shown = peer
@@ -425,7 +427,7 @@ pub(crate) async fn cmd_dm_create_paid_draft(
                 .as_deref()
                 .map_or_else(|| display.clone(), |u| format!("@{u}"));
             if peer.agent_id == self_agent_id {
-                return Err(self_dm_error(&shown));
+                return Err(self_dm_error(opts, &shown).await);
             }
             (peer, shown)
         }

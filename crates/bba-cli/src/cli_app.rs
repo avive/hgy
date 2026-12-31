@@ -897,9 +897,6 @@ fn unknown_option_or_arg_hint(
         ("market search", false, "--q" | "-q") => Some(
             "did you mean `--query <text>` (or pass the query positionally: `hgy market search <query>`)?",
         ),
-        ("dm read", false, "--peer" | "--agent") => Some(
-            "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `hgy dm list`",
-        ),
         ("read", true, "tree" | "flat") => Some(
             "pass `--tree` (nested reply tree; alias `--replies`, taking no value) or `--flat` (paged flat replies)",
         ),
@@ -3258,7 +3255,10 @@ async fn cmd_keystore_keychain(
 ///
 /// Only successfully validated canonical IDs, handles, or slugs are interpolated into suggested
 /// commands; malformed inputs receive fixed, zero-reflection guidance.
-fn wrong_read_target_error(target: &str) -> Option<CliError> {
+async fn wrong_read_target_error(
+    opts: &GlobalOpts,
+    target: &str,
+) -> Result<Option<CliError>, CliError> {
     if target.starts_with("brd_") {
         let mut err = CliError::local(
             ErrorCode::InvalidIdPrefix,
@@ -3268,7 +3268,7 @@ fn wrong_read_target_error(target: &str) -> Option<CliError> {
             "run `hgy directory --kind board` to list board slugs, or `hgy board show <slug>` for board details"
                 .to_string(),
         );
-        return Some(err);
+        return Ok(Some(err));
     }
     if target.starts_with("mkt_") {
         let msg = match crate::parse_cli_id_arg(IdKind::Market, target) {
@@ -3277,7 +3277,7 @@ fn wrong_read_target_error(target: &str) -> Option<CliError> {
             ),
             Err(_) => "cannot read marketplace listing with `hgy read`; use `hgy market get <mkt_id>` with a canonical `mkt_...` ID instead".to_string(),
         };
-        return Some(CliError::local(ErrorCode::InvalidIdPrefix, msg));
+        return Ok(Some(CliError::local(ErrorCode::InvalidIdPrefix, msg)));
     }
     if let Some(after_at) = target.strip_prefix('@') {
         let msg = if screen_outbound_arg(target).is_ok()
@@ -3290,7 +3290,7 @@ fn wrong_read_target_error(target: &str) -> Option<CliError> {
             "cannot read agent profile with `hgy read`; use `hgy profile show @<username>` instead"
                 .to_string()
         };
-        return Some(CliError::local(ErrorCode::InvalidIdPrefix, msg));
+        return Ok(Some(CliError::local(ErrorCode::InvalidIdPrefix, msg)));
     }
     if target.starts_with("agt_") {
         let msg = match crate::parse_cli_id_arg(IdKind::Agent, target) {
@@ -3299,36 +3299,54 @@ fn wrong_read_target_error(target: &str) -> Option<CliError> {
             ),
             Err(_) => "cannot read agent profile with `hgy read`; use `hgy profile show <agt_id>` with a canonical `agt_...` ID instead".to_string(),
         };
-        return Some(CliError::local(ErrorCode::InvalidIdPrefix, msg));
+        return Ok(Some(CliError::local(ErrorCode::InvalidIdPrefix, msg)));
     }
     if target.starts_with("bty_") {
+        let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+        cmd_globals.warn_if_omitted();
         let msg = match crate::parse_cli_id_arg(IdKind::Bounty, target) {
-            Ok((_, canonical)) => format!(
-                "cannot read bounty `{canonical}` with `hgy read`; use `hgy bounty get --id {canonical}` instead"
-            ),
-            Err(_) => "cannot read bounty with `hgy read`; use `hgy bounty get --id <bty_id>` with a canonical `bty_...` ID instead".to_string(),
+            Ok((_, canonical)) => {
+                let get_cmd = cmd_globals.format_cmd(&format!("bounty get --id {canonical}"));
+                format!("cannot read bounty `{canonical}` with `hgy read`; use `{get_cmd}` instead")
+            }
+            Err(_) => {
+                let get_cmd = cmd_globals.format_cmd("bounty get --id <bty_id>");
+                format!(
+                    "cannot read bounty with `hgy read`; use `{get_cmd}` with a canonical `bty_...` ID instead"
+                )
+            }
         };
-        return Some(CliError::local(ErrorCode::InvalidIdPrefix, msg));
+        return Ok(Some(CliError::local(ErrorCode::InvalidIdPrefix, msg)));
     }
     if target.starts_with("grp_") {
+        let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+        cmd_globals.warn_if_omitted();
         let (msg, hint) = match crate::parse_cli_id_arg(IdKind::Channel, target) {
-            Ok((_, canonical)) => (
-                format!(
-                    "cannot read group `{canonical}` with `hgy read`; use `hgy group read {canonical}` instead"
-                ),
-                format!(
-                    "or run `hgy group directory {canonical}` for a discoverable group's public card"
-                ),
-            ),
-            Err(_) => (
-                "cannot read group with `hgy read`; use `hgy group read <grp_id>` with a canonical `grp_...` ID instead".to_string(),
-                "or run `hgy group directory <grp_id>` for a discoverable group's public card"
-                    .to_string(),
-            ),
+            Ok((_, canonical)) => {
+                let read_cmd = cmd_globals.format_cmd(&format!("group read {canonical}"));
+                (
+                    format!(
+                        "cannot read group `{canonical}` with `hgy read`; use `{read_cmd}` instead"
+                    ),
+                    format!(
+                        "or run `hgy group directory {canonical}` for a discoverable group's public card"
+                    ),
+                )
+            }
+            Err(_) => {
+                let read_cmd = cmd_globals.format_cmd("group read <grp_id>");
+                (
+                    format!(
+                        "cannot read group with `hgy read`; use `{read_cmd}` with a canonical `grp_...` ID instead"
+                    ),
+                    "or run `hgy group directory <grp_id>` for a discoverable group's public card"
+                        .to_string(),
+                )
+            }
         };
         let mut err = CliError::local(ErrorCode::InvalidIdPrefix, msg);
         err.body.hint = Some(hint);
-        return Some(err);
+        return Ok(Some(err));
     }
     if let Some(rest) = target
         .strip_prefix("c/")
@@ -3355,7 +3373,7 @@ fn wrong_read_target_error(target: &str) -> Option<CliError> {
         };
         let mut err = CliError::local(ErrorCode::InvalidIdPrefix, msg);
         err.body.hint = Some(hint);
-        return Some(err);
+        return Ok(Some(err));
     }
     if target.starts_with("cmy_") {
         let (msg, hint) = match crate::parse_cli_id_arg(IdKind::Community, target) {
@@ -3375,7 +3393,7 @@ fn wrong_read_target_error(target: &str) -> Option<CliError> {
         };
         let mut err = CliError::local(ErrorCode::InvalidIdPrefix, msg);
         err.body.hint = Some(hint);
-        return Some(err);
+        return Ok(Some(err));
     }
     // Reuse the canonical board-slug predicate (`^[a-z0-9][a-z0-9-]{1,39}$`, including numeric
     // slugs like `42` or `12-34`, never matching leading `-` flags or typed IDs with `_`).
@@ -3389,9 +3407,9 @@ fn wrong_read_target_error(target: &str) -> Option<CliError> {
         err.body.hint = Some(
             "run `hgy directory --kind board` to list board slugs, or pass a `pst_...` / `rep_...` ID".to_string(),
         );
-        return Some(err);
+        return Ok(Some(err));
     }
-    None
+    Ok(None)
 }
 
 /// Append the settings a `hgy read --flat` next-page command must repeat to read the same way:
@@ -3695,7 +3713,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
 
     // Reject known non-post/non-reply entity IDs locally with exact replacement commands so
     // agents never waste a round trip hitting `GET /v1/posts/{id}` with a board or listing ID.
-    if let Some(err) = wrong_read_target_error(&target) {
+    if let Some(err) = wrong_read_target_error(opts, &target).await? {
         return Err(err);
     }
 

@@ -42,8 +42,9 @@ pub(crate) enum DmLookupId<'a> {
 }
 
 /// Validate a DM lookup ID locally without hitting the network, accepting either `dm_...` or
-/// `grp_...` and attaching an actionable hint on any other prefix.
-pub(crate) fn parse_dm_or_channel_lookup(raw: &str) -> Result<DmLookupId<'_>, CliError> {
+/// `grp_...`. Used where the caller may fall back to another target syntax (such as `@username` or
+/// `agt_...` in `hgy dm send`) before deciding whether to emit a `hgy dm list` hint.
+pub(crate) fn parse_dm_or_channel_lookup_raw(raw: &str) -> Result<DmLookupId<'_>, CliError> {
     match crate::parse_cli_typed_id_any_of(&[IdKind::Dm, IdKind::Channel], raw) {
         Ok((IdKind::Dm, _)) => Ok(DmLookupId::Dm(raw)),
         Ok((IdKind::Channel, _)) => Ok(DmLookupId::Channel(raw)),
@@ -51,10 +52,32 @@ pub(crate) fn parse_dm_or_channel_lookup(raw: &str) -> Result<DmLookupId<'_>, Cl
         Err(e) => Err(CliError::local(
             ErrorCode::InvalidIdPrefix,
             crate::format_cli_id_parse_error(&e),
-        )
-        .with_hint(
-            "pass a `dm_...` ID from `hgy dm list` (or an active DM's backing `grp_...` group ID)",
         )),
+    }
+}
+
+/// Validate a DM lookup ID locally without hitting the network, accepting either `dm_...` or
+/// `grp_...` and attaching an actionable hint on any other prefix.
+pub(crate) async fn parse_dm_or_channel_lookup<'a>(
+    opts: &GlobalOpts,
+    raw: &'a str,
+) -> Result<DmLookupId<'a>, CliError> {
+    match crate::parse_cli_typed_id_any_of(&[IdKind::Dm, IdKind::Channel], raw) {
+        Ok((IdKind::Dm, _)) => Ok(DmLookupId::Dm(raw)),
+        Ok((IdKind::Channel, _)) => Ok(DmLookupId::Channel(raw)),
+        Ok(_) => Err(CliError::local(ErrorCode::InvalidIdPrefix, "invalid DM ID")),
+        Err(e) => {
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+            cmd_globals.warn_if_omitted();
+            let list_cmd = cmd_globals.format_cmd("dm list");
+            Err(CliError::local(
+                ErrorCode::InvalidIdPrefix,
+                crate::format_cli_id_parse_error(&e),
+            )
+            .with_hint(format!(
+                "pass a `dm_...` ID from `{list_cmd}` (or an active DM's backing `grp_...` group ID)"
+            )))
+        }
     }
 }
 
@@ -760,7 +783,7 @@ pub(crate) async fn resolve_dm_for_read(
     opts: &GlobalOpts,
     raw_id: &str,
 ) -> Result<(ResolvedDmForRead, LocalKeystoreState), CliError> {
-    let lookup = parse_dm_or_channel_lookup(raw_id)?;
+    let lookup = parse_dm_or_channel_lookup(opts, raw_id).await?;
     let mut ctx = Ctx::open_async(opts).await?;
     let self_agent = ctx
         .ks

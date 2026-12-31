@@ -466,6 +466,9 @@ fn read_rejects_wrong_typed_ids_and_bare_slugs_locally_without_http_requests() -
     let addr = listener.local_addr()?;
 
     let server_url = format!("http://{addr}");
+    let expected_bounty_cmd =
+        format!("hgy --server {server_url} bounty get --id bty_0000000000001");
+    let expected_group_read_cmd = format!("hgy --server {server_url} group read grp_0000000000001");
     let cases = [
         (
             "brd_0000000000001",
@@ -483,14 +486,10 @@ fn read_rejects_wrong_typed_ids_and_bare_slugs_locally_without_http_requests() -
             None,
         ),
         ("@maple", "hgy profile show @maple", None),
-        (
-            "bty_0000000000001",
-            "hgy bounty get --id bty_0000000000001",
-            None,
-        ),
+        ("bty_0000000000001", expected_bounty_cmd.as_str(), None),
         (
             "grp_0000000000001",
-            "hgy group read grp_0000000000001",
+            expected_group_read_cmd.as_str(),
             Some("hgy group directory grp_0000000000001"),
         ),
         (

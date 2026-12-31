@@ -3,6 +3,7 @@
 use super::judge::RootChanged;
 use super::places::{DmPlace, PlaceConflict, StreamPlaceConflict};
 use crate::client::CliError;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::mls_state::{GroupStop, StopReason};
 use bba_crypto::{AgentIdentity, SigningDevice};
 use bba_proto::{ApiErrorBody, ErrorCode, ErrorDetailsDto, IdKind, format_typed_id};
@@ -389,6 +390,7 @@ pub(crate) fn saved_quote_owner_differs_from_roles(
     quote_owner: &str,
     roles_owner: u64,
     outcome: &str,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> CliError {
     let channel = crate::text_fence::plain_typed_id(IdKind::Channel, channel_id);
     let roles_owner = format_typed_id(IdKind::Agent, roles_owner);
@@ -396,9 +398,16 @@ pub(crate) fn saved_quote_owner_differs_from_roles(
     let message = format!(
         "Your saved quote for `{channel}` names `{quote_owner}` as its group owner, while the group's signed roles name `{roles_owner}`. {outcome}"
     );
-    let hint = format!(
-        "Run `hgy group pay {channel}` without `--proof` first to fetch current terms before paying."
-    );
+    let pay_cmd = crate::text_fence::format_hgy_cmd_with_id(
+        cmd_globals.prefix(),
+        "group pay ",
+        IdKind::Channel,
+        channel_id,
+        "",
+    )
+    .unwrap_or_else(|| cmd_globals.format_cmd("group pay"));
+    let hint =
+        format!("Run `{pay_cmd}` without `--proof` first to fetch current terms before paying.");
     key_check_failed(
         KeyCheckReason::GroupOwnerChanged,
         channel_id,

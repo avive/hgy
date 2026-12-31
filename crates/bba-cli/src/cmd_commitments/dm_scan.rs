@@ -35,7 +35,7 @@ async fn resolve_dm_by_id_or_channel(
     ctx: &mut Ctx<'_>,
     raw: &str,
 ) -> Result<(DmViewDto, bool), CliError> {
-    match parse_dm_or_channel_lookup(raw)? {
+    match parse_dm_or_channel_lookup(ctx.opts, raw).await? {
         DmLookupId::Dm(dm_id) => {
             let dm_raw = parse_typed_id(IdKind::Dm, dm_id)?;
             let path = match dm_raw.checked_add(1) {

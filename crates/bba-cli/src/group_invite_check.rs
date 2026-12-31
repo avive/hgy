@@ -6,8 +6,10 @@
 //! server's word. This device remembers that group owner, and takes a Welcome only when the group's
 //! signed roles name the same one, and when the group owner or an admin made the Welcome.
 
+use crate::GlobalOpts;
 use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, CliError, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::community_grant_join::verify_card_statements;
 use crate::ctx::Ctx;
 use crate::group_commit_judge::named;
@@ -446,7 +448,8 @@ pub(crate) fn challenge_owner_agent_id(err: &CliError) -> Option<&str> {
 
 /// Require that `claimed_owner_agent_id` (from a `402` challenge or saved quote) equals the group
 /// owner named in `roles`.
-fn require_payment_owner_matches_roles(
+async fn require_payment_owner_matches_roles(
+    opts: &GlobalOpts,
     channel_id: &str,
     claimed_owner_agent_id: Option<&str>,
     roles: &VerifiedGroupRoles,
@@ -460,11 +463,14 @@ fn require_payment_owner_matches_roles(
         .is_ok_and(|claimed_raw| claimed_raw == roles.parsed.owner.agent_id);
     if !matches {
         return Err(if from_saved_quote {
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+            cmd_globals.warn_if_omitted();
             refusal::saved_quote_owner_differs_from_roles(
                 channel_id,
                 claimed,
                 roles.parsed.owner.agent_id,
                 outcome,
+                &cmd_globals,
             )
         } else {
             refusal::payment_owner_differs_from_roles(
@@ -495,19 +501,29 @@ pub(crate) async fn check_payment_roles_owner(
     remember_if_unknown: bool,
     outcome: &str,
 ) -> Result<(), CliError> {
-    require_payment_owner_matches_roles(channel_id, claims.challenge_owner, roles, false, outcome)?;
+    require_payment_owner_matches_roles(
+        ctx.opts,
+        channel_id,
+        claims.challenge_owner,
+        roles,
+        false,
+        outcome,
+    )
+    .await?;
     if remember_if_unknown {
         remember_owner_before_payment(ctx, channel_id, roles, outcome).await?;
     } else {
         require_remembered_owner(ctx, channel_id, roles, outcome).await?;
     }
     require_payment_owner_matches_roles(
+        ctx.opts,
         channel_id,
         claims.saved_quote_owner,
         roles,
         true,
         outcome,
-    )?;
+    )
+    .await?;
     Ok(())
 }
 

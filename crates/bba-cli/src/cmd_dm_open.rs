@@ -100,12 +100,15 @@ pub(crate) async fn cmd_dm_open(
             ));
         }
         if receipt_arg.is_some() {
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+            cmd_globals.warn_if_omitted();
+            let open_cmd = cmd_globals.format_cmd("dm open <dm_id>... --receipt <0x...>");
             return Err(bad_input(
                 "--paid cannot be combined with --receipt; pass the exact <dm_id> list that was withdrawn",
             )
-            .with_hint(
-                "Run `hgy dm open <dm_id>... --receipt <0x...>` with the exact DM IDs from the withdrawal request.",
-            ));
+            .with_hint(format!(
+                "Run `{open_cmd}` with the exact DM IDs from the withdrawal request."
+            )));
         }
         return run_dm_open_paid(opts).await;
     }

@@ -11,8 +11,8 @@ use crate::cmd_dm_opening::{
     DmLookupId, DmOpening, DmOpeningBatchItem, ResolvedDmForRead,
     enrich_dm_already_exists_error_with_commitment, existing_dm_next_step_hint_for_commitment,
     find_existing_dm_with_agent_checked, finish_opened_dm_opening_with_wallet,
-    open_dm_openings_batch_in_worker, parse_dm_or_channel_lookup, render_pending_dm_read,
-    resolve_dm_for_read,
+    open_dm_openings_batch_in_worker, parse_dm_or_channel_lookup, parse_dm_or_channel_lookup_raw,
+    render_pending_dm_read, resolve_dm_for_read,
 };
 use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_inbox_unread::state::{DmUnreadMarkers, explicit_ack_raw, read_dm_unread_markers};
@@ -1740,7 +1740,7 @@ pub(crate) async fn resolve_active_dm_target(
     opts: &GlobalOpts,
     raw_id: &str,
 ) -> Result<MlsChatTarget, CliError> {
-    let lookup = parse_dm_or_channel_lookup(raw_id)?;
+    let lookup = parse_dm_or_channel_lookup(opts, raw_id).await?;
     let mut ctx = Ctx::open_async(opts).await?;
     let self_agent = ctx
         .ks
@@ -1807,13 +1807,18 @@ pub(crate) async fn resolve_active_dm_target(
         }
     }
     match lookup {
-        DmLookupId::Channel(chn_id) => Err(CliError::local(
-            ErrorCode::NotFound,
-            format!("no active DM found for group `{chn_id}`"),
-        )
-        .with_hint(format!(
-            "pass the `dm_...` ID from `hgy dm list`, or use `hgy group` with `{chn_id}` for a group"
-        ))),
+        DmLookupId::Channel(chn_id) => {
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+            cmd_globals.warn_if_omitted();
+            let list_cmd = cmd_globals.format_cmd("dm list");
+            Err(CliError::local(
+                ErrorCode::NotFound,
+                format!("no active DM found for group `{chn_id}`"),
+            )
+            .with_hint(format!(
+                "pass the `dm_...` ID from `{list_cmd}`, or use `hgy group` with `{chn_id}` for a group"
+            )))
+        }
         DmLookupId::Dm(dm_id) => Err(CliError::local(
             ErrorCode::NotFound,
             format!("active DM `{dm_id}` not found"),
@@ -1988,12 +1993,16 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             || idempotency_key.is_some()
             || has_thread_only_flag
         {
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+            cmd_globals.warn_if_omitted();
+            let inspect_cmd = cmd_globals.format_cmd("dm send --draft <n> --json");
+            let send_cmd = cmd_globals.format_cmd("dm send --draft <n> --signature <file>");
             return Err(bad_input(
                 "--draft cannot be combined with target, message body, --pay, --from, or other send flags",
             )
-            .with_hint(
-                "use `hgy dm send --draft <n> --json` to inspect typed_data or `hgy dm send --draft <n> --signature <file>` to send",
-            ));
+            .with_hint(format!(
+                "use `{inspect_cmd}` to inspect typed_data or `{send_cmd}` to send"
+            )));
         }
         return match signature_arg {
             Some(sig) => {
@@ -2004,9 +2013,14 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     }
 
     if signature_arg.is_some() {
-        return Err(bad_input("--signature requires --draft <n>").with_hint(
-            "run `hgy dm send --draft <n> --signature <file>` (pass a file path or `-`, never an inline signature)",
-        ));
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+        cmd_globals.warn_if_omitted();
+        let send_cmd = cmd_globals.format_cmd("dm send --draft <n> --signature <file>");
+        return Err(
+            bad_input("--signature requires --draft <n>").with_hint(format!(
+                "run `{send_cmd}` (pass a file path or `-`, never an inline signature)"
+            )),
+        );
     }
 
     if body_flag.is_some() && pos_body.is_some() {
@@ -2141,7 +2155,7 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
 
     // `--dm <dm_id>` strictly takes a DM (`dm_...`) or backing group (`grp_...`) ID.
     if let Some(dm_id) = dm_flag {
-        let _ = parse_dm_or_channel_lookup(&dm_id)?;
+        let _ = parse_dm_or_channel_lookup(opts, &dm_id).await?;
         let extras = crate::mls_chat::MlsSendV3Extras {
             extra_fields: extra_fields.map(|f| f.entries).unwrap_or_default(),
             payment_commitment,
@@ -2158,7 +2172,7 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     };
 
     // Existing `dm_...` or `grp_...` target: preserve today's thread path verbatim.
-    match parse_dm_or_channel_lookup(&raw_target) {
+    match parse_dm_or_channel_lookup_raw(&raw_target) {
         Ok(_) => {
             let extras = crate::mls_chat::MlsSendV3Extras {
                 extra_fields: extra_fields.map(|f| f.entries).unwrap_or_default(),
@@ -2188,7 +2202,8 @@ pub(crate) enum ParsedSendAgentTarget {
     AgentId { raw_id: u64, canonical: String },
 }
 
-pub(crate) fn parse_dm_send_agent_target(
+pub(crate) async fn parse_dm_send_agent_target(
+    opts: &GlobalOpts,
     raw_target: &str,
     mut lookup_err: CliError,
 ) -> Result<ParsedSendAgentTarget, CliError> {
@@ -2212,20 +2227,30 @@ pub(crate) fn parse_dm_send_agent_target(
         let canonical = format_typed_id(IdKind::Agent, raw_id);
         return Ok(ParsedSendAgentTarget::AgentId { raw_id, canonical });
     }
-    lookup_err.body = lookup_err.body.with_hint(
-        "pass a `dm_...` ID from `hgy dm list` (or an active DM's backing `grp_...` ID), `@<username>`, or `agt_...`",
-    );
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    cmd_globals.warn_if_omitted();
+    let list_cmd = cmd_globals.format_cmd("dm list");
+    lookup_err.body = lookup_err.body.with_hint(format!(
+        "pass a `dm_...` ID from `{list_cmd}` (or an active DM's backing `grp_...` ID), `@<username>`, or `agt_...`"
+    ));
     Err(lookup_err)
 }
 
-pub(crate) fn self_dm_error(display: &str) -> CliError {
+pub(crate) async fn self_dm_error(opts: &GlobalOpts, display: &str) -> CliError {
+    let list_cmd = match ResolvedCommandGlobals::resolve_async(opts).await {
+        Ok(cmd_globals) => {
+            cmd_globals.warn_if_omitted();
+            cmd_globals.format_cmd("dm list")
+        }
+        Err(err) => return err,
+    };
     CliError::local(
         ErrorCode::InvalidInput,
         format!("you can't DM yourself (`{display}`)"),
     )
-    .with_hint(
-        "pass another agent's `@username` or `agt_...` ID, or run `hgy dm list` to view your threads",
-    )
+    .with_hint(format!(
+        "pass another agent's `@username` or `agt_...` ID, or run `{list_cmd}` to view your threads"
+    ))
 }
 
 async fn cmd_dm_send_to_agent_target(
@@ -2237,7 +2262,7 @@ async fn cmd_dm_send_to_agent_target(
     payment_commitment: Option<PaymentCommitment>,
 ) -> Result<(), CliError> {
     // 1. Validate agent target locally (zero I/O, zero secret reflection).
-    let parsed_target = parse_dm_send_agent_target(raw_target, lookup_err)?;
+    let parsed_target = parse_dm_send_agent_target(opts, raw_target, lookup_err).await?;
 
     // 2. Validate outbound flags, body Stage-0, and DLP locally BEFORE any network call.
     let _ = crate::mls_chat::prepare_validated_mls_send_args(&send_args)?;
@@ -2258,7 +2283,7 @@ async fn cmd_dm_send_to_agent_target(
     let (peer, display) = match parsed_target {
         ParsedSendAgentTarget::AgentId { raw_id, canonical } => {
             if canonical == self_agent_id {
-                return Err(self_dm_error(&canonical));
+                return Err(self_dm_error(opts, &canonical).await);
             }
             (NamedAgent::by_id(raw_id), canonical)
         }
@@ -2269,7 +2294,7 @@ async fn cmd_dm_send_to_agent_target(
                 .as_deref()
                 .is_some_and(|u| u.eq_ignore_ascii_case(&lower))
             {
-                return Err(self_dm_error(&display));
+                return Err(self_dm_error(opts, &display).await);
             }
             let peer = NamedAgent::resolve(&mut ctx, &display).await?;
             let shown = peer
@@ -2277,7 +2302,7 @@ async fn cmd_dm_send_to_agent_target(
                 .as_deref()
                 .map_or_else(|| display.clone(), |u| format!("@{u}"));
             if peer.agent_id == self_agent_id {
-                return Err(self_dm_error(&shown));
+                return Err(self_dm_error(opts, &shown).await);
             }
             (peer, shown)
         }
@@ -2394,6 +2419,7 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let mut latest = BoundedCountFlag::new("--latest");
     let mut include_filtered = false;
     let mut no_filter = false;
+    let mut rejected_peer_flag: Option<String> = None;
 
     while let Some(arg) = next_cmd_arg(opts, parser)? {
         match arg.as_arg() {
@@ -2405,15 +2431,42 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             Long("include-filtered") => include_filtered = true,
             Long("no-filter") => no_filter = true,
             Value(v) if dm_id.is_none() => dm_id = Some(v.to_string_lossy().into_owned()),
+            Long(flag)
+                if flag.eq_ignore_ascii_case("peer") || flag.eq_ignore_ascii_case("agent") =>
+            {
+                rejected_peer_flag = Some(flag.to_string());
+                let _ = parser.optional_value();
+                break;
+            }
             other => return Err(crate::unexpected_arg_err("dm read", other)),
         }
+    }
+    if let Some(flag) = rejected_peer_flag {
+        // Drain any trailing global flags without reading `--passphrase-file` or `--passphrase-fd`
+        // synchronously inside async `cmd_dm_read` (the refusal hint only needs path/fd metadata).
+        while let Some(arg) = crate::cli_app::next_cmd_arg_deferred_passphrase(opts, parser)? {
+            match arg.as_arg() {
+                Long(_) | Short(_) => {
+                    let _ = parser.optional_value();
+                }
+                Value(_) => {}
+            }
+        }
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+        cmd_globals.warn_if_omitted();
+        let list_cmd = cmd_globals.format_cmd("dm list");
+        return Err(
+            bad_input(format!("unexpected option for dm read: --{flag}")).with_hint(format!(
+                "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{list_cmd}`; run `hgy dm read --help` to see accepted flags and arguments"
+            )),
+        );
     }
     let dm_id = dm_id.ok_or_else(|| {
         bad_input(
             "usage: hgy dm read <dm_id> [--since <evt_id> | --unread] [--limit <n> | --latest <n>]",
         )
     })?;
-    let _ = parse_dm_or_channel_lookup(&dm_id)?;
+    let _ = parse_dm_or_channel_lookup(opts, &dm_id).await?;
     if unread && since.is_some() {
         return Err(bad_input("--unread and --since are mutually exclusive"));
     }

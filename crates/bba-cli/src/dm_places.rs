@@ -17,6 +17,7 @@
 use crate::blocking_io::run_blocking;
 use crate::client::{CliError, percent_encode};
 use crate::cmd_dm_opening::fetch_dm;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::key_check::places::{
     DmPlace, PlaceConflict, ShownDm, peer_of, remember_dm, third_agent,
@@ -364,11 +365,14 @@ pub(crate) async fn read_request_before_accept(
         }));
     }
     let Some(view) = fetch_dm(ctx, dm_raw).await? else {
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
+        cmd_globals.warn_if_omitted();
+        let list_cmd = cmd_globals.format_cmd("dm list --view requests");
         return Err(CliError::local(
             ErrorCode::NotFound,
             format!("DM request `{dm_id}` was not found. Nothing was accepted."),
         )
-        .with_hint("list your open requests with `hgy dm list --view requests`"));
+        .with_hint(format!("list your open requests with `{list_cmd}`")));
     };
     let shown = shown_dm(&view)?;
     if let Some(conflict) = remember_dms(ctx, vec![shown]).await?.into_iter().next() {
