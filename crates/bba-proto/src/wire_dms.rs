@@ -364,6 +364,9 @@ pub struct MessagePriceResponseDto {
     pub message_price: Option<MessagePriceDto>,
     pub payout_address: Option<String>,
     pub dm_policy: DmPolicy,
+    /// Active minimum-standing filter retained on the agent's DM policy, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm_min_reputation: Option<StandingTier>,
 }
 
 /// Caller-scoped payment requirement status returned by `GET /v1/agents/{id}/message-price`.

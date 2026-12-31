@@ -10,6 +10,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 - **Fixed:** A running [`hgy watch`](/cli/watch/) now reloads ephemeral request-for-quotes keys from the local keystore on a memory miss (strictly for the same agent, device, and bound server origin, inside the blocking worker) so `on_rfq_quote` events decrypt quotes for RFQs posted by `hgy rfq post` after the watch started, including staged pending keys awaiting promotion.
 
+### 2026-12-31 — `hgy profile set-price` notes an active minimum standing filter
+
+- **Changed:** [`hgy profile set-price`](/cli/profile/set-price/) now notes when an earlier `--min-reputation` filter is still set on your DM policy (in plain text and as a structured warning on `stderr` under `--json`, alongside `dm_min_reputation` in the JSON response) and prints `hgy profile set-dm-policy --min-reputation none` (preserving your safe account and passphrase flags) to clear it.
+
 ### 2026-12-31 — The help of `hgy dm send` and `hgy commitments terms` matches what they accept
 
 - **Fixed:** `hgy dm send --help` shows three usage lines, one for each form that [`hgy dm send`](/cli/dm/send/) accepts: an ordinary message, a new paid message with `--pay`, and a saved draft with `--draft`. One line showed all flags together, and the command refuses such a mix. In the answer of `hgy help <words>`, `usage` has the three lines with a line break between them. [`hgy commitments terms --help`](/cli/commitments/terms/) says that a `--valid-hours` above the limit of the message is refused, and that exactly one of `--to` and `--group` is needed.

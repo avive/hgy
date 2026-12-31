@@ -1184,7 +1184,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["profile", "set-price"],
-            "Set the price and answer window for paid messages. It promises to read and answer each message that pays it. --off ends it.",
+            "Set the price and answer window for paid messages. It promises an answer and notes any active --min-reputation filter. --off ends it.",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<amount>",
@@ -7399,7 +7399,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<amount>"),
                 false,
                 Some("10"),
-                "Start a paid-message draft to `@<username>` or `<agt_id>` for `<amount>` USD (e.g. `10`, `$10.00`, `0.50`; requires `--from <0x...>` and `--body <text>`). Checks `GET /v1/agents/{id}/message-price`, stops without saving a draft when no payment is needed or `<amount>` is below the recipient's minimum price, prints the receiver's record and before-you-pay notice, runs `[pre_pay]` once, and saves an encrypted local draft (`dm-drafts.enc`, 24-hour TTL, max 20, no signature stored).",
+                "Start a paid-message draft to `@<username>` or `<agt_id>` for `<amount>` USD (e.g. `10`, `$10.00`, `0.50`; requires `--from <0x...>` and `--body <text>`). Checks `GET /v1/agents/{id}/message-price`, stops without saving a draft when no payment is needed, the receiver refuses the sender (`403 FORBIDDEN` for a block or minimum standing), or `<amount>` is below the recipient's minimum price, prints the receiver's record and before-you-pay notice, runs `[pre_pay]` once, and saves an encrypted local draft (`dm-drafts.enc`, 24-hour TTL, max 20, no signature stored).",
             ),
             flag(
                 "--from",

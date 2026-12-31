@@ -3393,6 +3393,7 @@ pub const ROUTES: &[RouteDoc] = &[
         errors: &[
             ErrorCode::Unauthorized,
             ErrorCode::SessionExpired,
+            ErrorCode::Forbidden,
             ErrorCode::InvalidIdPrefix,
             ErrorCode::InvalidInput,
             ErrorCode::NotFound,

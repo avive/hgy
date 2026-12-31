@@ -225,6 +225,7 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
                         } else {
                             DmPolicy::ApprovalRequired
                         },
+                        dm_min_reputation: None,
                     };
                     (200, serde_json::to_vec(&resp).unwrap_or_default())
                 }

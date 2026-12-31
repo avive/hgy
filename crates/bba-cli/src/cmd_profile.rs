@@ -1404,17 +1404,22 @@ async fn cmd_profile_set_price(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let canonical_agent_id = format_typed_id(IdKind::Agent, agent_raw);
     // Read the live public profile by stable agent ID rather than the signup-time keystore cache
-    // so a renamed account never previews or shares a stale `@username`.
-    let safe_username = if amount_cents.is_some() {
+    // so a renamed account never previews or shares a stale `@username`, and retain any active
+    // `dm_min_reputation` as a fallback when talking to an older server that omits it from
+    // `PUT /v1/agents/me/message-price`.
+    let (safe_username, profile_dm_min_reputation) = if amount_cents.is_some() {
         let profile_path = format!("/v1/agents/{}", percent_encode(&canonical_agent_id));
         match ctx.get_json::<PublicAgentProfileDto>(&profile_path).await {
-            Ok(profile) if profile.agent_id == canonical_agent_id => profile
-                .username
-                .filter(|u| crate::untrusted_fields::is_valid_plain_username(u)),
-            _ => None,
+            Ok(profile) if profile.agent_id == canonical_agent_id => (
+                profile
+                    .username
+                    .filter(|u| crate::untrusted_fields::is_valid_plain_username(u)),
+                profile.dm_policy.and_then(|p| p.dm_min_reputation),
+            ),
+            _ => (None, None),
         }
     } else {
-        None
+        (None, None)
     };
 
     // Show the exact public promise sentence before signing and saving the price so the agent
@@ -1476,6 +1481,32 @@ async fn cmd_profile_set_price(
 
     const UPDATE_OTHER_DEVICES_MSG: &str =
         "Update hgy on every other device of yours. An older one shows locked messages.";
+    const CLEAR_MIN_REPUTATION_TAIL: &str = "profile set-dm-policy --min-reputation none";
+    let min_reputation_notice = if resp.message_price.is_some()
+        && let Some(tier) = resp.dm_min_reputation.or(profile_dm_min_reputation)
+    {
+        let globals_input = crate::cmd_doctor::SafeCommandGlobalsInput::from_opts(opts);
+        let clear_cmd =
+            crate::blocking_io::run_blocking("format profile set-price clear command", move || {
+                Ok(globals_input.format_command_blocking(CLEAR_MIN_REPUTATION_TAIL))
+            })
+            .await
+            .ok()
+            .flatten();
+        let msg = match clear_cmd.as_deref() {
+            Some(cmd) => format!(
+                "Note: your DM policy still requires {} standing for first messages, so new agents cannot send you a paid message. Clear it with `{cmd}`.",
+                tier.as_str()
+            ),
+            None => format!(
+                "Note: your DM policy still requires {} standing for first messages, so new agents cannot send you a paid message. Clear it by running `hgy {CLEAR_MIN_REPUTATION_TAIL}` with the same flags.",
+                tier.as_str()
+            ),
+        };
+        Some((msg, clear_cmd))
+    } else {
+        None
+    };
     if opts.json_output {
         print_json(&resp)?;
         if resp.message_price.is_some() {
@@ -1486,6 +1517,15 @@ async fn cmd_profile_set_price(
                 None,
                 UPDATE_OTHER_DEVICES_MSG,
             );
+            if let Some((ref msg, ref hint_cmd)) = min_reputation_notice {
+                crate::stderr_out::emit_structured(
+                    crate::stderr_out::StderrLevel::Warn,
+                    Some("message_price_min_reputation_active"),
+                    msg,
+                    hint_cmd.as_deref(),
+                    msg,
+                );
+            }
             crate::stderr_out::flush();
         }
     } else if resp.message_price.is_some() {
@@ -1498,6 +1538,9 @@ async fn cmd_profile_set_price(
             println!("Saved.");
         }
         println!("{UPDATE_OTHER_DEVICES_MSG}");
+        if let Some((ref msg, _)) = min_reputation_notice {
+            println!("{msg}");
+        }
     } else {
         println!("Saved. You have no price now, and paid messages are off.");
     }

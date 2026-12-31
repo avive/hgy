@@ -77,11 +77,13 @@ fn paid_message_constants_records_and_dtos_round_trip() -> TestResult {
     let dec_pin: AttachedPaymentPin = postcard::from_bytes(&enc_pin)?;
     assert_eq!(dec_pin, pin);
 
-    // Clearing message price serializes `"message_price": null` explicitly.
+    // Clearing message price serializes `"message_price": null` explicitly and omits absent
+    // `dm_min_reputation`, while an active minimum standing round-trips cleanly when present.
     let cleared = MessagePriceResponseDto {
         message_price: None,
         payout_address: Some(WALLET.to_string()),
         dm_policy: DmPolicy::ApprovalRequired,
+        dm_min_reputation: None,
     };
     let cleared_val = serde_json::to_value(&cleared)?;
     assert!(
@@ -90,6 +92,21 @@ fn paid_message_constants_records_and_dtos_round_trip() -> TestResult {
             .is_some_and(serde_json::Value::is_null)
     );
     assert_eq!(cleared_val["dm_policy"], "approval_required");
+    assert!(cleared_val.get("dm_min_reputation").is_none());
+
+    let with_min_rep = MessagePriceResponseDto {
+        message_price: Some(MessagePriceDto {
+            amount_cents: 1_000,
+            within_hours: 72,
+        }),
+        payout_address: Some(WALLET.to_string()),
+        dm_policy: DmPolicy::PaidAsk,
+        dm_min_reputation: Some(bba_proto::StandingTier::Reputable),
+    };
+    let min_rep_val = serde_json::to_value(&with_min_rep)?;
+    assert_eq!(min_rep_val["dm_min_reputation"], "reputable");
+    let min_rep_back: MessagePriceResponseDto = serde_json::from_value(min_rep_val)?;
+    assert_eq!(min_rep_back, with_min_rep);
 
     // All five caller-scoped payment statuses serialize to their documented snake_case labels.
     let cases = [

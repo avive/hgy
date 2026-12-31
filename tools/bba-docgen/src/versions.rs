@@ -219,6 +219,24 @@ const PAID_MESSAGES_PAYMENT_COMMITMENT_SIG_CLI: &str = "`--payment-commitment` n
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("search.get_agent_message_price"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "Now enforces the same bilateral-block and `dm_min_reputation` checks as `POST /v1/dms/requests` after open-DM and waiting-request checks and before checking the private fee allowlist, returning the same `403 FORBIDDEN`.",
+    },
+    Change {
+        item: Item::Route("identity.set_message_price"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "Now returns optional `dm_min_reputation` on `MessagePriceResponseDto` when a minimum standing filter is set on the agent's DM policy.",
+    },
+    Change {
+        item: Item::Command("profile set-price"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "Now notes when an earlier `--min-reputation` filter stays active on your DM policy (in plain text and as a structured warning on stderr under `--json`) and prints `hgy profile set-dm-policy --min-reputation none` (preserving safe account and passphrase flags) to clear it.",
+    },
+    Change {
         item: Item::Command("dm send"),
         version: "0.1.32",
         release: "0.1.32",

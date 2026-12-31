@@ -145,7 +145,9 @@ impl SafeCommandGlobalsInput {
 
     /// Format `hgy [<safe globals>] <tail>` inside a blocking worker using
     /// [`DoctorCommandGlobals::format_command`]. Omits `--keystore` when using the default
-    /// `~/.hgy/keystore.json` without an explicit `--keystore` argument.
+    /// `~/.hgy/keystore.json` without an explicit `--keystore` argument. Returns `None` if any
+    /// active path flag (`--keystore`, `--passphrase-file`, `--hooks-config`, `--mls-state`)
+    /// cannot be printed safely.
     pub(crate) fn format_command_blocking(&self, tail: &str) -> Option<String> {
         let default_ks =
             crate::hooks_config::default_bba_state_path_ignoring_hgy_home("keystore.json");
@@ -155,6 +157,15 @@ impl SafeCommandGlobalsInput {
         let globals = self
             .snapshot
             .resolve_globals(self.resolved_passphrase_source);
+        let needs_passphrase_file = self.snapshot.explicit_passphrase_file_arg.is_some()
+            || (self.resolved_passphrase_source == Some(PassphraseSource::EnvPassphraseFile)
+                && self.snapshot.env_passphrase_file_path.is_some());
+        if (needs_passphrase_file && globals.passphrase_flag.is_none())
+            || (include_mls_state && globals.mls_state_flag.is_none())
+            || (self.snapshot.hooks_config.is_some() && globals.hooks_config_flag.is_none())
+        {
+            return None;
+        }
         globals.format_command(None, include_keystore, include_mls_state, None, true, tail)
     }
 }
