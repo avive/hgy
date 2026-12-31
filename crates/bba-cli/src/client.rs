@@ -1326,6 +1326,7 @@ pub struct BbaHttpClient {
     client: Result<SharedHttpsClient, String>,
     timeout: Duration,
     unauthed_guard: UnauthedHttpGuard,
+    inbox_hint_tracker: Option<std::sync::Arc<crate::inbox_hint::InvocationInboxHintTracker>>,
 }
 
 fn first_nonempty_ca_bundle_env() -> Option<(&'static str, std::ffi::OsString)> {
@@ -1958,6 +1959,7 @@ impl BbaHttpClient {
             client: build_cli_https_client(),
             timeout: DEFAULT_REQUEST_TIMEOUT,
             unauthed_guard: UnauthedHttpGuard::default_production(),
+            inbox_hint_tracker: None,
         }
     }
 
@@ -1975,6 +1977,7 @@ impl BbaHttpClient {
                 floor_paths: opts.floor_paths.clone(),
                 pre_screened_origin: std::sync::Arc::clone(&opts.pre_screened_unauthed_origin),
             },
+            inbox_hint_tracker: Some(std::sync::Arc::clone(&opts.inbox_hint_tracker)),
         }
     }
 
@@ -1986,6 +1989,7 @@ impl BbaHttpClient {
             client: self.client.clone(),
             timeout: timeout.max(Duration::from_millis(1)),
             unauthed_guard: self.unauthed_guard.clone(),
+            inbox_hint_tracker: self.inbox_hint_tracker.clone(),
         }
     }
 
@@ -2947,6 +2951,49 @@ impl BbaHttpClient {
         }
     }
 
+    /// Send one single-attempt authenticated `GET` bounded by one total wall-clock timeout and a
+    /// strict byte cap, with zero connect retries, zero redirects, and zero stderr/version side
+    /// effects. Returns raw bounded response bytes so callers decode JSON off the async runtime.
+    pub(crate) async fn get_bytes_once_bounded(
+        &self,
+        path_and_query: &str,
+        bearer: &str,
+        timeout: Duration,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, CliError> {
+        let canonical_origin = self.validate_transport_policy()?;
+        let url = format!("{canonical_origin}{path_and_query}");
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(&url)
+            .header("user-agent", HGY_USER_AGENT)
+            .header("accept", "application/json")
+            .header("authorization", format!("Bearer {bearer}"))
+            .body(Full::new(Bytes::new()))
+            .map_err(|e| {
+                CliError::local(ErrorCode::InvalidInput, format!("build HTTP request: {e}"))
+            })?;
+        let client = self
+            .client
+            .as_ref()
+            .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.clone()))?;
+        tokio::time::timeout(timeout, async {
+            let resp = client.request(req).await.map_err(|e| {
+                CliError::local(ErrorCode::ServiceUnavailable, format!("HTTP request: {e}"))
+            })?;
+            let status = resp.status();
+            if status.is_redirection() || !status.is_success() {
+                return Err(CliError::local(
+                    ErrorCode::ServiceUnavailable,
+                    format!("HTTP status {}", status.as_u16()),
+                ));
+            }
+            read_bounded_body_with_cap(resp.into_body(), timeout, timeout, max_bytes).await
+        })
+        .await
+        .map_err(|_| Self::client_deadline_timeout_error())?
+    }
+
     /// Send `req` as this device's agent. Only `SESSION_EXPIRED` makes it sign in again and send
     /// the same bytes a second time; the second answer is final. A deadline also bounds both
     /// sign-ins and the save of the new session.
@@ -2960,7 +3007,7 @@ impl BbaHttpClient {
         let token = self
             .ensure_session_with_deadline(ks, ks_path, passphrase, req.deadline)
             .await?;
-        match self.send(req, Some(&token)).await {
+        let (used_token, result) = match self.send(req, Some(&token)).await {
             Err(err)
                 if err.parsed_from_api_error
                     && err.server_http_status == Some(401)
@@ -2978,10 +3025,18 @@ impl BbaHttpClient {
                         req.deadline,
                     )
                     .await?;
-                self.send(req, Some(&fresh)).await
+                let res = self.send(req, Some(&fresh)).await;
+                (fresh, res)
             }
-            other => other,
+            other => (token, other),
+        };
+        if result.is_ok()
+            && let Some(ref tracker) = self.inbox_hint_tracker
+            && let Ok(origin) = self.validate_transport_policy()
+        {
+            tracker.record_authed_success(&origin, ks, &used_token, req.path_and_query);
         }
+        result
     }
 
     pub async fn authed_get_json<T: DeserializeOwned>(
@@ -3478,6 +3533,7 @@ impl BbaHttpClient {
                     .map(|_| idx)
             })
             .collect();
+        let mut effective_token = token;
         if !expired_indices.is_empty() {
             let refresh_deadline = latest_if_all_limited(
                 expired_indices
@@ -3513,6 +3569,21 @@ impl BbaHttpClient {
             for (idx, res) in expired_indices.into_iter().zip(retry_results) {
                 if let Some(slot) = results.get_mut(idx) {
                     *slot = res;
+                }
+            }
+            effective_token = fresh;
+        }
+        if let Some(ref tracker) = self.inbox_hint_tracker
+            && let Ok(origin) = self.validate_transport_policy()
+        {
+            for (spec, res) in specs.iter().zip(&results) {
+                if res.is_ok() {
+                    tracker.record_authed_success(
+                        &origin,
+                        ks,
+                        &effective_token,
+                        spec.path_and_query,
+                    );
                 }
             }
         }

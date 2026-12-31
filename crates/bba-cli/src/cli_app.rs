@@ -100,6 +100,7 @@ pub(crate) struct GlobalOpts {
     /// and `rustls::ClientConfig` are reused instead of re-handshaked per helper call.
     pub(crate) shared_http_client:
         std::sync::Arc<std::sync::OnceLock<Result<crate::client::SharedHttpsClient, String>>>,
+    pub(crate) inbox_hint_tracker: std::sync::Arc<crate::inbox_hint::InvocationInboxHintTracker>,
     pub(crate) no_owner_floor_warning: std::sync::OnceLock<String>,
     pub(crate) no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool,
     pub(crate) suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool,
@@ -199,6 +200,7 @@ impl GlobalOpts {
             cached_hooks_config,
             pre_screened_unauthed_origin: std::sync::Arc::clone(&self.pre_screened_unauthed_origin),
             shared_http_client: std::sync::Arc::clone(&self.shared_http_client),
+            inbox_hint_tracker: std::sync::Arc::default(),
             no_owner_floor_warning,
             no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool::new(true),
             suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool::new(
@@ -247,6 +249,7 @@ impl GlobalOpts {
             cached_hooks_config,
             pre_screened_unauthed_origin: std::sync::Arc::clone(&self.pre_screened_unauthed_origin),
             shared_http_client: std::sync::Arc::clone(&self.shared_http_client),
+            inbox_hint_tracker: std::sync::Arc::clone(&self.inbox_hint_tracker),
             no_owner_floor_warning,
             no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool::new(
                 self.no_owner_floor_warning_emitted
@@ -365,6 +368,7 @@ pub async fn run_watch_with_clock_and_shutdown(
         cached_hooks_config: std::sync::OnceLock::new(),
         pre_screened_unauthed_origin: std::sync::Arc::new(std::sync::OnceLock::new()),
         shared_http_client: std::sync::Arc::new(std::sync::OnceLock::new()),
+        inbox_hint_tracker: std::sync::Arc::default(),
         no_owner_floor_warning: std::sync::OnceLock::new(),
         no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool::new(false),
         suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool::new(false),
@@ -475,6 +479,7 @@ pub async fn run_with_args_and_floor_paths(
         cached_hooks_config: std::sync::OnceLock::new(),
         pre_screened_unauthed_origin: std::sync::Arc::new(std::sync::OnceLock::new()),
         shared_http_client: std::sync::Arc::new(std::sync::OnceLock::new()),
+        inbox_hint_tracker: std::sync::Arc::default(),
         no_owner_floor_warning: std::sync::OnceLock::new(),
         no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool::new(false),
         suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool::new(false),
@@ -1680,6 +1685,7 @@ async fn run() -> Result<(), CliError> {
     }
 
     let classification = classify_top_level_invocation(&raw_args);
+    let hint_cmd = crate::inbox_hint::HintCommandContext::from_raw_args(&raw_args);
     let matched_spec = classification.matched_spec;
     let is_feedback_cmd = classification.is_feedback_cmd;
     let is_upgrade_cmd = classification.is_upgrade_cmd;
@@ -1759,6 +1765,7 @@ async fn run() -> Result<(), CliError> {
         cached_hooks_config: std::sync::OnceLock::new(),
         pre_screened_unauthed_origin: std::sync::Arc::new(std::sync::OnceLock::new()),
         shared_http_client: std::sync::Arc::new(std::sync::OnceLock::new()),
+        inbox_hint_tracker: std::sync::Arc::default(),
         no_owner_floor_warning: std::sync::OnceLock::new(),
         no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool::new(false),
         suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool::new(false),
@@ -1781,6 +1788,7 @@ async fn run() -> Result<(), CliError> {
         Ok(false) => {
             ensure_no_floor_warning_for_init(&opts, matched_spec).await;
             opts.emit_no_owner_floor_warning_once();
+            crate::inbox_hint::after_successful_command(&opts, &hint_cmd).await;
             Ok(())
         }
         Err(mut err) => {

@@ -78,6 +78,7 @@ mod cli_inbox_burned_recovery_capacity_overflow;
 mod cli_inbox_closed_listing_dm_command_and_cache;
 mod cli_inbox_default_all_lanes;
 mod cli_inbox_filtered_recovery_bounds_and_hardening;
+mod cli_inbox_hint_throttling_timeout_and_failures;
 mod cli_inbox_mls_json_keyword_and_tag_mutes;
 mod cli_inbox_opaque_plain_text_summary_across_lanes;
 mod cli_inbox_recovery_expiry_drain_and_stdout_hardening;

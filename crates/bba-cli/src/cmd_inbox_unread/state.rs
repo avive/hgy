@@ -2072,7 +2072,7 @@ impl UnreadStateFile {
         }
     }
 
-    fn validate_ids(&self) -> Result<(), String> {
+    pub(crate) fn validate_ids(&self) -> Result<(), String> {
         if self.schema_version != UNREAD_STATE_SCHEMA_VERSION {
             return Err(format!(
                 "unsupported unread-state schema_version {}",

@@ -120,6 +120,7 @@ pub mod hooks_state;
 mod http_date;
 mod inbox_decrypt;
 mod inbox_filter;
+pub mod inbox_hint;
 pub mod inbox_recovery;
 mod invite_link;
 mod join_note;

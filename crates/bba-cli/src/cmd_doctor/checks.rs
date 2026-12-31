@@ -123,6 +123,42 @@ impl DoctorCommandGlobals {
     }
 }
 
+/// Snapshot of safe non-secret global flags moved into a blocking worker so callers outside
+/// `hgy doctor` (such as the post-command waiting-inbox hint) reuse the exact same
+/// [`DoctorCommandGlobals::format_command`] formatting without duplicating flag logic.
+pub(crate) struct SafeCommandGlobalsInput {
+    snapshot: LocalCheckSnapshot,
+    resolved_passphrase_source: Option<PassphraseSource>,
+}
+
+impl SafeCommandGlobalsInput {
+    pub(crate) fn from_opts(opts: &GlobalOpts) -> Self {
+        let resolved_passphrase_source = (opts.explicit_passphrase_file_arg.is_none()
+            && opts.explicit_passphrase_fd_arg.is_none()
+            && opts.env_passphrase_file_path.is_some())
+        .then_some(PassphraseSource::EnvPassphraseFile);
+        Self {
+            snapshot: LocalCheckSnapshot::from_opts(opts, String::new()),
+            resolved_passphrase_source,
+        }
+    }
+
+    /// Format `hgy [<safe globals>] <tail>` inside a blocking worker using
+    /// [`DoctorCommandGlobals::format_command`]. Omits `--keystore` when using the default
+    /// `~/.hgy/keystore.json` without an explicit `--keystore` argument.
+    pub(crate) fn format_command_blocking(&self, tail: &str) -> Option<String> {
+        let default_ks =
+            crate::hooks_config::default_bba_state_path_ignoring_hgy_home("keystore.json");
+        let include_keystore =
+            self.snapshot.has_explicit_keystore_arg || self.snapshot.keystore_path != default_ks;
+        let include_mls_state = self.snapshot.mls_state_path.is_some();
+        let globals = self
+            .snapshot
+            .resolve_globals(self.resolved_passphrase_source);
+        globals.format_command(None, include_keystore, include_mls_state, None, true, tail)
+    }
+}
+
 /// Snapshot of local options moved into the Stage 2+3 blocking worker so filesystem metadata,
 /// path absolutization, passphrase file/fd reads, OS keychain lookups, Argon2id key derivation,
 /// AEAD decryption, and ML-DSA-87 public-key checks never touch Tokio async worker threads.

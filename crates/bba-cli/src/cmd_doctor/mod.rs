@@ -13,6 +13,8 @@
 mod checks;
 mod render;
 
+pub(crate) use checks::SafeCommandGlobalsInput;
+
 use crate::blocking_io::run_blocking;
 use crate::cli_app::{
     next_cmd_arg_deferred_passphrase, posix_shell_quote_if_needed, safe_display_path,

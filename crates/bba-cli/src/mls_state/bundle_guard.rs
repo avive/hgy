@@ -429,6 +429,16 @@ pub(crate) fn verify_unified_home_layout(
             PathIdentity::resolve(&home_dir.join(".hgy-last-error.json"))?,
         ),
         (
+            "inbox-hint sidecar",
+            PathIdentity::resolve(&crate::inbox_hint::resolve_inbox_hint_path(keystore_path))?,
+        ),
+        (
+            "default inbox-hint sidecar",
+            PathIdentity::resolve(&crate::inbox_hint::resolve_inbox_hint_path(
+                &default_ks_in_home,
+            ))?,
+        ),
+        (
             "watch-dlq.jsonl",
             PathIdentity::resolve(&home_dir.join("watch-dlq.jsonl"))?,
         ),

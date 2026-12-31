@@ -706,7 +706,19 @@ async fn hgy_identity_login_strips_at_once_validates_inputs_and_handles_approve_
     assert_eq!(bare_dto.attempt_id, attempt_hex);
     assert_eq!(bare_dto.login_url, expected_url);
 
-    let seen_starts = take_seen(&cmd_tx).await;
+    let raw_seen_starts = take_seen(&cmd_tx).await;
+    let hint_probes = raw_seen_starts
+        .iter()
+        .filter(|r| r.method == "GET" && r.target == "/v1/whats-new?include_following=false")
+        .count();
+    assert!(
+        hint_probes <= 1,
+        "at most one post-command waiting-inbox hint probe before 1h error cooldown: {raw_seen_starts:?}"
+    );
+    let seen_starts: Vec<RecordedReq> = raw_seen_starts
+        .into_iter()
+        .filter(|r| !(r.method == "GET" && r.target == "/v1/whats-new?include_following=false"))
+        .collect();
     assert_eq!(seen_starts.len(), 2);
     for rec in &seen_starts {
         assert_eq!(rec.method, "POST");

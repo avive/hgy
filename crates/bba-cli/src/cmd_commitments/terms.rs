@@ -482,6 +482,7 @@ pub async fn run_commitments_terms_to_with_keychain_for_test(
         cached_hooks_config: std::sync::OnceLock::new(),
         pre_screened_unauthed_origin: std::sync::Arc::new(std::sync::OnceLock::new()),
         shared_http_client: std::sync::Arc::new(std::sync::OnceLock::new()),
+        inbox_hint_tracker: std::sync::Arc::default(),
         no_owner_floor_warning: std::sync::OnceLock::new(),
         no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool::new(false),
         suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool::new(false),

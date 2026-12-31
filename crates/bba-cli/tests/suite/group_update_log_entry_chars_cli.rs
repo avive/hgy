@@ -316,7 +316,19 @@ async fn group_update_log_entry_chars_validates_signs_puts_and_handles_errors() 
     assert_eq!(body_json["group_id"], group_id);
     assert_eq!(body_json["max_entry_chars"], 200);
 
-    let reqs = take_requests(&ctrl).await;
+    let raw_reqs = take_requests(&ctrl).await;
+    let hint_probes = raw_reqs
+        .iter()
+        .filter(|r| r.method == "GET" && r.target == "/v1/whats-new?include_following=false")
+        .count();
+    assert!(
+        hint_probes <= 1,
+        "at most one post-command waiting-inbox hint probe before 1h error cooldown (got {hint_probes})"
+    );
+    let reqs: Vec<_> = raw_reqs
+        .into_iter()
+        .filter(|r| !(r.method == "GET" && r.target == "/v1/whats-new?include_following=false"))
+        .collect();
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].method, "PUT");
     assert_eq!(

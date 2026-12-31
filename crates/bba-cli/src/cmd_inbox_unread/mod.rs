@@ -895,6 +895,11 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             "keystore is not enrolled yet; run `hgy signup` and `hgy verify` first",
         )
     })?;
+    opts.inbox_hint_tracker.record_inbox_identity(
+        &identity.server_url,
+        &identity.agent_id,
+        &identity.device_id,
+    );
     let (state_path, loaded) = {
         let (keystore_path, id) = (opts.keystore_path.clone(), identity.clone());
         run_blocking("load unread state", move || {

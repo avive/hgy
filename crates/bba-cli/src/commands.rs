@@ -288,7 +288,7 @@ pub const ENVIRONMENT: &[EnvSpec] = &[
     EnvSpec {
         name: "HGY_HOME",
         secret: false,
-        description: "Dedicated private (mode 0700) state directory for keystore.json, MLS state, inbox recovery, watch cursors and DLQ, unread state, non-floor spend ledger, error sidecar, and server-versions.json. Empty means unset; unsafe pre-existing directories fail closed without chmod.",
+        description: "Dedicated private (mode 0700) state directory for keystore.json, MLS state, inbox recovery, watch cursors and DLQ, unread state, non-floor spend ledger, error and inbox-hint sidecars, and server-versions.json. Empty means unset; unsafe pre-existing directories fail closed without chmod.",
     },
     EnvSpec {
         name: "HGY_KEYSTORE",

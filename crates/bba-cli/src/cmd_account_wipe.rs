@@ -558,6 +558,23 @@ pub(crate) async fn cmd_account_delete_wipe_local(
                 LocalFileWipeOutcome::NotPresent => {}
             }
 
+            let (inbox_hint_path, inbox_hint_outcome) =
+                crate::inbox_hint::wipe_inbox_hint_if_owned(
+                    &keystore_path,
+                    &origin_w,
+                    &agent_id_w,
+                    &device_id_w,
+                )?;
+            match inbox_hint_outcome {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &inbox_hint_path)
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &inbox_hint_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
+            }
+
             match wipe_watch_cursor_if_owned(
                 &watch_cursor_path,
                 &origin_w,

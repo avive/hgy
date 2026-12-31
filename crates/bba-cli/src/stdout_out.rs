@@ -29,6 +29,10 @@ pub(crate) fn reset_process_state() {
     STDOUT_WRITE_FAILED.store(false, Ordering::Release);
 }
 
+pub(crate) fn has_write_failure() -> bool {
+    STDOUT_WRITE_FAILED.load(Ordering::Acquire) || STDOUT_BROKEN_PIPE.load(Ordering::Acquire)
+}
+
 fn record_stdout_error(err: io::Error) {
     if err.kind() == io::ErrorKind::BrokenPipe {
         STDOUT_BROKEN_PIPE.store(true, Ordering::Release);
