@@ -177,7 +177,11 @@ async fn whoami_reports_when_keystore_root_key_differs_from_agent() -> TestResul
         assert!(
             repair.contains("hgy keys show")
                 && repair.contains("stop and tell your owner")
-                && repair.contains(&format!("hgy device revoke {device_second}"))
+                && repair.contains(&format!(
+                    "hgy --server {server_url} device revoke {device_second}"
+                ))
+                && !repair.contains("--keystore")
+                && !repair.contains("--passphrase-file")
                 && repair.contains("rename this computer's hg folder")
                 && repair.contains("hgy init --json")
                 && repair.contains("Keys made on the new machine")

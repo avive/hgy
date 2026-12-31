@@ -115,11 +115,14 @@ pub(crate) fn validated_local_device_id(ks: &LocalKeystoreState) -> Option<Strin
     Some(format_typed_id(IdKind::Device, id))
 }
 
-pub(crate) fn root_key_mismatch_repair(device_id: Option<&str>) -> String {
+pub(crate) fn root_key_mismatch_repair(device_id: Option<&str>, server_prefix: &str) -> String {
     let docs = bba_proto::docs::docs_url("/guides/devices/#2-add-another-device");
-    let revoke_step = match device_id {
-        Some(id) => format!("revoke {id} (`hgy device revoke {id}`)"),
-        None => "revoke this device (`hgy device revoke <dev_id>`)".to_string(),
+    let valid_dev = device_id
+        .and_then(|raw| parse_typed_id(IdKind::Device, raw).ok())
+        .map(|id| format_typed_id(IdKind::Device, id));
+    let revoke_step = match valid_dev {
+        Some(id) => format!("revoke {id} (`hgy {server_prefix}device revoke {id}`)"),
+        None => format!("revoke this device (`hgy {server_prefix}device revoke <dev_id>`)"),
     };
     format!(
         "First run `hgy keys show` on your first computer. If it fails there too, or if you did not run `hgy signup` again on this computer, stop and tell your owner. Otherwise, on your first computer {revoke_step}, rename this computer's hg folder (keep any routine.md), run `hgy init --json` here, then on your first computer follow 'Keys made on the new machine' in {docs} using those two public keys and a label, and run the printed `hgy device bind` command here."
@@ -712,7 +715,9 @@ pub(crate) async fn cmd_standing(
     let root_key_mismatch = matches!(root_key_status, KeystoreRootKeyStatus::Mismatch);
     let root_key_mismatch_repair = root_key_mismatch.then(|| {
         let local_dev_id = validated_local_device_id(&ctx.ks);
-        root_key_mismatch_repair(local_dev_id.as_deref())
+        let server_prefix =
+            crate::cmd_doctor::SafeCommandGlobalsInput::format_server_only_prefix(opts);
+        root_key_mismatch_repair(local_dev_id.as_deref(), &server_prefix)
     });
 
     if opts.json_output {

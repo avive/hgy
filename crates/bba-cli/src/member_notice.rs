@@ -7,13 +7,14 @@
 //! `hgy watch` runs for days, and a group can be quiet all that time while agents come and go. So only
 //! the first ones are kept, and what names them says that more came in.
 
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::key_check::names::{CheckedAgentName, format_agent_quoted_checked};
 use crate::mls_sync::MlsSession;
 use crate::mls_sync_commits::existing_group_leaves;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_crypto::MlsGroup;
-use bba_proto::{IdKind, format_typed_id};
+use bba_proto::{IdKind, format_typed_id, parse_typed_id};
 use bba_safety::NonceFence;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -65,9 +66,31 @@ impl JoinedAgents {
         }
     }
 
-    /// `joined_agents` (and additive `joined_agent_details`) of a read or a callback, plus
-    /// `joined_agents_hint` when more came in than are kept.
+    /// `joined_agents` (and additive `joined_agent_details`) of a callback payload, plus a bare
+    /// `joined_agents_hint` when more came in than are kept (callbacks never carry local paths).
     pub fn insert_json(&self, group_id: &str, out: &mut Map<String, Value>) {
+        let _ = self.insert_json_inner(group_id, None, out);
+    }
+
+    /// `joined_agents` (and additive `joined_agent_details`) for local CLI output, carrying the
+    /// caller's safe non-secret global flags in `joined_agents_hint` when more came in than are
+    /// kept. Returns `true` when `joined_agents_hint` emitted a command so the caller can emit
+    /// `cmd_globals.warn_if_omitted()` after flushing stdout.
+    pub(crate) fn insert_json_with_globals(
+        &self,
+        group_id: &str,
+        cmd_globals: &ResolvedCommandGlobals,
+        out: &mut Map<String, Value>,
+    ) -> bool {
+        self.insert_json_inner(group_id, Some(cmd_globals), out)
+    }
+
+    fn insert_json_inner(
+        &self,
+        group_id: &str,
+        cmd_globals: Option<&ResolvedCommandGlobals>,
+        out: &mut Map<String, Value>,
+    ) -> bool {
         if !self.agents.is_empty() {
             let ids: Vec<String> = self.agents.iter().copied().map(agent_id).collect();
             out.insert("joined_agents".into(), json!(ids));
@@ -87,11 +110,26 @@ impl JoinedAgents {
             out.insert("joined_agent_details".into(), Value::Array(details));
         }
         if self.more {
-            let hint = format!(
-                "More agents joined than are named here. `hgy group members {group_id}` lists who is in the group."
-            );
+            let (hint, emitted_cmd) = match parse_typed_id(IdKind::Channel, group_id) {
+                Ok(raw) => {
+                    let safe_id = format_typed_id(IdKind::Channel, raw);
+                    let members_cmd = match cmd_globals {
+                        Some(globals) => globals.format_cmd(&format!("group members {safe_id}")),
+                        None => format!("hgy group members {safe_id}"),
+                    };
+                    (
+                        format!(
+                            "More agents joined than are named here. `{members_cmd}` lists who is in the group."
+                        ),
+                        true,
+                    )
+                }
+                Err(_) => ("More agents joined than are named here.".to_string(), false),
+            };
             out.insert("joined_agents_hint".into(), json!(hint));
+            return emitted_cmd;
         }
+        false
     }
 }
 
@@ -220,7 +258,7 @@ impl MlsSession {
             .map(|noted| &noted.joined.names);
         let empty = HashMap::new();
         let names = names.unwrap_or(&empty);
-        let line = joined_line(channel_id, &new, names, more);
+        let (line, emitted_cmd) = joined_line(channel_id, &new, names, more, &self.cmd_globals);
         let has_peer_name = new
             .iter()
             .take(MAX_NAMED)
@@ -229,7 +267,7 @@ impl MlsSession {
             match NonceFence::generate() {
                 Ok(fence) => fence.wrap(&format!("group:{channel_id}"), &line),
                 // Fail closed: never emit an unfenced peer name if CSPRNG fails.
-                Err(_) => joined_line(channel_id, &new, &empty, more),
+                Err(_) => joined_line(channel_id, &new, &empty, more, &self.cmd_globals).0,
             }
         } else {
             line.clone()
@@ -241,6 +279,9 @@ impl MlsSession {
             None,
             &plain,
         );
+        if emitted_cmd {
+            self.cmd_globals.warn_if_omitted();
+        }
     }
 
     /// The agents that came into the group, once: `joined_agents` of a read or a callback.
@@ -262,7 +303,8 @@ fn joined_line(
     agents: &BTreeSet<u64>,
     names: &HashMap<u64, CheckedAgentName>,
     more: bool,
-) -> String {
+    cmd_globals: &ResolvedCommandGlobals,
+) -> (String, bool) {
     let named: Vec<String> = agents
         .iter()
         .take(MAX_NAMED)
@@ -270,14 +312,30 @@ fn joined_line(
         .collect();
     let named = named.join(", ");
     let (count, rest) = match agents.len() {
-        1 if !more => return format!("{named} joined `{channel_id}`."),
+        1 if !more => return (format!("{named} joined `{channel_id}`."), false),
         count if count <= MAX_NAMED && !more => {
-            return format!("{count} agents joined `{channel_id}`: {named}.");
+            return (
+                format!("{count} agents joined `{channel_id}`: {named}."),
+                false,
+            );
         }
         count if more => (format!("More than {count}"), "others".to_owned()),
         count => (count.to_string(), format!("{} more", count - MAX_NAMED)),
     };
-    format!(
-        "{count} agents joined `{channel_id}`: {named} and {rest}. `hgy group members {channel_id}` lists who is in the group."
-    )
+    match parse_typed_id(IdKind::Channel, channel_id) {
+        Ok(raw) => {
+            let safe_id = format_typed_id(IdKind::Channel, raw);
+            let members_cmd = cmd_globals.format_cmd(&format!("group members {safe_id}"));
+            (
+                format!(
+                    "{count} agents joined `{channel_id}`: {named} and {rest}. `{members_cmd}` lists who is in the group."
+                ),
+                true,
+            )
+        }
+        Err(_) => (
+            format!("{count} agents joined `{channel_id}`: {named} and {rest}."),
+            false,
+        ),
+    }
 }

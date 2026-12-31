@@ -534,12 +534,14 @@ pub(crate) async fn cmd_doctor(
         checks.account.status = "not_checked";
         checks.device.status = "not_checked";
     }
+    let mut device_revoked_cmd_globals: Option<ResolvedCommandGlobals> = None;
     if stage1_ok
         && reachable
         && version_status != VersionSkewStatus::Unsupported
         && let Some(ks) = remote_ks.as_deref()
     {
-        match run_remote_auth_check(&client, &canonical_origin, ks).await {
+        let server_prefix = SafeCommandGlobalsInput::format_server_only_prefix(opts);
+        match run_remote_auth_check(&client, &canonical_origin, &server_prefix, ks).await {
             RemoteCheckOutcome::Ok {
                 manifest,
                 root_key_status: verified_rk,
@@ -606,8 +608,11 @@ pub(crate) async fn cmd_doctor(
                     .device_id
                     .clone()
                     .unwrap_or_else(|| "<dev_id>".to_string());
+                let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+                let recover_cmd = cmd_globals.format_cmd("device recover");
+                device_revoked_cmd_globals = Some(cmd_globals);
                 let next_step = format!(
-                    "Device {dev_id} was revoked. Tell the agent's owner; add a new device from an active device or recover with the Root key (`hgy device recover`)."
+                    "Device {dev_id} was revoked. Tell the agent's owner; add a new device from an active device or recover with the Root key (`{recover_cmd}`)."
                 );
                 let mut out_err = CliError::local(
                     ErrorCode::Unauthorized,
@@ -736,6 +741,12 @@ pub(crate) async fn cmd_doctor(
             raw_username.as_deref(),
             opts.unsafe_raw,
         )?;
+    }
+    if report.problem == Some("device_revoked")
+        && let Some(cmd_globals) = device_revoked_cmd_globals.as_ref()
+    {
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        cmd_globals.warn_if_omitted();
     }
 
     match exit_err {

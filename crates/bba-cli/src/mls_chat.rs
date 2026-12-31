@@ -6718,6 +6718,7 @@ pub(crate) async fn emit_and_finish_mls_read(
         0
     };
 
+    let mut emitted_joined_agents_cmd = false;
     let stdout_ok = if opts.json_output {
         let mut out = json!({
             "group_id": input.channel_id,
@@ -6752,7 +6753,11 @@ pub(crate) async fn emit_and_finish_mls_read(
             map.insert("new_announcements".into(), json!(input.new_announcements));
         }
         if let Some(map) = out.as_object_mut() {
-            input.joined_agents.insert_json(&input.channel_id, map);
+            emitted_joined_agents_cmd = input.joined_agents.insert_json_with_globals(
+                &input.channel_id,
+                &input.cmd_globals,
+                map,
+            );
         }
         if let Some(ref err) = input.sync_error
             && let Some(map) = out.as_object_mut()
@@ -6857,6 +6862,7 @@ pub(crate) async fn emit_and_finish_mls_read(
     };
     if stdout_ok
         && (input.emitted_stderr_command
+            || emitted_joined_agents_cmd
             || (!opts.json_output && input.continue_hint.is_some())
             || input
                 .backlog_limit

@@ -7,6 +7,7 @@
 use crate::blocking_io::load_keystore_async;
 use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_profile_hide::patch_my_profile_with_retry_once;
 use crate::ctx::Ctx;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
@@ -328,11 +329,15 @@ async fn cmd_profile_show(
         let ks = load_keystore_async(&opts.keystore_path, pass).await?;
         ks.ensure_trusted_origin(&opts.server_url)
             .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-        let raw_self = ks.agent_id.clone().ok_or_else(|| {
-            keystore_err(
-                "keystore is not enrolled yet; run `hgy signup` and `hgy verify` (or pass <agt_id|@username>)",
-            )
-        })?;
+        let Some(raw_self) = ks.agent_id.clone() else {
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+            cmd_globals.warn_if_omitted();
+            return Err(keystore_err(format!(
+                "keystore is not enrolled yet; run `{}` and `{}` (or pass <agt_id|@username>)",
+                cmd_globals.format_cmd("signup"),
+                cmd_globals.format_cmd("verify"),
+            )));
+        };
         let id_num = parse_typed_id(IdKind::Agent, raw_self.trim())?;
         format_typed_id(IdKind::Agent, id_num)
     } else {

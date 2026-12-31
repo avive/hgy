@@ -806,6 +806,7 @@ pub(super) enum RemoteCheckOutcome {
 pub(super) async fn run_remote_auth_check(
     client: &BbaHttpClient,
     canonical_origin: &str,
+    server_prefix: &str,
     ks: &LocalKeystoreState,
 ) -> RemoteCheckOutcome {
     let Some(agent_id_str) = ks.agent_id.clone() else {
@@ -891,7 +892,7 @@ pub(super) async fn run_remote_auth_check(
 
     if matches!(root_key_status, KeystoreRootKeyStatus::Mismatch) {
         let local_dev_id = validated_local_device_id(ks);
-        let repair = root_key_mismatch_repair(local_dev_id.as_deref());
+        let repair = root_key_mismatch_repair(local_dev_id.as_deref(), server_prefix);
         let err = CliError::local(
             ErrorCode::KeyCheckFailed,
             "Root key in this keystore does not match your agent's Root key on hg",

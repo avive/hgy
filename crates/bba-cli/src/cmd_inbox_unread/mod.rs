@@ -152,6 +152,18 @@ pub(crate) fn default_max_groups() -> usize {
     DEFAULT_MAX_UNREAD_GROUPS
 }
 
+fn not_enrolled_unread_error(cmd_globals: &ResolvedCommandGlobals) -> CliError {
+    cmd_globals.warn_if_omitted();
+    CliError::local(
+        ErrorCode::Unauthorized,
+        format!(
+            "keystore is not enrolled yet; run `{}` and `{}` first",
+            cmd_globals.format_cmd("signup"),
+            cmd_globals.format_cmd("verify"),
+        ),
+    )
+}
+
 /// Execute `hgy inbox --unread [...]`.
 pub(crate) async fn run_inbox_unread(
     opts: &GlobalOpts,
@@ -163,12 +175,9 @@ pub(crate) async fn run_inbox_unread(
         ));
     }
     let mut ctx = Ctx::open_async(opts).await?;
-    let identity = UnreadStateIdentity::from_opts_and_keystore(opts, &ctx.ks).ok_or_else(|| {
-        CliError::local(
-            ErrorCode::Unauthorized,
-            "keystore is not enrolled yet; run `hgy signup` and `hgy verify` first",
-        )
-    })?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let identity = UnreadStateIdentity::from_opts_and_keystore(opts, &ctx.ks)
+        .ok_or_else(|| not_enrolled_unread_error(&cmd_globals))?;
     let (state_path, loaded) = {
         let (keystore_path, id) = (opts.keystore_path.clone(), identity.clone());
         run_blocking("load unread state", move || {
@@ -188,7 +197,6 @@ pub(crate) async fn run_inbox_unread(
     }
     let mut state = loaded.state;
 
-    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let globals_prefix = cmd_globals.prefix();
 
     let (mut report, mut runtime) = run_unread_scan(
@@ -907,12 +915,9 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
     };
     let pass = require_passphrase_async(opts).await?;
     let ks = load_keystore_async(&opts.keystore_path, pass).await?;
-    let identity = UnreadStateIdentity::from_opts_and_keystore(opts, &ks).ok_or_else(|| {
-        CliError::local(
-            ErrorCode::Unauthorized,
-            "keystore is not enrolled yet; run `hgy signup` and `hgy verify` first",
-        )
-    })?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let identity = UnreadStateIdentity::from_opts_and_keystore(opts, &ks)
+        .ok_or_else(|| not_enrolled_unread_error(&cmd_globals))?;
     opts.inbox_hint_tracker.record_inbox_identity(
         &identity.server_url,
         &identity.agent_id,
@@ -933,7 +938,6 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             "unread state belongs to a different server, agent, or device; refusing to overwrite",
         ));
     }
-    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
 
     #[derive(Default)]
     struct AckPersistOutcome {

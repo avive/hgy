@@ -467,9 +467,15 @@ pub(crate) async fn run_inbox_unread_paid(
     include_all: bool,
 ) -> Result<(), CliError> {
     let mut ctx = Ctx::open_async(opts).await?;
-    let raw_agent = ctx.ks.agent_id.clone().ok_or_else(|| {
-        keystore_err("keystore is not enrolled yet; run `hgy signup` and `hgy verify` first")
-    })?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let Some(raw_agent) = ctx.ks.agent_id.clone() else {
+        cmd_globals.warn_if_omitted();
+        return Err(keystore_err(format!(
+            "keystore is not enrolled yet; run `{}` and `{}` first",
+            cmd_globals.format_cmd("signup"),
+            cmd_globals.format_cmd("verify"),
+        )));
+    };
     let self_agent_id = format_typed_id(
         IdKind::Agent,
         parse_typed_id(IdKind::Agent, raw_agent.trim())?,
@@ -558,7 +564,6 @@ pub(crate) async fn run_inbox_unread_paid(
         }
     }
 
-    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let globals_prefix = cmd_globals.prefix();
 
     for dm in &all_dms {

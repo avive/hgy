@@ -16,6 +16,7 @@
 
 use crate::blocking_io::run_blocking;
 use crate::client::CliError;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::community_grant_join::verify_rejoin_agent_community_grant;
 use crate::ctx::Ctx;
 use crate::group_commit_judge::named;
@@ -458,9 +459,10 @@ pub(crate) fn not_checked_line(channel_id: &str, stream_agent: Option<&str>) -> 
 }
 
 impl JoinedByItself<'_> {
-    pub(crate) fn print(&self) {
+    pub(crate) fn print(&self, cmd_globals: &ResolvedCommandGlobals) {
         let id = self.channel_id;
         let mut line = not_checked_line(id, self.stream_agent);
+        let mut emitted_cmd = false;
         match self.new_here {
             // It has accounted for each of them.
             Some(_) if !self.by_hand => {}
@@ -483,9 +485,16 @@ impl JoinedByItself<'_> {
                     1 => "1 agent".to_owned(),
                     agents => format!("{agents} agents"),
                 };
-                line.push_str(&format!(
-                    " `{id}` has {agents}: `hgy group members {id}` lists them."
-                ));
+                if let Ok(raw) = parse_typed_id(IdKind::Channel, id) {
+                    let safe_id = format_typed_id(IdKind::Channel, raw);
+                    let members_cmd = cmd_globals.format_cmd(&format!("group members {safe_id}"));
+                    line.push_str(&format!(
+                        " `{id}` has {agents}: `{members_cmd}` lists them."
+                    ));
+                    emitted_cmd = true;
+                } else {
+                    line.push_str(&format!(" `{id}` has {agents}."));
+                }
             }
             None => {}
         }
@@ -496,5 +505,8 @@ impl JoinedByItself<'_> {
             None,
             &format!("warning: {line}"),
         );
+        if emitted_cmd {
+            cmd_globals.warn_if_omitted();
+        }
     }
 }

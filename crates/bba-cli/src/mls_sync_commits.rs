@@ -1457,7 +1457,7 @@ impl MlsSession {
                             new_here: new_here.as_ref(),
                             by_hand,
                         }
-                        .print();
+                        .print(&self.cmd_globals);
                     }
                     if !was_already_indexed {
                         self.record_first_join_epoch_best_effort(
