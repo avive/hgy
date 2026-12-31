@@ -206,15 +206,10 @@ pub(super) fn print_commitments(
             h.lit("unread_messages=")
                 .u64(state.unread_messages as u64)
                 .lit(" (not decrypted to preserve keys");
-            if !state.unread_dm_ids.is_empty() {
-                h.lit(": run ");
-                for (idx, dm_id) in state.unread_dm_ids.iter().enumerate() {
-                    if idx > 0 {
-                        h.lit(", ");
-                    }
-                    h.lit("hgy dm read ")
-                        .id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
-                }
+            let mut wrote_any_cmd = false;
+            for dm_id in &state.unread_dm_ids {
+                let before = if wrote_any_cmd { ", " } else { ": run " };
+                wrote_any_cmd |= h.hgy_cmd_with_id(before, "", "dm read ", IdKind::Dm, dm_id, "");
             }
             h.lit(")").finish();
         }

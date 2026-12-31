@@ -784,14 +784,13 @@ fn insert_opening_json(
             return false;
         }
         DmOpening::Locked(info) => {
-            let emitted_cmd = info.status.is_payable_or_paid();
             row.insert("sender_verified".to_string(), json!(info.sender_verified));
             crate::paid_dm_lock::locked_opening_to_json_fields_with_globals(
                 &info,
                 row,
                 globals_prefix,
             );
-            return emitted_cmd;
+            return row.contains_key("next_command");
         }
     };
     row.insert("sender_verified".to_string(), json!(true));
@@ -1246,8 +1245,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 if let Some(DmOpening::Locked(ref info)) = opening
                     && latest.is_none()
                 {
-                    emitted_prefixed_cmd |= info.status.is_payable_or_paid();
-                    crate::paid_dm_lock::push_locked_opening_text(
+                    emitted_prefixed_cmd |= crate::paid_dm_lock::push_locked_opening_text(
                         &mut out,
                         info,
                         &usernames,
@@ -1337,11 +1335,15 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                                 .bool(latest.quarantined);
                         }
                         if dm.updated_at_ms > latest.created_at_ms {
-                            emitted_prefixed_cmd = true;
-                            h.lit(" | newer messages waiting: hgy ")
-                                .safe_cli_globals(globals_prefix)
-                                .lit("dm read ")
-                                .id(IdKind::Dm, PeerFieldLabel::DmId, &dm.dm_id);
+                            h.lit(" | newer messages waiting");
+                            emitted_prefixed_cmd |= h.hgy_cmd_with_id(
+                                ": ",
+                                globals_prefix,
+                                "dm read ",
+                                IdKind::Dm,
+                                &dm.dm_id,
+                                "",
+                            );
                         }
                         h.finish();
                     }
@@ -1366,8 +1368,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     let sender = format_typed_id(IdKind::Agent, held.sender);
                     held.check.push_line(&mut out, &sender);
                 } else if let Some(DmOpening::Locked(info)) = opening {
-                    emitted_prefixed_cmd |= info.status.is_payable_or_paid();
-                    crate::paid_dm_lock::push_locked_opening_text(
+                    emitted_prefixed_cmd |= crate::paid_dm_lock::push_locked_opening_text(
                         &mut out,
                         &info,
                         &usernames,

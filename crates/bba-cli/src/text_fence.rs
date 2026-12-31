@@ -172,6 +172,35 @@ pub fn plain_typed_id(kind: IdKind, raw: &str) -> &str {
     }
 }
 
+fn is_safe_cli_globals_prefix(prefix: &str) -> bool {
+    !prefix.is_empty()
+        && !prefix
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+/// Format a runnable `hgy` command carrying one validated typed ID (`kind`), returning `None`
+/// whenever `raw_id` fails [`is_safe_typed_id`]. Callers omit the command (or fall back to a
+/// parameterless list command) rather than printing `[unsafe_id]` or raw unchecked text.
+#[must_use]
+pub(crate) fn format_hgy_cmd_with_id(
+    globals_prefix: &str,
+    verb: &'static str,
+    kind: IdKind,
+    raw_id: &str,
+    after: &'static str,
+) -> Option<String> {
+    if !is_safe_typed_id(kind, raw_id) {
+        return None;
+    }
+    let safe_globals = if is_safe_cli_globals_prefix(globals_prefix) {
+        globals_prefix
+    } else {
+        ""
+    };
+    Some(format!("hgy {safe_globals}{verb}{raw_id}{after}"))
+}
+
 /// Returns `raw` when it is a safe typed ID of any Hyperground kind ([`is_safe_any_typed_id`]),
 /// or `"[unsafe_id]"`.
 #[must_use]
@@ -714,11 +743,7 @@ impl HeaderLine<'_> {
     /// [`crate::cmd_doctor::SafeCommandGlobalsInput`], containing no peer text). Rejects any
     /// control or line-separator character as defense in depth.
     pub(crate) fn safe_cli_globals(&mut self, prefix: &str) -> &mut Self {
-        if !prefix.is_empty()
-            && !prefix
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-        {
+        if is_safe_cli_globals_prefix(prefix) {
             self.line.push_str(prefix);
         }
         self
@@ -726,13 +751,34 @@ impl HeaderLine<'_> {
 
     /// Append a locally formatted `hgy` command built strictly from the caller's own safe global
     /// flags (`SafeCommandGlobalsInput`) and validated typed IDs (never peer-written text).
-    #[allow(
-        dead_code,
-        reason = "available for pre-validated local command headers"
-    )]
     pub(crate) fn own_command(&mut self, cmd: &str) -> &mut Self {
         self.line.push_str(cmd);
         self
+    }
+
+    /// Append a runnable `hgy` command carrying one typed ID only when `raw_id` passes
+    /// [`is_safe_typed_id`] for `kind` (also under `--unsafe-raw`). When `raw_id` is invalid or
+    /// of the wrong kind, appends nothing — neither `before` nor the command — and returns
+    /// `false`, so no printed command can contain `[unsafe_id]` or raw untrusted text.
+    pub(crate) fn hgy_cmd_with_id(
+        &mut self,
+        before: &'static str,
+        globals_prefix: &str,
+        verb: &'static str,
+        kind: IdKind,
+        raw_id: &str,
+        after: &'static str,
+    ) -> bool {
+        if !is_safe_typed_id(kind, raw_id) {
+            return false;
+        }
+        self.lit(before)
+            .lit("hgy ")
+            .safe_cli_globals(globals_prefix)
+            .lit(verb);
+        self.line.push_str(raw_id);
+        self.lit(after);
+        true
     }
 
     /// Append a typed ID validated against `kind` (`parse_typed_id`). When invalid at column 0
@@ -1270,6 +1316,15 @@ impl HeaderLine<'_> {
             self.out.push_field(lbl, &raw);
         }
     }
+
+    /// Finish like [`Self::finish`], or emit nothing when nothing was appended to this line.
+    pub(crate) fn finish_if_non_empty(&mut self) {
+        if self.line.is_empty() && self.bad.is_empty() {
+            self.finished = true;
+            return;
+        }
+        self.finish();
+    }
 }
 
 impl Drop for HeaderLine<'_> {
@@ -1517,6 +1572,24 @@ impl TextOutputBuilder {
         } else {
             self.push_field(PeerFieldLabel::NextCursor, cursor);
         }
+    }
+
+    /// Emit a standalone header line holding a runnable `hgy` command with one typed ID only when
+    /// `raw_id` passes [`is_safe_typed_id`] for `kind` (also under `--unsafe-raw`). Emits nothing
+    /// when `raw_id` is invalid or of the wrong kind.
+    pub(crate) fn push_hgy_cmd_line_with_id(
+        &mut self,
+        before: &'static str,
+        globals_prefix: &str,
+        verb: &'static str,
+        kind: IdKind,
+        raw_id: &str,
+        after: &'static str,
+    ) -> bool {
+        let mut h = self.header();
+        let emitted = h.hgy_cmd_with_id(before, globals_prefix, verb, kind, raw_id, after);
+        h.finish_if_non_empty();
+        emitted
     }
 
     /// Emit a validated list of typed IDs on one plain line (`{prefix}id1, id2`), emitting EACH

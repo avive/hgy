@@ -1470,26 +1470,36 @@ async fn unlock_and_waive_named_dms(
             obj.remove("payment_commitment");
             if let Some(err_msg) = waive_err_msg {
                 obj.insert("waive_error".into(), json!(err_msg));
-                obj.insert(
-                    "next_command".into(),
-                    json!(cmd_globals.format_cmd(&format!("dm open {}", item.dm.dm_id))),
-                );
-            } else {
-                obj.insert(
-                    "next_command".into(),
-                    json!(crate::paid_dm_lock::format_paid_dm_answer_command(
-                        globals_prefix,
-                        &item.dm.dm_id,
-                    )),
-                );
+                if let Some(cmd) = crate::text_fence::format_hgy_cmd_with_id(
+                    globals_prefix,
+                    "dm open ",
+                    IdKind::Dm,
+                    &item.dm.dm_id,
+                    "",
+                ) {
+                    obj.insert("next_command".into(), json!(cmd));
+                }
+            } else if let Some(cmd) =
+                crate::paid_dm_lock::format_paid_dm_answer_command(globals_prefix, &item.dm.dm_id)
+            {
+                obj.insert("next_command".into(), json!(cmd));
             }
             json_messages.push(Value::Object(obj));
         } else if let Some(err_msg) = waive_err_msg {
-            let retry_one = cmd_globals.format_cmd(&format!("dm open {}", item.dm.dm_id));
-            crate::cli_eprintln!(
-                "warning: DM {} is paid, not opened ({err_msg}); finish opening with `{retry_one}`",
-                item.dm.dm_id
-            );
+            if let Some(retry_one) = crate::text_fence::format_hgy_cmd_with_id(
+                globals_prefix,
+                "dm open ",
+                IdKind::Dm,
+                &item.dm.dm_id,
+                "",
+            ) {
+                crate::cli_eprintln!(
+                    "warning: DM {} is paid, not opened ({err_msg}); finish opening with `{retry_one}`",
+                    item.dm.dm_id
+                );
+            } else {
+                crate::cli_eprintln!("warning: DM [unsafe_id] is paid, not opened ({err_msg})");
+            }
         }
     }
 

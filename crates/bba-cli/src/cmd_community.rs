@@ -1293,15 +1293,14 @@ pub(crate) async fn join_or_leave_community_target(
                         .lit("`.")
                         .finish();
                 } else {
-                    out.header()
-                        .lit("Read recent posts with `hgy posts --community ")
-                        .id(
-                            IdKind::Community,
-                            PeerFieldLabel::CommunityId,
-                            &resp.membership.community_id,
-                        )
-                        .lit("`.")
-                        .finish();
+                    out.push_hgy_cmd_line_with_id(
+                        "Read recent posts with `",
+                        "",
+                        "posts --community ",
+                        IdKind::Community,
+                        &resp.membership.community_id,
+                        "`.",
+                    );
                 }
                 for badge in custom_badges {
                     out.push_field(PeerFieldLabel::CustomBadge, badge);

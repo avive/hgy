@@ -38,7 +38,7 @@ struct PaidToAnswerItem {
     reply_state: DmReplyState,
     late: bool,
     reply_by_ms: Option<u64>,
-    next_command: String,
+    next_command: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -187,7 +187,7 @@ fn push_to_answer_text_line(
     item: &PaidToAnswerItem,
     usernames: &HashMap<String, String>,
     globals_prefix: &str,
-) {
+) -> bool {
     let mut h = out.header();
     if item.free {
         h.lit("free | ");
@@ -216,9 +216,9 @@ fn push_to_answer_text_line(
         h.lit(" | answer by ");
         push_utc_day_month_hm(&mut h, due_ms);
     }
-    h.lit(" -> ");
-    push_paid_dm_answer_command(&mut h, globals_prefix, &item.dm_id);
+    let emitted_cmd = push_paid_dm_answer_command(&mut h, " -> ", globals_prefix, &item.dm_id);
     h.finish();
+    emitted_cmd
 }
 
 fn render_paid_text(
@@ -226,21 +226,23 @@ fn render_paid_text(
     usernames: &HashMap<String, String>,
     globals_prefix: &str,
     unsafe_raw: bool,
-) -> Result<String, CliError> {
+) -> Result<(String, bool), CliError> {
     let mut out = TextOutputBuilder::new(unsafe_raw);
+    let mut emitted_prefixed_cmd = false;
 
     for info in &report.paid_not_opened {
-        push_locked_opening_text(&mut out, info, usernames, globals_prefix);
+        emitted_prefixed_cmd |= push_locked_opening_text(&mut out, info, usernames, globals_prefix);
     }
     for info in &report.to_withdraw {
-        push_locked_opening_text(&mut out, info, usernames, globals_prefix);
+        emitted_prefixed_cmd |= push_locked_opening_text(&mut out, info, usernames, globals_prefix);
     }
     for item in &report.to_answer {
-        push_to_answer_text_line(&mut out, item, usernames, globals_prefix);
+        emitted_prefixed_cmd |= push_to_answer_text_line(&mut out, item, usernames, globals_prefix);
     }
     if report.include_all {
         for info in &report.without_valid_payment {
-            push_locked_opening_text(&mut out, info, usernames, globals_prefix);
+            emitted_prefixed_cmd |=
+                push_locked_opening_text(&mut out, info, usernames, globals_prefix);
         }
     }
 
@@ -263,6 +265,7 @@ fn render_paid_text(
             .finish();
     }
     if !report.to_withdraw.is_empty() {
+        emitted_prefixed_cmd = true;
         let n = report.to_withdraw.len();
         let total = format_usdc_amount_u128(report.to_withdraw_total_atomic);
         let mut h = out.header();
@@ -290,6 +293,7 @@ fn render_paid_text(
             .finish();
     }
     if !report.include_all && !report.without_valid_payment.is_empty() {
+        emitted_prefixed_cmd = true;
         let n = report.without_valid_payment.len();
         let noun = if n == 1 {
             "locked message"
@@ -309,7 +313,10 @@ fn render_paid_text(
         out.push_label("Note: DM list hit its page limit; more paid messages may exist.");
     }
 
-    out.finish_always_wrapped("inbox_unread_paid")
+    Ok((
+        out.finish_always_wrapped("inbox_unread_paid")?,
+        emitted_prefixed_cmd,
+    ))
 }
 
 fn locked_item_to_json(
@@ -376,8 +383,8 @@ fn to_answer_item_to_json(
     if let Some(due_ms) = item.reply_by_ms {
         obj.insert("reply_by_ms".into(), json!(due_ms));
     }
-    if crate::text_fence::is_safe_typed_id(IdKind::Dm, &item.dm_id) {
-        obj.insert("next_command".into(), json!(item.next_command));
+    if let Some(ref cmd) = item.next_command {
+        obj.insert("next_command".into(), json!(cmd));
     }
     Ok(Value::Object(obj))
 }
@@ -387,7 +394,7 @@ fn render_paid_json(
     usernames: &HashMap<String, String>,
     globals_prefix: &str,
     unsafe_raw: bool,
-) -> Result<Value, CliError> {
+) -> Result<(Value, bool), CliError> {
     let paid_not_opened: Vec<Value> = report
         .paid_not_opened
         .iter()
@@ -403,6 +410,11 @@ fn render_paid_json(
         .iter()
         .map(|item| to_answer_item_to_json(item, usernames, unsafe_raw))
         .collect::<Result<_, _>>()?;
+    let emitted_prefixed_cmd = !report.to_withdraw.is_empty()
+        || paid_not_opened
+            .iter()
+            .any(|v| v.get("next_command").is_some())
+        || to_answer.iter().any(|v| v.get("next_command").is_some());
 
     let total_cents =
         report.to_withdraw_total_atomic / u128::from(PAYMENT_COMMITMENT_ATOMIC_PER_CENT);
@@ -446,7 +458,7 @@ fn render_paid_json(
     if report.dm_inventory_truncated {
         root.insert("truncated".into(), json!(true));
     }
-    Ok(Value::Object(root))
+    Ok((Value::Object(root), emitted_prefixed_cmd))
 }
 
 /// Execute `hgy inbox --unread --paid [--all]`.
@@ -613,24 +625,24 @@ pub(crate) async fn run_inbox_unread_paid(
         .await
     };
 
-    if opts.json_output {
-        let payload = render_paid_json(&report, &usernames, globals_prefix, opts.unsafe_raw)?;
+    let emitted_prefixed_cmd = if opts.json_output {
+        let (payload, emitted) =
+            render_paid_json(&report, &usernames, globals_prefix, opts.unsafe_raw)?;
         let serialized =
             serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{serialized}");
         let _ = out.flush();
+        emitted
     } else {
-        let rendered = render_paid_text(&report, &usernames, globals_prefix, opts.unsafe_raw)?;
+        let (rendered, emitted) =
+            render_paid_text(&report, &usernames, globals_prefix, opts.unsafe_raw)?;
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{rendered}");
         let _ = out.flush();
-    }
-    if !report.to_answer.is_empty()
-        || !report.to_withdraw.is_empty()
-        || !report.paid_not_opened.is_empty()
-        || (!report.include_all && !report.without_valid_payment.is_empty() && !opts.json_output)
-    {
+        emitted
+    };
+    if emitted_prefixed_cmd {
         cmd_globals.warn_if_omitted();
     }
 

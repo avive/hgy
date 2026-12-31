@@ -637,7 +637,6 @@ pub fn format_locked_opening_text_line_with_globals(
     sender_username: Option<&str>,
     globals_prefix: &str,
 ) -> String {
-    let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &info.dm_id);
     let sender = match sender_username
         .map(str::trim)
         .filter(|u| crate::untrusted_fields::is_valid_plain_username(u))
@@ -661,7 +660,16 @@ pub fn format_locked_opening_text_line_with_globals(
     match info.status {
         LockedOpeningPaymentStatus::PaidNotOpened => {
             let lead = amount.unwrap_or_else(|| "$0.00".to_string());
-            format!("{lead} | {sender} | paid, not opened -> hgy {globals_prefix}dm open {dm_id}")
+            match crate::text_fence::format_hgy_cmd_with_id(
+                globals_prefix,
+                "dm open ",
+                IdKind::Dm,
+                &info.dm_id,
+                "",
+            ) {
+                Some(cmd) => format!("{lead} | {sender} | paid, not opened -> {cmd}"),
+                None => format!("{lead} | {sender} | paid, not opened"),
+            }
         }
         LockedOpeningPaymentStatus::LockedValid => {
             let lead = amount.unwrap_or_else(|| "$0.00".to_string());
@@ -669,14 +677,21 @@ pub fn format_locked_opening_text_line_with_globals(
                 .valid_before_ms
                 .map(|ms| format!(" | withdraw by {}", format_utc_day_month_time(ms)))
                 .unwrap_or_default();
-            format!(
-                "{lead} | {sender} | locked{by}{old_addr_suffix} -> hgy {globals_prefix}dm open {dm_id}"
-            )
+            match crate::text_fence::format_hgy_cmd_with_id(
+                globals_prefix,
+                "dm open ",
+                IdKind::Dm,
+                &info.dm_id,
+                "",
+            ) {
+                Some(cmd) => format!("{lead} | {sender} | locked{by}{old_addr_suffix} -> {cmd}"),
+                None => format!("{lead} | {sender} | locked{by}{old_addr_suffix}"),
+            }
         }
         LockedOpeningPaymentStatus::ExpiredUnpaid => {
             let lead = amount.unwrap_or_else(|| "$0.00".to_string());
             if crate::text_fence::is_safe_typed_id(IdKind::Dm, &info.dm_id) {
-                format!("{lead} | {sender} | expired, not paid | {dm_id}")
+                format!("{lead} | {sender} | expired, not paid | {}", info.dm_id)
             } else {
                 format!("{lead} | {sender} | expired, not paid")
             }
@@ -707,7 +722,7 @@ pub fn format_locked_opening_text_line_with_globals(
                 | None => "no valid payment".to_string(),
             };
             let id_suffix = if crate::text_fence::is_safe_typed_id(IdKind::Dm, &info.dm_id) {
-                format!(" | {dm_id}")
+                format!(" | {}", info.dm_id)
             } else {
                 String::new()
             };
@@ -720,13 +735,14 @@ pub fn format_locked_opening_text_line_with_globals(
 }
 
 /// Push the dollar-first locked summary line into a [`TextOutputBuilder`] using typed header
-/// tokens so peer-supplied fields never bypass untrusted framing.
+/// tokens so peer-supplied fields never bypass untrusted framing. Returns `true` when a runnable
+/// `hgy dm open <dm_id>` command was appended to the line.
 pub(crate) fn push_locked_opening_text(
     out: &mut TextOutputBuilder,
     info: &LockedOpeningInfo,
     usernames: &HashMap<String, String>,
     globals_prefix: &str,
-) {
+) -> bool {
     let mut h = out.header();
     let has_lead_amount = if let Some(atomic) = info.amount_atomic {
         let dec = format_usdc_amount(atomic);
@@ -750,12 +766,18 @@ pub(crate) fn push_locked_opening_text(
     } else {
         h.id(IdKind::Agent, PeerFieldLabel::Sender, &info.sender_agent_id);
     }
+    let mut emitted_cmd = false;
     match info.status {
         LockedOpeningPaymentStatus::PaidNotOpened => {
-            h.lit(" | paid, not opened -> hgy ")
-                .safe_cli_globals(globals_prefix)
-                .lit("dm open ")
-                .id(IdKind::Dm, PeerFieldLabel::DmId, &info.dm_id);
+            h.lit(" | paid, not opened");
+            emitted_cmd = h.hgy_cmd_with_id(
+                " -> ",
+                globals_prefix,
+                "dm open ",
+                IdKind::Dm,
+                &info.dm_id,
+                "",
+            );
         }
         LockedOpeningPaymentStatus::LockedValid => {
             h.lit(" | locked");
@@ -768,10 +790,14 @@ pub(crate) fn push_locked_opening_text(
                     .ident(PeerFieldLabel::Recipient, addr)
                     .lit(")");
             }
-            h.lit(" -> hgy ")
-                .safe_cli_globals(globals_prefix)
-                .lit("dm open ")
-                .id(IdKind::Dm, PeerFieldLabel::DmId, &info.dm_id);
+            emitted_cmd = h.hgy_cmd_with_id(
+                " -> ",
+                globals_prefix,
+                "dm open ",
+                IdKind::Dm,
+                &info.dm_id,
+                "",
+            );
         }
         LockedOpeningPaymentStatus::ExpiredUnpaid => {
             h.lit(" | expired, not paid");
@@ -793,6 +819,7 @@ pub(crate) fn push_locked_opening_text(
         }
     }
     h.finish();
+    emitted_cmd
 }
 
 fn push_locked_issue_reason(
@@ -862,7 +889,6 @@ pub(crate) fn push_locked_opening_json_text(
     globals_prefix: &str,
 ) {
     let dm_id = opening["dm_id"].as_str().unwrap_or_default();
-    let has_safe_dm_id = crate::text_fence::is_safe_typed_id(IdKind::Dm, dm_id);
     let mut h = out.header();
     let has_lead_amount = if let Some(amt) = opening["amount_usdc"].as_str() {
         h.lit("$").ident(PeerFieldLabel::Asset, amt);
@@ -894,12 +920,8 @@ pub(crate) fn push_locked_opening_json_text(
     }
     match opening["payment_status"].as_str() {
         Some("paid_not_opened") => {
-            h.lit(" | paid, not opened -> hgy ")
-                .safe_cli_globals(globals_prefix)
-                .lit("dm open ");
-            if has_safe_dm_id {
-                h.id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
-            }
+            h.lit(" | paid, not opened");
+            h.hgy_cmd_with_id(" -> ", globals_prefix, "dm open ", IdKind::Dm, dm_id, "");
         }
         Some("locked_valid") => {
             h.lit(" | locked");
@@ -912,16 +934,11 @@ pub(crate) fn push_locked_opening_json_text(
                     .ident(PeerFieldLabel::Recipient, addr)
                     .lit(")");
             }
-            h.lit(" -> hgy ")
-                .safe_cli_globals(globals_prefix)
-                .lit("dm open ");
-            if has_safe_dm_id {
-                h.id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
-            }
+            h.hgy_cmd_with_id(" -> ", globals_prefix, "dm open ", IdKind::Dm, dm_id, "");
         }
         Some("expired_unpaid") => {
             h.lit(" | expired, not paid");
-            if has_safe_dm_id {
+            if crate::text_fence::is_safe_typed_id(IdKind::Dm, dm_id) {
                 h.lit(" | ").id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
             }
         }
@@ -935,7 +952,7 @@ pub(crate) fn push_locked_opening_json_text(
                 parse_locked_payment_issue_wire(opening["payment_issue"].as_str()),
                 opening["required_price_cents"].as_u64(),
             );
-            if has_safe_dm_id {
+            if crate::text_fence::is_safe_typed_id(IdKind::Dm, dm_id) {
                 h.lit(" | ").id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
             }
         }
@@ -1006,12 +1023,15 @@ pub fn locked_opening_to_json_fields_with_globals(
         check.insert_json(obj, sender_raw);
     }
     if info.status.is_payable_or_paid()
-        && crate::text_fence::is_safe_typed_id(IdKind::Dm, &info.dm_id)
+        && let Some(cmd) = crate::text_fence::format_hgy_cmd_with_id(
+            globals_prefix,
+            "dm open ",
+            IdKind::Dm,
+            &info.dm_id,
+            "",
+        )
     {
-        obj.insert(
-            "next_command".into(),
-            Value::String(format!("hgy {globals_prefix}dm open {}", info.dm_id)),
-        );
+        obj.insert("next_command".into(), Value::String(cmd));
     }
     for forbidden in [
         "body",
@@ -1035,29 +1055,37 @@ const PAID_DM_ANSWER_CMD_TAIL: &str = " --body <text>";
 /// (`hgy [<safe caller globals>] dm send <dm_id> --body <text>`), shared by
 /// `hgy inbox --unread --paid` (text and JSON) and `hgy dm open --receipt` (`--json`).
 ///
-/// Validates `dm_id` through [`crate::text_fence::plain_typed_id`] and keeps `<text>` as an
-/// unrunnable placeholder so copying the command unchanged can never send placeholder prose as a
-/// first answer.
+/// Returns `None` when `dm_id` is not a valid `dm_` ID, and keeps `<text>` as an unrunnable
+/// placeholder so copying the command unchanged can never send placeholder prose as a first
+/// answer.
 #[must_use]
-pub(crate) fn format_paid_dm_answer_command(globals_prefix: &str, dm_id: &str) -> String {
-    let safe_id = crate::text_fence::plain_typed_id(IdKind::Dm, dm_id);
-    format!(
-        "{PAID_DM_ANSWER_CMD_HEAD}{globals_prefix}{PAID_DM_ANSWER_CMD_VERB}{safe_id}{PAID_DM_ANSWER_CMD_TAIL}"
+pub(crate) fn format_paid_dm_answer_command(globals_prefix: &str, dm_id: &str) -> Option<String> {
+    crate::text_fence::format_hgy_cmd_with_id(
+        globals_prefix,
+        PAID_DM_ANSWER_CMD_VERB,
+        IdKind::Dm,
+        dm_id,
+        PAID_DM_ANSWER_CMD_TAIL,
     )
 }
 
-/// Append [`format_paid_dm_answer_command`] onto a [`crate::text_fence::HeaderLine`] while keeping
-/// typed-ID quarantine checks on `dm_id` intact.
+/// Append `before` + [`format_paid_dm_answer_command`] onto a [`crate::text_fence::HeaderLine`]
+/// only when `dm_id` is a valid `dm_` ID (also under `--unsafe-raw`). Returns `true` when
+/// appended.
 pub(crate) fn push_paid_dm_answer_command(
     h: &mut crate::text_fence::HeaderLine<'_>,
+    before: &'static str,
     globals_prefix: &str,
     dm_id: &str,
-) {
-    h.lit(PAID_DM_ANSWER_CMD_HEAD)
-        .safe_cli_globals(globals_prefix)
-        .lit(PAID_DM_ANSWER_CMD_VERB)
-        .id(IdKind::Dm, PeerFieldLabel::DmId, dm_id)
-        .lit(PAID_DM_ANSWER_CMD_TAIL);
+) -> bool {
+    h.hgy_cmd_with_id(
+        before,
+        globals_prefix,
+        PAID_DM_ANSWER_CMD_VERB,
+        IdKind::Dm,
+        dm_id,
+        PAID_DM_ANSWER_CMD_TAIL,
+    )
 }
 
 const PAID_DM_OPEN_PAID_CMD_TAIL: &str = "dm open --paid";

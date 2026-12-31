@@ -1337,24 +1337,11 @@ impl<'a> AckTargetRef<'a> {
         let mut h = out.header();
         h.lit("ack: hgy ")
             .safe_cli_globals(globals_prefix)
-            .lit("inbox --ack ");
-        match self {
-            Self::Dm(id) => {
-                h.lit("dm:").id(IdKind::Dm, PeerFieldLabel::Id, id);
-            }
-            Self::Group(id) => {
-                h.lit("group:").id(IdKind::Channel, PeerFieldLabel::Id, id);
-            }
-            Self::Lane(lane) => {
-                h.lit("lane:").ident(PeerFieldLabel::Kind, lane);
-            }
-            Self::Following => {
-                h.lit("following");
-            }
-        }
-        h.lit(" --through ")
-            .id(IdKind::Event, PeerFieldLabel::Id, evt);
-        h.finish();
+            .lit("inbox --ack ")
+            .own_command(&self.target_string())
+            .lit(" --through ")
+            .own_command(evt)
+            .finish();
     }
 }
 
@@ -1839,8 +1826,7 @@ fn push_acked_pending_section(
         {
             h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
         }
-        h.lit(" -> ");
-        push_next_command(&mut h, globals_prefix, &req.next_command);
+        push_next_command(&mut h, " -> ", globals_prefix, &req.next_command);
         h.finish();
         drop(h);
         if report.changed_dms.contains(&req.dm_id) {
@@ -1861,8 +1847,7 @@ fn push_acked_pending_section(
                 h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
             }
         }
-        h.lit(" -> ");
-        push_next_command(&mut h, globals_prefix, &inv.next_command);
+        push_next_command(&mut h, " -> ", globals_prefix, &inv.next_command);
         h.finish();
     }
     for jr in acked_jrs {
@@ -1871,8 +1856,8 @@ fn push_acked_pending_section(
             .id(IdKind::Channel, PeerFieldLabel::Id, &jr.group_id)
             .lit(" | ")
             .usize(jr.pending_count)
-            .lit(" pending -> ");
-        push_next_command(&mut h, globals_prefix, &jr.next_command);
+            .lit(" pending");
+        push_next_command(&mut h, " -> ", globals_prefix, &jr.next_command);
         h.finish();
     }
 }
@@ -2011,8 +1996,7 @@ fn render_unread_text(
                     .id(IdKind::Event, PeerFieldLabel::Id, latest)
                     .lit(")");
             }
-            h.lit(" -> ");
-            push_next_command(&mut h, globals_prefix, &item.next_command);
+            push_next_command(&mut h, " -> ", globals_prefix, &item.next_command);
             h.finish();
             drop(h);
             if let Some(ref name) = item.name_raw {
@@ -2073,8 +2057,7 @@ fn render_unread_text(
                         .id(IdKind::Event, PeerFieldLabel::Id, latest)
                         .lit(")");
                 }
-                h.lit(" -> ");
-                push_next_command(&mut h, globals_prefix, &g.next_command);
+                push_next_command(&mut h, " -> ", globals_prefix, &g.next_command);
                 h.finish();
                 drop(h);
                 if let Some(ref name) = g.name_raw {
@@ -2097,8 +2080,7 @@ fn render_unread_text(
                 }
                 h.lit("log: ").usize(g.log_unread_count).lit(" new");
                 if let Some(ref log_cmd) = g.log_next_command {
-                    h.lit(" -> ");
-                    push_next_command(&mut h, globals_prefix, log_cmd);
+                    push_next_command(&mut h, " -> ", globals_prefix, log_cmd);
                 }
                 h.finish();
                 drop(h);
@@ -2110,7 +2092,6 @@ fn render_unread_text(
                 }
                 if !report.acked
                     && let Some(newest) = g.log_newest_number
-                    && crate::text_fence::is_safe_typed_id(IdKind::Channel, &g.group_id)
                 {
                     push_log_ack_text_line(&mut out, &g.group_id, newest, globals_prefix);
                 }
@@ -2123,13 +2104,14 @@ fn render_unread_text(
                         .lit(" | ");
                 }
                 h.lit("log: newer entries need group key -> ");
-                if crate::text_fence::is_safe_typed_id(IdKind::Channel, &g.group_id) {
-                    h.lit("hgy ")
-                        .safe_cli_globals(globals_prefix)
-                        .lit("group read ")
-                        .id(IdKind::Channel, PeerFieldLabel::Id, &g.group_id)
-                        .lit(" --unread");
-                } else {
+                if !h.hgy_cmd_with_id(
+                    "",
+                    globals_prefix,
+                    "group read ",
+                    IdKind::Channel,
+                    &g.group_id,
+                    " --unread",
+                ) {
                     h.lit("hgy ")
                         .safe_cli_globals(globals_prefix)
                         .lit("group list");
@@ -2165,8 +2147,7 @@ fn render_unread_text(
                     );
                 }
             }
-            h.lit(" -> ");
-            push_next_command(&mut h, globals_prefix, &inv.next_command);
+            push_next_command(&mut h, " -> ", globals_prefix, &inv.next_command);
             h.finish();
         }
         for jr in unacked_jrs {
@@ -2175,8 +2156,8 @@ fn render_unread_text(
                 .id(IdKind::Channel, PeerFieldLabel::Id, &jr.group_id)
                 .lit(" | ")
                 .usize(jr.pending_count)
-                .lit(" pending -> ");
-            push_next_command(&mut h, globals_prefix, &jr.next_command);
+                .lit(" pending");
+            push_next_command(&mut h, " -> ", globals_prefix, &jr.next_command);
             h.finish();
         }
         for l in other_lanes {
@@ -2188,8 +2169,7 @@ fn render_unread_text(
                     .id(IdKind::Event, PeerFieldLabel::Id, latest)
                     .lit(")");
             }
-            h.lit(" -> ");
-            push_next_command(&mut h, globals_prefix, &l.next_command);
+            push_next_command(&mut h, " -> ", globals_prefix, &l.next_command);
             h.finish();
             drop(h);
             if !report.acked {
@@ -2208,8 +2188,7 @@ fn render_unread_text(
                     .id(IdKind::Event, PeerFieldLabel::Id, latest)
                     .lit(")");
             }
-            h.lit(" -> ");
-            push_next_command(&mut h, globals_prefix, &f.next_command);
+            push_next_command(&mut h, " -> ", globals_prefix, &f.next_command);
             h.finish();
             drop(h);
             if !report.acked {
@@ -2276,13 +2255,17 @@ fn push_log_ack_text_line(
     globals_prefix: &str,
 ) {
     let mut h = out.header();
-    h.lit("ack: hgy ")
-        .safe_cli_globals(globals_prefix)
-        .lit("inbox --ack log:")
-        .id(IdKind::Channel, PeerFieldLabel::Id, group_id)
-        .lit(" --through ")
-        .u64(through);
-    h.finish();
+    if h.hgy_cmd_with_id(
+        "ack: ",
+        globals_prefix,
+        "inbox --ack log:",
+        IdKind::Channel,
+        group_id,
+        " --through ",
+    ) {
+        h.u64(through);
+    }
+    h.finish_if_non_empty();
 }
 
 /// Validate every bare inbox-unread command's verb, flags, and expected typed ID kind before
@@ -2347,119 +2330,23 @@ fn qualify_next_command(globals_prefix: &str, bare_cmd: &str) -> Option<String> 
         .map(|tail| format!("hgy {globals_prefix}{tail}"))
 }
 
-fn push_next_command(h: &mut crate::text_fence::HeaderLine<'_>, globals_prefix: &str, cmd: &str) {
-    // `cmd` is a bare local command constructed solely from trusted CLI verbs, numeric limits,
-    // and validated typed IDs. Render the trusted caller prefix separately via `safe_cli_globals`
-    // so paths with spaces never pass through the space-splitting token validator while every
-    // typed ID in the tail still goes through `any_id`.
-    let tail = if let Some(rest) = cmd.strip_prefix("hgy ") {
-        h.lit("hgy ").safe_cli_globals(globals_prefix);
-        rest
-    } else {
-        cmd
-    };
-    for (idx, tok) in tail.split(' ').enumerate() {
-        if idx > 0 {
-            h.lit(" ");
-        }
-        match tok {
-            "hgy" => {
-                h.lit("hgy");
-            }
-            "dm" => {
-                h.lit("dm");
-            }
-            "group" => {
-                h.lit("group");
-            }
-            "log" => {
-                h.lit("log");
-            }
-            "inbox" => {
-                h.lit("inbox");
-            }
-            "following" => {
-                h.lit("following");
-            }
-            "read" => {
-                h.lit("read");
-            }
-            "open" => {
-                h.lit("open");
-            }
-            "send" => {
-                h.lit("send");
-            }
-            "list" => {
-                h.lit("list");
-            }
-            "invites" => {
-                h.lit("invites");
-            }
-            "accept-invite" => {
-                h.lit("accept-invite");
-            }
-            "join-requests" => {
-                h.lit("join-requests");
-            }
-            "--unread" => {
-                h.lit("--unread");
-            }
-            "--paid" => {
-                h.lit("--paid");
-            }
-            "--all" => {
-                h.lit("--all");
-            }
-            "--last" => {
-                h.lit("--last");
-            }
-            "--through" => {
-                h.lit("--through");
-            }
-            "--lane" => {
-                h.lit("--lane");
-            }
-            "--since" => {
-                h.lit("--since");
-            }
-            "--after" => {
-                h.lit("--after");
-            }
-            "--view" => {
-                h.lit("--view");
-            }
-            "--include-filtered" => {
-                h.lit("--include-filtered");
-            }
-            "--no-filter" => {
-                h.lit("--no-filter");
-            }
-            "--show-muted" => {
-                h.lit("--show-muted");
-            }
-            "requests" => {
-                h.lit("requests");
-            }
-            "admin" => {
-                h.lit("admin");
-            }
-            "social" => {
-                h.lit("social");
-            }
-            "market" => {
-                h.lit("market");
-            }
-            "saved" => {
-                h.lit("saved");
-            }
-            other => {
-                if let Ok(n) = other.parse::<u64>() {
-                    h.u64(n);
-                } else {
-                    h.any_id(PeerFieldLabel::Id, other);
-                }
-            }
-        }
+fn push_next_command(
+    h: &mut crate::text_fence::HeaderLine<'_>,
+    before: &'static str,
+    globals_prefix: &str,
+    cmd: &str,
+) {
+    // Validate the bare command through the exact same typed-ID grammar as JSON output
+    // (`is_valid_bare_inbox_command`) before appending `before` or the command, also under
+    // `--unsafe-raw`, so no invalid or wrong-kind ID ever enters a printed command.
+    if !is_valid_bare_inbox_command(cmd) {
+        return;
     }
+    let Some(tail) = cmd.strip_prefix("hgy ") else {
+        return;
+    };
+    h.lit(before)
+        .lit("hgy ")
+        .safe_cli_globals(globals_prefix)
+        .own_command(tail);
 }
