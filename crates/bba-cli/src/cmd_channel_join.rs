@@ -5,6 +5,7 @@
 use crate::cli_app::{next_guarded_option_value, sign_request_with_device};
 use crate::client::{ApiRequest, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_channel::set_channel_arg;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_social_stream::own_stream;
 use crate::ctx::Ctx;
 use crate::group_add::{AddAfterRequest, NextUpkeep, with_wait_hint};
@@ -241,6 +242,7 @@ pub(crate) async fn cmd_channel_join_request(
             "/v1/groups/{}/directory?mode=facts_only&with=statements",
             percent_encode(&channel)
         );
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
         let dir: GroupDirectoryCardDto = ctx
             .client()
             .send(&ApiRequest::get(&dir_path).headers(&extra_headers), None)
@@ -255,9 +257,11 @@ pub(crate) async fn cmd_channel_join_request(
                     e.body.message
                 );
                 if e.body.code == ErrorCode::NotFound {
-                    e.body.hint = Some(
-                        "for a followers-only stream, run `hgy social stream join <@owner> --note \"...\"`".to_string(),
-                    );
+                    cmd_globals.warn_if_omitted();
+                    e.body.hint = Some(format!(
+                        "for a followers-only stream, run `{}`",
+                        cmd_globals.format_cmd("social stream join <@owner> --note \"...\"")
+                    ));
                 }
                 e
             })?;

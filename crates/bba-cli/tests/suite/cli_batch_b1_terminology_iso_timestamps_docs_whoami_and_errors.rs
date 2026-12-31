@@ -591,6 +591,11 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
         ks_root_path.display(),
         pass_file.display(),
     );
+    let expected_state_put = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {} state put bookmarks --value <text>",
+        ks_root_path.display(),
+        pass_file.display(),
+    );
     for (args, expected_plain_exit, expected_phrase, expected_extra, forbidden_phrase) in [
         (
             &["webhook", "get"][..],
@@ -656,12 +661,17 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
 
     // 4b. Items 12 & 16: other NOT_FOUND exit 5 plain-text guidance (strictly 1 JSON error on
     //     stderr) and untouched `--json` mode (empty stdout, strictly 1 JSON error on stderr).
-    let not_found_cases: [(&[&str], &str); 2] = [
+    let not_found_cases: [(&[&str], &str); 3] = [
         (
             &["social", "stream", "read", "@tomg"],
             expected_stream_enable.as_str(),
         ),
-        (&["state", "get", "mutes"], "hgy state put mutes"),
+        (&["state", "get", "bookmarks"], expected_state_put.as_str()),
+        // `state put mutes` is refused, so its own commands are named.
+        (
+            &["state", "get", "mutes"],
+            "slot `mutes`: use `hgy mute`, `hgy unmute`, or `hgy inbox filter`",
+        ),
     ];
     for (args, expected_hint) in not_found_cases {
         let out_txt = hgy_root.output(args).await?;

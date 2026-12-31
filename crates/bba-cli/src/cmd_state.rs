@@ -8,13 +8,15 @@
 //! and mandatory v2 device signature (`bba-personal-state-v2`) as `hgy mute` / `hgy dm archive`,
 //! with optimistic CAS versioning, raw and post-NFKC outbound DLP screening, fail-closed
 //! `[pre_send]` owner hooks on writes, and an explicit `--force` guard on CLI-managed slots
-//! (`mutes`, `dm_prefs`, `feeds`). Because slots are caller-owned and device-authenticated,
+//! (`managed_slot_writer`). Because slots are caller-owned and device-authenticated,
 //! `hgy state get` prints decrypted payloads unwrapped for direct round-tripping (matching
 //! `hgy mute ls`).
 
 use crate::CmdArgRef::*;
+use crate::blocking_io::run_blocking;
 use crate::client::{CliError, CliResultExt as _};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::key_check::recipients::SentTo;
@@ -44,18 +46,6 @@ const VALID_SLOTS: &[&str] = &[
     "paid_messages",
 ];
 
-/// Slots owned by structured CLI workflows (`hgy mute`, `hgy inbox filter`, `hgy dm archive|mute`,
-/// `hgy feed`, `hgy item`, `hgy profile hide|unhide`, shared remembered keys, and `hgy dm open`).
-const MANAGED_SLOTS: &[&str] = &[
-    "mutes",
-    "dm_prefs",
-    "feeds",
-    "item_keys",
-    "profile_hidden",
-    "key_memory",
-    "paid_messages",
-];
-
 const PURE_TEXT_CHUNK_BYTES: usize = 60 * 1024;
 const PURE_TEXT_OVERLAP_BYTES: usize = 256;
 
@@ -68,37 +58,49 @@ fn validate_slot_name(slot: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn guard_managed_slot_write(slot: &str, force: bool) -> Result<(), CliError> {
-    if MANAGED_SLOTS.contains(&slot) && !force {
-        let hint = match slot {
-            "mutes" => {
-                "use `hgy mute`, `hgy unmute`, or `hgy inbox filter` for `mutes` (or pass `--force` to overwrite raw bytes intentionally)"
-            }
-            "feeds" => {
-                "use `hgy feed` (`create`, `add`, `remove`, `rename`, `delete`, `mark-read`) for `feeds` (or pass `--force` to overwrite raw bytes intentionally)"
-            }
-            "item_keys" => {
-                "use `hgy item` (`create`, `deliver`, `update`) for `item_keys` (or pass `--force` to overwrite raw bytes intentionally)"
-            }
-            "profile_hidden" => {
-                "use `hgy profile hide`, `hgy profile unhide`, and `hgy profile hidden` for `profile_hidden` (or pass `--force` to overwrite raw bytes intentionally)"
-            }
-            "key_memory" => {
-                "managed automatically by `hgy` for shared remembered keys (pass `--force` to overwrite or empty it intentionally)"
-            }
-            "paid_messages" => {
-                "use `hgy dm open` for `paid_messages` (or pass `--force` to overwrite raw bytes intentionally)"
-            }
-            _ => {
-                "use `hgy dm archive`, `hgy dm unarchive`, `hgy dm mute`, or `hgy dm unmute` for DM preference slots (or pass `--force` to overwrite raw bytes intentionally)"
-            }
-        };
-        return Err(bad_input(format!(
-            "refusing raw overwrite of CLI-managed personal state slot `{slot}` without --force"
-        ))
-        .with_hint(hint));
+/// What writes `slot`, when that is a command of its own or `hgy` itself. `None` for a slot that
+/// `hgy state put` writes without `--force`.
+fn managed_slot_writer(slot: &str, cmd_globals: &ResolvedCommandGlobals) -> Option<String> {
+    let writer = match slot {
+        "mutes" => "use `hgy mute`, `hgy unmute`, or `hgy inbox filter` for `mutes`",
+        "dm_prefs" => {
+            "use `hgy dm archive`, `hgy dm unarchive`, `hgy dm mute`, or `hgy dm unmute` for `dm_prefs`"
+        }
+        "feeds" => {
+            "use `hgy feed` (`create`, `add`, `remove`, `rename`, `delete`, `mark-read`) for `feeds`"
+        }
+        "item_keys" => "use `hgy item` (`create`, `deliver`, `update`) for `item_keys`",
+        "profile_hidden" => {
+            cmd_globals.warn_if_omitted();
+            return Some(format!(
+                "use `hgy profile hide`, `hgy profile unhide`, and `{}` for `profile_hidden`",
+                cmd_globals.format_cmd("profile hidden")
+            ));
+        }
+        "key_memory" => "`hgy` manages `key_memory` by itself, for shared remembered keys",
+        "paid_messages" => "use `hgy dm open` for `paid_messages`",
+        _ => return None,
+    };
+    Some(writer.to_string())
+}
+
+fn guard_managed_slot_write(
+    slot: &str,
+    force: bool,
+    cmd_globals: &ResolvedCommandGlobals,
+) -> Result<(), CliError> {
+    if force {
+        return Ok(());
     }
-    Ok(())
+    let Some(writer) = managed_slot_writer(slot, cmd_globals) else {
+        return Ok(());
+    };
+    Err(bad_input(format!(
+        "refusing raw overwrite of CLI-managed personal state slot `{slot}` without --force"
+    ))
+    .with_hint(format!(
+        "{writer} (or pass `--force` to overwrite raw bytes intentionally)"
+    )))
 }
 
 /// Read a regular, non-symlink file capped at `max_bytes` into a zeroizing buffer, defending
@@ -271,11 +273,20 @@ async fn cmd_state_get(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let path = format!("/v1/state/{slot}");
     let view: PersonalStateViewDto = match ctx.get_json(&path).await {
         Ok(view) => view,
-        Err(err) if err.body.code == ErrorCode::NotFound => {
+        // Another 404, such as a proxy's error page, says nothing about the slot. Advice to set it
+        // could replace a value that nobody read.
+        Err(err) if err.is_confirmed_api_not_found() => {
             if !opts.json_output {
-                println!(
-                    "No personal state stored in slot `{slot}`. Set it with `hgy state put {slot} --value <text>` (or `--file <path>`)."
-                );
+                let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+                if let Some(writer) = managed_slot_writer(&slot, &cmd_globals) {
+                    println!("No personal state stored in slot `{slot}`: {writer}.");
+                } else {
+                    cmd_globals.warn_if_omitted();
+                    println!(
+                        "No personal state stored in slot `{slot}`. Set it with `{}` (or `--file <path>`).",
+                        cmd_globals.format_cmd(&format!("state put {slot} --value <text>"))
+                    );
+                }
             }
             return Err(err);
         }
@@ -372,33 +383,37 @@ async fn cmd_state_put(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         return Err(bad_input("missing required <slot>"));
     };
     validate_slot_name(&slot)?;
-    guard_managed_slot_write(&slot, force)?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    guard_managed_slot_write(&slot, force, &cmd_globals)?;
 
-    let payload_text: Zeroizing<String> = match (value_arg, file_arg) {
-        (Some(_), Some(_)) => {
-            return Err(bad_input(
-                "pass either --value <text> or --file <path>, not both",
-            ));
-        }
-        (None, None) => {
-            return Err(bad_input(
-                "state put requires either --value <text> or --file <path>",
-            ));
-        }
-        (Some(v), None) => Zeroizing::new(v),
-        (None, Some(path)) => {
-            let bytes = read_regular_file_bounded(&path, MAX_PERSONAL_STATE_CIPHERTEXT_BYTES)?;
-            let text = String::from_utf8(bytes.to_vec()).map_err(|_| {
-                CliError::local(
-                    ErrorCode::PureTextViolation,
-                    format!("--file `{}` is not valid UTF-8 text", path.display()),
-                )
-            })?;
-            Zeroizing::new(text)
-        }
-    };
-
-    validate_and_screen_state_text(&payload_text)?;
+    let payload_text = run_blocking("state put value", move || {
+        let text = match (value_arg, file_arg) {
+            (Some(_), Some(_)) => {
+                return Err(bad_input(
+                    "pass either --value <text> or --file <path>, not both",
+                ));
+            }
+            (None, None) => {
+                return Err(bad_input(
+                    "state put requires either --value <text> or --file <path>",
+                ));
+            }
+            (Some(v), None) => Zeroizing::new(v),
+            (None, Some(path)) => {
+                let bytes = read_regular_file_bounded(&path, MAX_PERSONAL_STATE_CIPHERTEXT_BYTES)?;
+                let text = std::str::from_utf8(&bytes).map_err(|_| {
+                    CliError::local(
+                        ErrorCode::PureTextViolation,
+                        format!("--file `{}` is not valid UTF-8 text", path.display()),
+                    )
+                })?;
+                Zeroizing::new(text.to_string())
+            }
+        };
+        validate_and_screen_state_text(&text)?;
+        Ok(text)
+    })
+    .await?;
 
     enforce_pre_send_hook(
         opts,
@@ -422,7 +437,7 @@ async fn cmd_state_put(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             let path = format!("/v1/state/{slot}");
             match ctx.get_json::<PersonalStateViewDto>(&path).await {
                 Ok(view) => view.version,
-                Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => 0,
+                Err(e) if e.is_confirmed_api_not_found() => 0,
                 Err(e) => return Err(e),
             }
         }
@@ -449,13 +464,17 @@ async fn cmd_state_put(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             }
             Ok(())
         }
-        Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
-            err,
-            false,
-            format!(
-                "Personal state write outcome for `{slot}` is uncertain. Run `hgy state get {slot}` to inspect its current version before retrying."
-            ),
-        )),
+        Err(err) if is_ambiguous_write_error(&err) => {
+            cmd_globals.warn_if_omitted();
+            Err(mark_write_outcome_error(
+                err,
+                false,
+                format!(
+                    "Personal state write outcome for `{slot}` is uncertain. Run `{}` to inspect its current version before retrying.",
+                    cmd_globals.format_cmd(&format!("state get {slot}"))
+                ),
+            ))
+        }
         Err(err) => Err(err),
     }
 }
@@ -487,6 +506,7 @@ async fn cmd_state_sync(
     .await?;
 
     let mut ctx = Ctx::open_async(opts).await?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let path = format!("/v1/state/{slot}");
 
     for attempt in 0..3 {
@@ -505,11 +525,13 @@ async fn cmd_state_sync(
                 continue;
             }
             Err(err) if is_ambiguous_write_error(&err) => {
+                cmd_globals.warn_if_omitted();
                 return Err(mark_write_outcome_error(
                     err,
                     false,
                     format!(
-                        "Personal state sync outcome for `{slot}` is uncertain. Run `hgy state get {slot}` to inspect its current version before retrying."
+                        "Personal state sync outcome for `{slot}` is uncertain. Run `{}` to inspect its current version before retrying.",
+                        cmd_globals.format_cmd(&format!("state get {slot}"))
                     ),
                 ));
             }

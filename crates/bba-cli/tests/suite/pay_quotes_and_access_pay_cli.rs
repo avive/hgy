@@ -962,9 +962,14 @@ async fn hgy_social_stream_join_agt_id_with_payment_proof_uses_proof_only_receip
     let enable_err: ApiErrorBody = serde_json::from_slice(&out_enable.stderr)?;
     assert_eq!(enable_err.code, ErrorCode::InvalidInput);
     assert_eq!(enable_err.hint.as_deref(), Some("price_required"));
+    let price_cmd = format!(
+        "`hgy --server {server_url} --keystore {} --passphrase-file {} group price <group_id> --subscription",
+        ks_path.display(),
+        pass_file.display()
+    );
     assert!(
-        enable_err.message.contains("hgy group price"),
-        "expected hgy group price guidance: {}",
+        enable_err.message.contains(&price_cmd),
+        "expected `{price_cmd}` guidance: {}",
         enable_err.message
     );
     assert!(

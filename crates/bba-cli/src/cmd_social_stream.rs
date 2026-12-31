@@ -157,9 +157,15 @@ async fn cmd_stream_configure(
         return Err(bad_input("--clear-ttl cannot be combined with --ttl-ms"));
     }
     if bootstrap_mls && policy_opt == Some(ToFollowersAdmissionPolicy::PaidSubscription) {
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+        cmd_globals.warn_if_omitted();
         return Err(CliError::local(
             ErrorCode::InvalidInput,
-            "followers-only streams start free (open or approval_required); enable the stream first, then set a subscription price with `hgy group price <group_id> --subscription <cents> --period-days <days>`",
+            format!(
+                "followers-only streams start free (open or approval_required); enable the stream first, then set a subscription price with `{}`",
+                cmd_globals
+                    .format_cmd("group price <group_id> --subscription <cents> --period-days <days>")
+            ),
         )
         .with_hint("price_required"));
     }

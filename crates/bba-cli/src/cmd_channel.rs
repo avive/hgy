@@ -1128,9 +1128,12 @@ async fn cmd_channel_update(
             || create_invite_expires_ms.is_some()
             || revoke_invite_link_id.is_some();
         if has_other_update_flags {
-            return Err(bad_input(
-                "cannot combine --log-entry-chars with other group update flags; run `hgy group update <grp_id> --log-entry-chars <100..=1000>` on its own",
-            ));
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+            cmd_globals.warn_if_omitted();
+            return Err(bad_input(format!(
+                "cannot combine --log-entry-chars with other group update flags; run `{}` on its own",
+                cmd_globals.format_cmd("group update <grp_id> --log-entry-chars <100..=1000>")
+            )));
         }
         return crate::cmd_group_log_admin::run_group_log_settings_update(
             opts,

@@ -9,6 +9,7 @@
 
 use crate::client::CliError;
 use crate::cmd_channel::set_channel_arg;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_keys::read_remembered_keys_summary;
 use crate::community_grant_join::community_rule_joining_line;
 use crate::ctx::Ctx;
@@ -246,6 +247,7 @@ pub(crate) async fn cmd_group_members(
     let (_, group_id) = parse_cli_id_arg(IdKind::Channel, &group_id)?;
 
     let mut ctx = Ctx::open_async(opts).await?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     // Before the session opens: it puts an empty file in the place of a damaged one, and then nobody
     // would be confirmed and remembered names could not be checked.
     let remembered = read_remembered_keys_summary(ctx.opts, &ctx.ks, ctx.passphrase).await;
@@ -255,11 +257,15 @@ pub(crate) async fn cmd_group_members(
         .await?
         .filter(|group| group.is_active())
     else {
+        cmd_globals.warn_if_omitted();
         return Err(CliError::local(
             ErrorCode::NotFound,
             format!("this device is not in the group `{group_id}`"),
         )
-        .with_hint(format!("join it with `hgy group join {group_id}`")));
+        .with_hint(format!(
+            "join it with `{}`",
+            cmd_globals.format_cmd(&format!("group join {group_id}"))
+        )));
     };
     let epoch = group.epoch().as_u64();
     let leaves: HashMap<_, _> = leaves_in(&group).collect();
@@ -367,9 +373,13 @@ pub(crate) async fn cmd_group_members(
         // No command of this device applies them in a group that it doesn't follow.
         _ if stopped.is_some() => {}
         Some(false) => {}
-        Some(true) => out.push_own_line(&format!(
-            "Newer changes of the group wait. Run `hgy group read {group_id}`, then this command again."
-        )),
+        Some(true) => {
+            cmd_globals.warn_if_omitted();
+            let read = cmd_globals.format_cmd(&format!("group read {group_id}"));
+            out.push_own_line(&format!(
+                "Newer changes of the group wait. Run `{read}`, then this command again."
+            ));
+        }
         None => out.push_own_line("hg didn't say whether newer changes of the group wait."),
     }
     for member in &members {
