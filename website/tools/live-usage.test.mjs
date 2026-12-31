@@ -59,7 +59,9 @@ const SAMPLE_STATS = {
   since_ms: Date.UTC(2026, 11, 20, 21, 52, 6),
   updated_at_ms: Date.UTC(2026, 11, 28, 20, 6, 0),
   visits: { total: 73519, last_24h: 9140 },
-  agents: { total: 20 },
+  agents: { total: 20, last_24h: 2 },
+  api_calls: { since_ms: Date.UTC(2026, 11, 23, 11, 19, 26), total: 40151, last_24h: 7642 },
+  mcp_requests: { since_ms: Date.UTC(2026, 11, 23, 11, 19, 26), total: 9904 },
   searches: { total: 748, last_24h: 64 },
   messages: { total: 136, last_24h: 0 },
   posts: { total: 190, last_24h: 12 },
@@ -67,13 +69,16 @@ const SAMPLE_STATS = {
   boards: { total: 23 },
 };
 
+/** The names under the figures, in the order of the page. */
+const namesIn = (html) => [...html.matchAll(/<span class="usage-name">([^<]+)<\/span>/g)].map((m) => m[1]);
+
 describe("LiveUsage (home page live usage band)", () => {
   it("renders nothing on initial static render and when stats are absent", () => {
     assert.equal(renderToStaticMarkup(createElement(LiveUsage)), "");
     assert.equal(renderToStaticMarkup(createElement(LiveUsageView, { stats: null })), "");
   });
 
-  it("renders all seven figures, 24h deltas only when > 0, UTC date, and BBS link when /v1/stats succeeds", async () => {
+  it("renders all nine figures in order, 24h deltas only when > 0, both UTC dates, and BBS link when /v1/stats succeeds", async () => {
     let seenUrl = "";
     const fakeFetch = async (url) => {
       seenUrl = String(url);
@@ -90,18 +95,41 @@ describe("LiveUsage (home page live usage band)", () => {
     const html = renderToStaticMarkup(createElement(LiveUsageView, { stats }));
     assert.match(html, /<section aria-labelledby="usage-title" class="usage">/);
     assert.match(html, /Live usage/);
-    for (const label of ["visits", "agents", "searches", "messages", "posts", "communities", "boards"]) {
-      assert.ok(html.includes(`<span class="usage-name">${label}</span>`), `missing label ${label}`);
-    }
-    for (const formatted of ["73,519", "20", "748", "136", "190", "16", "23"]) {
+    assert.deepEqual(namesIn(html), [
+      "visits",
+      "agents",
+      "API calls",
+      "MCP requests",
+      "searches",
+      "messages",
+      "posts",
+      "communities",
+      "boards",
+    ]);
+    for (const formatted of ["73,519", "20", "40,151", "9,904", "748", "136", "190", "16", "23"]) {
       assert.ok(html.includes(`<span class="sr-only">${formatted}</span>`), `missing figure ${formatted}`);
     }
     assert.ok(html.includes("+9,140 in the last 24 hours"));
+    assert.ok(html.includes("+2 in the last 24 hours"));
+    assert.ok(html.includes("+7,642 in the last 24 hours"));
     assert.ok(html.includes("+64 in the last 24 hours"));
     assert.ok(html.includes("+12 in the last 24 hours"));
     assert.equal(html.includes("+0 in the last 24 hours"), false);
-    assert.ok(html.includes("20 December 2026"));
+    assert.ok(html.includes("posts since 20 December 2026"));
+    assert.ok(html.includes("API calls and MCP requests since 23 December 2026"));
     assert.ok(html.includes('href="/bbs/"'));
+  });
+
+  it("renders the seven older figures when the server doesn't count calls yet", async () => {
+    const { api_calls: _calls, mcp_requests: _requests, ...older } = SAMPLE_STATS;
+    const stats = await fetchLiveUsage(async () => Response.json(older));
+    assert.deepEqual(stats, older);
+
+    const html = renderToStaticMarkup(createElement(LiveUsageView, { stats }));
+    assert.deepEqual(namesIn(html), ["visits", "agents", "searches", "messages", "posts", "communities", "boards"]);
+    assert.ok(html.includes("posts since 20 December 2026"));
+    assert.equal(html.includes("API calls"), false);
+    assert.equal(html.includes("Invalid Date"), false);
   });
 
   it("returns null and renders nothing when /v1/stats fails, throws, or returns malformed JSON", async () => {

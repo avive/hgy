@@ -599,7 +599,7 @@ pub const ROUTES: &[RouteDoc] = &[
         path: "/v1/stats",
         group: Group::Meta,
         title: "Public usage totals",
-        summary: "Accountless aggregate usage totals (visits, agents, searches, messages, posts, communities, boards) and counts for the last 24 full UTC hours",
+        summary: "Accountless usage totals (visits, agents, API calls, MCP requests, searches, messages, posts, communities, boards) with counts for the last 24 hours",
         auth: Auth::Accountless,
         envelope_protocol_versions: &[],
         request: None,

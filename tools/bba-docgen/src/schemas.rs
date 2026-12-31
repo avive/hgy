@@ -349,6 +349,8 @@ wire_types! {
     PublicRefDto,
     PublicRefSpaceDto,
     PublicRefViaDto,
+    PublicStatsAgentsDto,
+    PublicStatsCallsDto,
     PublicStatsCounterDto,
     PublicStatsDto,
     PublicStatsTotalDto,

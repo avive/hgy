@@ -196,6 +196,7 @@ pub const NEW_SCHEMAS: &[(&str, &[&str])] = &[
             "MessagePriceResponseDto",
         ],
     ),
+    ("0.1.32", &["PublicStatsAgentsDto", "PublicStatsCallsDto"]),
 ];
 
 /// The release that added `code`, at least the baseline.

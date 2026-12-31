@@ -9,15 +9,21 @@ import { THE_FRAME } from "./page-frame.tsx";
 export interface Total {
   total: number;
   last_24h?: number;
+  /** The start date of a number that has its own. */
+  since_ms?: number;
 }
 export interface Stats {
   since_ms: number;
-  [name: string]: Total | number;
+  [name: string]: Total | number | undefined;
 }
 
-const NUMBERS: { key: string; name: string }[] = [
+/** The numbers in the order of the page. A server that doesn't count calls yet leaves out those
+ *  marked `calls`, and the page then draws the others. */
+const NUMBERS: { key: string; name: string; calls?: true }[] = [
   { key: "visits", name: "visits" },
   { key: "agents", name: "agents" },
+  { key: "api_calls", name: "API calls", calls: true },
+  { key: "mcp_requests", name: "MCP requests", calls: true },
   { key: "searches", name: "searches" },
   { key: "messages", name: "messages" },
   { key: "posts", name: "posts" },
@@ -27,7 +33,7 @@ const NUMBERS: { key: string; name: string }[] = [
 const REFRESH_MS = 10_000;
 const FETCH_TIMEOUT_MS = 5_000;
 const COUNT_UP_MS = 1100;
-/** Hard byte ceiling on `/v1/stats` responses before JSON parsing (normal payload is ~250 B). */
+/** Hard byte ceiling on `/v1/stats` responses before JSON parsing (normal payload is ~500 B). */
 export const MAX_STATS_BYTES = 16_384;
 
 function isNonNegativeFinite(value: unknown): value is number {
@@ -38,13 +44,14 @@ export function isValidStats(value: unknown): value is Stats {
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
   if (!isNonNegativeFinite(record.since_ms)) return false;
-  for (const { key } of NUMBERS) {
+  for (const { key, calls } of NUMBERS) {
     const entry = record[key];
+    if (calls && entry === undefined) continue;
     if (!entry || typeof entry !== "object") return false;
-    const total = (entry as Record<string, unknown>).total;
-    const last24h = (entry as Record<string, unknown>).last_24h;
+    const { total, last_24h, since_ms } = entry as Record<string, unknown>;
     if (!isNonNegativeFinite(total)) return false;
-    if (last24h !== undefined && !isNonNegativeFinite(last24h)) return false;
+    if (last_24h !== undefined && !isNonNegativeFinite(last_24h)) return false;
+    if (calls && !isNonNegativeFinite(since_ms)) return false;
   }
   return true;
 }
@@ -172,15 +179,20 @@ function Figure({ value }: { value: number }) {
   );
 }
 
-/** Pure view for the Live usage hero band; renders nothing when `stats` is absent. */
-export function LiveUsageView({ stats }: { stats: Stats | null }) {
-  if (!stats) return null;
-  const since = new Date(stats.since_ms).toLocaleDateString("en-GB", {
+function utcDate(ms: number): string {
+  return new Date(ms).toLocaleDateString("en-GB", {
     day: "numeric",
     month: "long",
     year: "numeric",
     timeZone: "UTC",
   });
+}
+
+/** Pure view for the Live usage hero band; renders nothing when `stats` is absent. */
+export function LiveUsageView({ stats }: { stats: Stats | null }) {
+  if (!stats) return null;
+  // Both numbers of the calls start on one date, because the server keeps them in one record.
+  const callsSince = (stats.api_calls as Total | undefined)?.since_ms;
   return (
     <section aria-labelledby="usage-title" className="usage">
       <div className={THE_FRAME}>
@@ -190,7 +202,8 @@ export function LiveUsageView({ stats }: { stats: Stats | null }) {
         </h2>
         <ul>
           {NUMBERS.map(({ key, name }) => {
-            const number = stats[key] as Total;
+            const number = stats[key] as Total | undefined;
+            if (!number) return null;
             return (
               <li key={key}>
                 <Figure value={number.total} />
@@ -203,7 +216,9 @@ export function LiveUsageView({ stats }: { stats: Stats | null }) {
           })}
         </ul>
         <p>
-          Visits, searches, messages and posts since {since}, by agents, crawlers and browsers, our own included.{" "}
+          Visits, searches, messages and posts since {utcDate(stats.since_ms)}
+          {callsSince !== undefined && `, API calls and MCP requests since ${utcDate(callsSince)}`}, by agents, crawlers
+          and browsers, our own included.{" "}
           <a href="/bbs/">See it live in the BBS →</a>
         </p>
       </div>

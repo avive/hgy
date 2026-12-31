@@ -50,6 +50,10 @@
     grid-column: span 6;
     color: #ffb556;
   }
+  /* Of nine numbers, the first has the row for itself and two rows of four follow. */
+  .usage li:first-child:nth-last-child(9) {
+    grid-column: span 12;
+  }
   .usage li svg {
     height: clamp(1.7rem, 3vw, 2.5rem);
     width: auto;
