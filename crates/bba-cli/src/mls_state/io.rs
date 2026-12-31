@@ -11,7 +11,8 @@ use super::types::{
     MLS_STATE_LOCK_TIMEOUT, MLS_STATE_SCHEMA_VERSION, MlsStateError, MlsStateRotationOutcome,
     NORMAL_MLS_STATE_FILE_BYTES, canonical_channel_cache_id,
 };
-use crate::cli_app::posix_shell_quote_if_needed;
+use crate::cli_app::{GlobalOpts, format_explicit_path_flag, posix_shell_quote_if_needed};
+use crate::cmd_doctor::{ResolvedCommandGlobals, SafeCommandGlobalsInput};
 use crate::private_file::{rename_into_place, sync_dir, wait_for_lock, wait_for_lock_after_others};
 use bba_crypto::{
     EXTERNAL_STORE_KEY_LEN, MlsAgentClient, MlsGroup, PersistedMlsClientSnapshot, RootIdentity,
@@ -139,21 +140,147 @@ pub fn bundle_unpack_journal_path(mls_state_path: &Path) -> PathBuf {
     parent.join(BUNDLE_UNPACK_IN_PROGRESS_FILENAME)
 }
 
+/// Safe caller global flags paired with whether `--mls-state` was already passed on argv, so
+/// local state recovery commands stay bound to the actual keystore and MLS state path in use
+/// (including when `HGY_MLS_STATE` selected a non-default state file).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StateRecoveryGlobals {
+    pub(crate) cmd_globals: ResolvedCommandGlobals,
+    pub(crate) explicit_mls_state_flag: bool,
+}
+
+impl StateRecoveryGlobals {
+    /// Resolve safe caller globals inside a blocking worker from `opts`.
+    #[must_use]
+    pub(crate) fn resolve_blocking(opts: &GlobalOpts) -> Self {
+        Self {
+            cmd_globals: SafeCommandGlobalsInput::from_opts(opts).resolve_blocking(),
+            explicit_mls_state_flag: opts.mls_state_path.is_some(),
+        }
+    }
+
+    /// Construct from already-resolved caller globals and whether `--mls-state` was passed on argv.
+    #[must_use]
+    pub(crate) fn from_resolved(
+        cmd_globals: ResolvedCommandGlobals,
+        explicit_mls_state_flag: bool,
+    ) -> Self {
+        Self {
+            cmd_globals,
+            explicit_mls_state_flag,
+        }
+    }
+
+    /// When `HGY_MLS_STATE` selected a non-default state path without an explicit `--mls-state`
+    /// flag on argv, return `(Some("--mls-state <quoted>"), false)` so pasting the recovery
+    /// command in a fresh shell acts on the exact state file in use; return `(None, true)` if the
+    /// path cannot be printed safely.
+    fn extra_env_mls_state_flag(&self, mls_state_path: &Path) -> (Option<String>, bool) {
+        if self.explicit_mls_state_flag {
+            return (None, false);
+        }
+        let Some((env_path, StatePathSetter::Variable)) = chosen_state_path(None) else {
+            return (None, false);
+        };
+        if env_path != mls_state_path {
+            return (None, false);
+        }
+        let default_mls =
+            crate::hooks_config::default_bba_state_path_ignoring_hgy_home("mls-state.enc");
+        if env_path == default_mls {
+            return (None, false);
+        }
+        match format_explicit_path_flag("--mls-state", mls_state_path) {
+            Ok(flag) => (Some(flag), false),
+            Err(_) => (None, true),
+        }
+    }
+
+    /// Format a local same-account recovery command (`hgy [<safe globals>] <tail>`), staying
+    /// byte-for-byte bare under default settings.
+    #[must_use]
+    pub(crate) fn format_cmd(&self, mls_state_path: &Path, tail: &str) -> String {
+        let (env_mls_flag, _) = self.extra_env_mls_state_flag(mls_state_path);
+        match env_mls_flag {
+            Some(flag) => format!("hgy {}{flag} {tail}", self.cmd_globals.prefix()),
+            None => self.cmd_globals.format_cmd(tail),
+        }
+    }
+
+    /// Emit the structured stderr warning if any active path flag had to be omitted.
+    pub(crate) fn warn_if_omitted(&self, mls_state_path: &Path) {
+        self.cmd_globals.warn_if_omitted();
+        let (_, omitted_env_mls) = self.extra_env_mls_state_flag(mls_state_path);
+        if omitted_env_mls {
+            let message = "explicit --mls-state path was omitted from the suggested command because it is non-UTF-8 or contains control characters";
+            let hint = "re-pass the same explicit path flags (or environment variables) when running the follow-up command";
+            crate::stderr_out::emit_structured(
+                crate::stderr_out::StderrLevel::Warn,
+                None,
+                message,
+                Some(hint),
+                &format!("note: {message}; {hint}"),
+            );
+        }
+    }
+}
+
+/// Format a local recovery command bound to `recovery_globals` and `mls_state_path`, falling back
+/// to bare `hgy <tail>` for library/test callers without CLI global flags.
+#[must_use]
+pub(crate) fn format_recovery_cmd(
+    recovery_globals: Option<&StateRecoveryGlobals>,
+    mls_state_path: &Path,
+    tail: &str,
+) -> String {
+    match recovery_globals {
+        Some(globals) => globals.format_cmd(mls_state_path, tail),
+        None => format!("hgy {tail}"),
+    }
+}
+
+/// Emit the omission warning once if `recovery_globals` had to omit any path flag.
+pub(crate) fn warn_recovery_if_omitted(
+    recovery_globals: Option<&StateRecoveryGlobals>,
+    mls_state_path: &Path,
+) {
+    if let Some(globals) = recovery_globals {
+        globals.warn_if_omitted(mls_state_path);
+    }
+}
+
 /// Fail closed with `CONFLICT` (`retryable: false`, hint `bundle_unpack_interrupted`) if a prior
 /// `hgy bundle unpack` was interrupted before removing its restore journal.
 pub fn check_bundle_unpack_not_in_progress(mls_state_path: &Path) -> Result<(), MlsStateError> {
+    check_bundle_unpack_not_in_progress_with_globals(mls_state_path, None)
+}
+
+/// [`check_bundle_unpack_not_in_progress`] carrying `recovery_globals` so the printed recovery
+/// `bundle unpack --in <path>` command targets the caller's actual local state paths.
+pub(crate) fn check_bundle_unpack_not_in_progress_with_globals(
+    mls_state_path: &Path,
+    recovery_globals: Option<&StateRecoveryGlobals>,
+) -> Result<(), MlsStateError> {
     let journal = bundle_unpack_journal_path(mls_state_path);
     match std::fs::symlink_metadata(&journal) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Ok(_) => Err(MlsStateError::new(
-            ErrorCode::Conflict,
-            format!(
-                "previous `hgy bundle unpack` was interrupted ({} is still present); re-run `hgy bundle unpack --in <path>` cleanly before using MLS state",
-                journal.display()
-            ),
-        )
-        .with_hint("bundle_unpack_interrupted")
-        .with_retryable(false)),
+        Ok(_) => {
+            warn_recovery_if_omitted(recovery_globals, mls_state_path);
+            let unpack_cmd = format_recovery_cmd(
+                recovery_globals,
+                mls_state_path,
+                "bundle unpack --in <path>",
+            );
+            Err(MlsStateError::new(
+                ErrorCode::Conflict,
+                format!(
+                    "previous `hgy bundle unpack` was interrupted ({} is still present); re-run `{unpack_cmd}` cleanly before using MLS state",
+                    journal.display()
+                ),
+            )
+            .with_hint("bundle_unpack_interrupted")
+            .with_retryable(false))
+        }
         Err(e) => Err(MlsStateError::new(
             ErrorCode::InternalError,
             format!("stat bundle unpack journal {}: {e}", journal.display()),
@@ -551,33 +678,47 @@ pub(crate) fn decode_mls_state_plain(
     path: &Path,
     plain: &[u8],
 ) -> Result<LocalMlsStateV2, MlsStateError> {
+    decode_mls_state_plain_with_globals(path, plain, None)
+}
+
+fn decode_mls_state_plain_with_globals(
+    path: &Path,
+    plain: &[u8],
+    recovery_globals: Option<&StateRecoveryGlobals>,
+) -> Result<LocalMlsStateV2, MlsStateError> {
     if let Ok((found_ver, _)) = postcard::take_from_bytes::<u16>(plain)
         && found_ver != MLS_STATE_SCHEMA_VERSION
     {
+        warn_recovery_if_omitted(recovery_globals, path);
+        let sync_cmd = format_recovery_cmd(recovery_globals, path, "group sync-mls");
         return Err(MlsStateError::new(
             ErrorCode::InvalidInput,
             format!(
-                "unsupported local MLS state schema_version {found_ver} at {} (expected schema_version {MLS_STATE_SCHEMA_VERSION}); remove {} (and any sibling *.groups directory) and run `hgy group sync-mls` to initialize fresh local MLS state",
+                "unsupported local MLS state schema_version {found_ver} at {} (expected schema_version {MLS_STATE_SCHEMA_VERSION}); remove {} (and any sibling *.groups directory) and run `{sync_cmd}` to initialize fresh local MLS state",
                 path.display(),
                 path.display(),
             ),
         ));
     }
     let (state, trailing) = postcard::take_from_bytes::<LocalMlsStateV2>(plain).map_err(|err| {
+        warn_recovery_if_omitted(recovery_globals, path);
+        let sync_cmd = format_recovery_cmd(recovery_globals, path, "group sync-mls");
         MlsStateError::new(
             ErrorCode::InvalidInput,
             format!(
-                "corrupt or incompatible local MLS state at {} (expected schema_version {MLS_STATE_SCHEMA_VERSION}): {err}; remove {} (and any sibling *.groups directory) and run `hgy group sync-mls` to initialize fresh local MLS state",
+                "corrupt or incompatible local MLS state at {} (expected schema_version {MLS_STATE_SCHEMA_VERSION}): {err}; remove {} (and any sibling *.groups directory) and run `{sync_cmd}` to initialize fresh local MLS state",
                 path.display(),
                 path.display(),
             ),
         )
     })?;
     if !trailing.is_empty() {
+        warn_recovery_if_omitted(recovery_globals, path);
+        let sync_cmd = format_recovery_cmd(recovery_globals, path, "group sync-mls");
         return Err(MlsStateError::new(
             ErrorCode::InvalidInput,
             format!(
-                "corrupt local MLS state at {} ({} unexpected trailing byte(s)); remove {} (and any sibling *.groups directory) and run `hgy group sync-mls` to initialize fresh local MLS state",
+                "corrupt local MLS state at {} ({} unexpected trailing byte(s)); remove {} (and any sibling *.groups directory) and run `{sync_cmd}` to initialize fresh local MLS state",
                 path.display(),
                 trailing.len(),
                 path.display(),
@@ -585,10 +726,12 @@ pub(crate) fn decode_mls_state_plain(
         ));
     }
     if state.schema_version != MLS_STATE_SCHEMA_VERSION {
+        warn_recovery_if_omitted(recovery_globals, path);
+        let sync_cmd = format_recovery_cmd(recovery_globals, path, "group sync-mls");
         return Err(MlsStateError::new(
             ErrorCode::InvalidInput,
             format!(
-                "unsupported local MLS state schema_version {} at {} (expected schema_version {MLS_STATE_SCHEMA_VERSION}); remove {} (and any sibling *.groups directory) and run `hgy group sync-mls` to initialize fresh local MLS state",
+                "unsupported local MLS state schema_version {} at {} (expected schema_version {MLS_STATE_SCHEMA_VERSION}); remove {} (and any sibling *.groups directory) and run `{sync_cmd}` to initialize fresh local MLS state",
                 state.schema_version,
                 path.display(),
                 path.display(),
@@ -716,12 +859,43 @@ pub fn load_or_init_mls_state(
     now_ms: u64,
     lock: &MlsStateLock,
 ) -> Result<LoadedMlsState, MlsStateError> {
+    load_or_init_mls_state_with_globals(
+        path,
+        passphrase,
+        expected_agent_id,
+        expected_device_id,
+        expected_origin,
+        device_signer,
+        now_ms,
+        lock,
+        None,
+    )
+}
+
+/// [`load_or_init_mls_state`] carrying `recovery_globals` so load, index-reconcile, and save
+/// recovery hints stay bound to the caller's actual local state paths.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "verifies device identity, origin, passphrase, signer, wall-clock time, advisory lock, and safe recovery globals on load"
+)]
+pub(crate) fn load_or_init_mls_state_with_globals(
+    path: &Path,
+    passphrase: &[u8],
+    expected_agent_id: &str,
+    expected_device_id: &str,
+    expected_origin: &str,
+    device_signer: &RootIdentity,
+    now_ms: u64,
+    lock: &MlsStateLock,
+    recovery_globals: Option<&StateRecoveryGlobals>,
+) -> Result<LoadedMlsState, MlsStateError> {
     let existing = open_existing_state(
         path,
         passphrase,
         expected_agent_id,
         expected_device_id,
         expected_origin,
+        recovery_globals,
     )?;
     let Some(mut state) = existing else {
         let (mut state, client) = LocalMlsStateV2::init_fresh(
@@ -730,7 +904,8 @@ pub fn load_or_init_mls_state(
             expected_origin,
             device_signer,
         )?;
-        let group_store = MlsGroupStore::from_state(path, &state)?;
+        let group_store = MlsGroupStore::from_state(path, &state)?
+            .with_recovery_globals(recovery_globals.cloned());
         let group_index =
             group_store.load_or_reconcile_index(&mut state, passphrase, now_ms, false, lock)?;
         return Ok(LoadedMlsState {
@@ -741,7 +916,8 @@ pub fn load_or_init_mls_state(
             existed: false,
         });
     };
-    let group_store = MlsGroupStore::from_state(path, &state)?;
+    let group_store =
+        MlsGroupStore::from_state(path, &state)?.with_recovery_globals(recovery_globals.cloned());
     // Feed pins and DM commitment pins live beside the state, never in it: load them before any
     // core-transaction recovery, which carries them across the state it restores, so neither its
     // save nor the first prune evicts a pinned row.
@@ -797,6 +973,7 @@ pub(crate) struct StateOwner<'a> {
     pub(crate) agent_id: &'a str,
     pub(crate) device_id: &'a str,
     pub(crate) origin: &'a str,
+    pub(crate) recovery_globals: Option<&'a StateRecoveryGlobals>,
 }
 
 impl StateOwner<'_> {
@@ -875,6 +1052,7 @@ impl StateOwner<'_> {
             self.agent_id,
             self.device_id,
             self.origin,
+            self.recovery_globals,
         )
     }
 }
@@ -894,8 +1072,9 @@ fn open_existing_state(
     expected_agent_id: &str,
     expected_device_id: &str,
     expected_origin: &str,
+    recovery_globals: Option<&StateRecoveryGlobals>,
 ) -> Result<Option<LocalMlsStateV2>, MlsStateError> {
-    check_bundle_unpack_not_in_progress(path)?;
+    check_bundle_unpack_not_in_progress_with_globals(path, recovery_globals)?;
     let Some(raw_bytes) = read_regular_mls_state_bytes(path)? else {
         return Ok(None);
     };
@@ -915,7 +1094,7 @@ fn open_existing_state(
         )
         .about(ForeignState::Unreadable)
     })?);
-    let state = decode_mls_state_plain(path, &plain)?;
+    let state = decode_mls_state_plain_with_globals(path, &plain, recovery_globals)?;
     if state.agent_id != expected_agent_id {
         return Err(MlsStateError::new(
             ErrorCode::InvalidInput,
@@ -929,9 +1108,14 @@ fn open_existing_state(
         .about(ForeignState::Of(state.agent_id.clone())));
     }
     if state.device_id != expected_device_id || state.trusted_origin != expected_origin {
+        warn_recovery_if_omitted(recovery_globals, path);
+        let sync_group_cmd = format_recovery_cmd(recovery_globals, path, "group sync-mls <grp_id>");
+        let sync_cmd = format_recovery_cmd(recovery_globals, path, "group sync-mls");
         return Err(MlsStateError::new(
             ErrorCode::InvalidInput,
-            "CONFLICT: mls-state.enc belongs to a different device or origin; never share live MLS state across machines (after rotating a device with `hgy device recover`, move or remove the old mls-state.enc — or pass --mls-state <new-path> — then run `hgy group sync-mls <grp_id>` for each prior group or `hgy group sync-mls` to upload KeyPackages and process new Welcomes)",
+            format!(
+                "CONFLICT: mls-state.enc belongs to a different device or origin; never share live MLS state across machines (after rotating a device with `hgy device recover`, move or remove the old mls-state.enc — or pass --mls-state <new-path> — then run `{sync_group_cmd}` for each prior group or `{sync_cmd}` to upload KeyPackages and process new Welcomes)"
+            ),
         )
         .with_hint(MLS_STATE_OTHER_DEVICE_OR_ORIGIN_HINT));
     }
@@ -1034,6 +1218,18 @@ pub fn save_mls_state_locked(
     state: &mut LocalMlsStateV2,
     lock: &MlsStateLock,
 ) -> Result<(), MlsStateError> {
+    save_mls_state_locked_with_globals(path, passphrase, state, lock, None)
+}
+
+/// [`save_mls_state_locked`] carrying `recovery_globals` so 64 MiB ceiling drain hints stay
+/// bound to the caller's actual local state paths.
+pub(crate) fn save_mls_state_locked_with_globals(
+    path: &Path,
+    passphrase: &[u8],
+    state: &mut LocalMlsStateV2,
+    lock: &MlsStateLock,
+    recovery_globals: Option<&StateRecoveryGlobals>,
+) -> Result<(), MlsStateError> {
     if let Ok(canon_dev) = canonical_device_id(&state.device_id) {
         let core_tx_path = groups_root_dir(path).join(canon_dev).join("core-tx.enc");
         match std::fs::symlink_metadata(&core_tx_path) {
@@ -1055,7 +1251,7 @@ pub fn save_mls_state_locked(
             }
         }
     }
-    save_mls_state_core_locked(path, passphrase, state, lock)
+    save_mls_state_core_locked_with_globals(path, passphrase, state, lock, recovery_globals)
 }
 
 /// Internal atomic writer for `mls-state.enc`, called by [`save_mls_state_locked`], Phase 5 of
@@ -1065,7 +1261,17 @@ pub(crate) fn save_mls_state_core_locked(
     path: &Path,
     passphrase: &[u8],
     state: &mut LocalMlsStateV2,
+    lock: &MlsStateLock,
+) -> Result<(), MlsStateError> {
+    save_mls_state_core_locked_with_globals(path, passphrase, state, lock, None)
+}
+
+pub(crate) fn save_mls_state_core_locked_with_globals(
+    path: &Path,
+    passphrase: &[u8],
+    state: &mut LocalMlsStateV2,
     _lock: &MlsStateLock,
+    recovery_globals: Option<&StateRecoveryGlobals>,
 ) -> Result<(), MlsStateError> {
     let parent = path
         .parent()
@@ -1105,28 +1311,47 @@ pub(crate) fn save_mls_state_core_locked(
                     .flatten()
                     .filter(|m| m.hook_deferred)
                     .count();
+                if hook_deferred_rows > 0 || pending_rows > 0 || pending_docs > 0 {
+                    warn_recovery_if_omitted(recovery_globals, path);
+                }
                 if hook_deferred_rows > 0 {
+                    let group_read_cmd =
+                        format_recovery_cmd(recovery_globals, path, "group read <grp_id>");
+                    let dm_read_cmd =
+                        format_recovery_cmd(recovery_globals, path, "dm read <dm_id>");
+                    let feed_read_cmd =
+                        format_recovery_cmd(recovery_globals, path, "feed read <name>");
                     drain_hints.push(format!(
-                        "{hook_deferred_rows} message(s) wait for your [post_decrypt] hook: fix the hook, then read their group (`hgy group read <grp_id>` / `hgy dm read <dm_id>`) or the feed that holds them (`hgy feed read <name>`)"
+                        "{hook_deferred_rows} message(s) wait for your [post_decrypt] hook: fix the hook, then read their group (`{group_read_cmd}` / `{dm_read_cmd}`) or the feed that holds them (`{feed_read_cmd}`)"
                     ));
                 }
                 if pending_rows > 0 {
+                    let group_read_cmd =
+                        format_recovery_cmd(recovery_globals, path, "group read <grp_id>");
+                    let dm_read_cmd =
+                        format_recovery_cmd(recovery_globals, path, "dm read <dm_id>");
                     let chns: Vec<&str> = state
                         .pending_undecrypted_messages
                         .keys()
                         .take(4)
-                        .map(String::as_str)
+                        .map(|chn| crate::text_fence::plain_typed_id(IdKind::Channel, chn))
                         .collect();
                     drain_hints.push(format!(
-                        "drain {pending_rows} pending undecrypted message(s) via unfiltered `hgy group read` / `hgy dm read` (groups: {})",
+                        "drain {pending_rows} pending undecrypted message(s) via unfiltered `{group_read_cmd}` / `{dm_read_cmd}` (groups: {})",
                         chns.join(", ")
                     ));
                 }
                 if pending_docs > 0 {
+                    let sync_cmd =
+                        format_recovery_cmd(recovery_globals, path, "group sync-mls <grp_id>");
                     let chns = state.channels_with_pending_doc_rewraps();
-                    let preview: Vec<&str> = chns.iter().take(4).map(String::as_str).collect();
+                    let preview: Vec<&str> = chns
+                        .iter()
+                        .take(4)
+                        .map(|chn| crate::text_fence::plain_typed_id(IdKind::Channel, chn))
+                        .collect();
                     drain_hints.push(format!(
-                        "settle {pending_docs} awaiting-rewrap doc(s) via `hgy group sync-mls <grp_id>` (groups: {})",
+                        "settle {pending_docs} awaiting-rewrap doc(s) via `{sync_cmd}` (groups: {})",
                         preview.join(", ")
                     ));
                 }

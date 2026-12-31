@@ -22,8 +22,9 @@ use super::group_log_cache::{
 use super::group_log_outbox::{AAD_PREFIX_GROUP_LOG_OUTBOX, GroupLogOutboxStore};
 use super::group_statements_store::{AAD_PREFIX_GROUP_STATEMENTS, GroupStatementsStore};
 use super::io::{
-    MlsStateLock, apply_safe_secret_open_flags, save_mls_state_core_locked, save_mls_state_locked,
-    sync_parent_dir, trim_state_for_core_budget,
+    MlsStateLock, StateRecoveryGlobals, apply_safe_secret_open_flags, format_recovery_cmd,
+    save_mls_state_core_locked_with_globals, save_mls_state_locked_with_globals, sync_parent_dir,
+    trim_state_for_core_budget, warn_recovery_if_omitted,
 };
 use super::remembered_keys::{
     self, MAX_REMEMBERED_KEYS_FILE_BYTES, REMEMBERED_KEYS_FILE_NAME, RememberedKeysStore,
@@ -656,6 +657,9 @@ pub struct MlsGroupStore {
     /// Shared across blocking-worker handles (`for_worker`) via lock-free `Arc<AtomicBool>` so a
     /// partial commit in a worker immediately poisons the owning session too.
     core_tx_poisoned: Arc<AtomicBool>,
+    /// Safe caller globals carried across load, index-reconcile, and save paths so local recovery
+    /// hints stay bound to the caller's actual keystore and MLS state path.
+    recovery_globals: Option<StateRecoveryGlobals>,
 }
 
 /// What a group's files hold, read and decrypted, before [`MlsGroupStore::insert_group_files`] takes
@@ -730,7 +734,24 @@ impl MlsGroupStore {
             external_store_key: self.external_store_key.clone(),
             key_fp: self.key_fp,
             core_tx_poisoned: Arc::clone(&self.core_tx_poisoned),
+            recovery_globals: self.recovery_globals.clone(),
         }
+    }
+
+    /// Attach caller recovery globals for local error/warning commands emitted during saves or
+    /// index recovery.
+    #[must_use]
+    pub(crate) fn with_recovery_globals(
+        mut self,
+        recovery_globals: Option<StateRecoveryGlobals>,
+    ) -> Self {
+        self.recovery_globals = recovery_globals;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn recovery_globals(&self) -> Option<&StateRecoveryGlobals> {
+        self.recovery_globals.as_ref()
     }
 
     /// Construct a device-scoped per-group store bound to `state`'s `external_store_key`.
@@ -775,6 +796,7 @@ impl MlsGroupStore {
             external_store_key: Zeroizing::new(external_store_key),
             key_fp,
             core_tx_poisoned: Arc::new(AtomicBool::new(false)),
+            recovery_globals: None,
         })
     }
 
@@ -2876,7 +2898,13 @@ impl MlsGroupStore {
         state.feed_cache_pins = feed_cache_pins;
         state.commitment_cache_pins = commitment_cache_pins;
         state.generation = tx.base_state_generation;
-        save_mls_state_core_locked(&self.mls_state_path, passphrase, state, lock)?;
+        save_mls_state_core_locked_with_globals(
+            &self.mls_state_path,
+            passphrase,
+            state,
+            lock,
+            self.recovery_globals.as_ref(),
+        )?;
         let _ = self.unlink_core_tx_file()?;
         Ok(true)
     }
@@ -3353,7 +3381,13 @@ impl MlsGroupStore {
                     state.group_index_generation = index.group_index_generation;
                 }
                 if need_persist_state && state_existed {
-                    save_mls_state_locked(&self.mls_state_path, passphrase, state, lock)?;
+                    save_mls_state_locked_with_globals(
+                        &self.mls_state_path,
+                        passphrase,
+                        state,
+                        lock,
+                        self.recovery_globals.as_ref(),
+                    )?;
                 }
                 Ok(index)
             }
@@ -3378,7 +3412,13 @@ impl MlsGroupStore {
                         self.write_index_file(&index)?;
                         state.group_index_generation = 1;
                         if state_existed {
-                            save_mls_state_locked(&self.mls_state_path, passphrase, state, lock)?;
+                            save_mls_state_locked_with_globals(
+                                &self.mls_state_path,
+                                passphrase,
+                                state,
+                                lock,
+                                self.recovery_globals.as_ref(),
+                            )?;
                         }
                     }
                     Ok(index)
@@ -3397,10 +3437,22 @@ impl MlsGroupStore {
                     self.write_index_file(&rebuilt)?;
                     state.group_index_generation = rebuilt.group_index_generation;
                     if state_existed {
-                        save_mls_state_locked(&self.mls_state_path, passphrase, state, lock)?;
+                        save_mls_state_locked_with_globals(
+                            &self.mls_state_path,
+                            passphrase,
+                            state,
+                            lock,
+                            self.recovery_globals.as_ref(),
+                        )?;
                     }
+                    warn_recovery_if_omitted(self.recovery_globals.as_ref(), &self.mls_state_path);
+                    let rejoin_cmd = format_recovery_cmd(
+                        self.recovery_globals.as_ref(),
+                        &self.mls_state_path,
+                        "group join <grp_id>",
+                    );
                     crate::cli_eprintln!(
-                        "hgy mls: warning: {} was missing; rebuilt device group index from {} recovering {recovered} group(s) (any group whose <grp_id>.enc was also deleted must be rejoined with `hgy group join <grp_id>`)",
+                        "hgy mls: warning: {} was missing; rebuilt device group index from {} recovering {recovered} group(s) (any group whose <grp_id>.enc was also deleted must be rejoined with `{rejoin_cmd}`)",
                         self.index_path().display(),
                         self.device_dir.display()
                     );
@@ -4038,9 +4090,13 @@ impl MlsGroupStore {
             // clear the session-poison latch ONLY after both succeed. Revert in-memory
             // `state.group_index_generation` on failure so in-memory metadata never drifts ahead of
             // durable `mls-state.enc`.
-            if let Err(err) =
-                save_mls_state_core_locked(&self.mls_state_path, passphrase, state, lock)
-            {
+            if let Err(err) = save_mls_state_core_locked_with_globals(
+                &self.mls_state_path,
+                passphrase,
+                state,
+                lock,
+                self.recovery_globals.as_ref(),
+            ) {
                 state.group_index_generation = prev_state_idx_gen;
                 return Err(err);
             }

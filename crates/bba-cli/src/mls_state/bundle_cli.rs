@@ -34,8 +34,9 @@ use super::group_store::{
     classify_recognized_group_store_file, device_groups_dir,
 };
 use super::io::{
-    StateOwner, acquire_mls_state_lock, decode_mls_state_sealed_bytes_for_bundle,
-    load_or_init_mls_state, resolve_mls_state_path, save_mls_state_locked, sync_parent_dir,
+    StateOwner, StateRecoveryGlobals, acquire_mls_state_lock,
+    decode_mls_state_sealed_bytes_for_bundle, load_or_init_mls_state_with_globals,
+    resolve_mls_state_path, save_mls_state_locked_with_globals, sync_parent_dir,
 };
 use super::remembered_keys::REMEMBERED_KEYS_FILE_NAME;
 use super::types::{
@@ -54,7 +55,7 @@ use crate::hooks_runtime::now_unix_ms;
 use crate::hooks_state::{normalize_origin_key, with_private_file_lock};
 use crate::keystore::{acquire_keystore_lock_guard, load_keystore, load_keystore_locked};
 use crate::private_file::write_new;
-use bba_proto::ErrorCode;
+use bba_proto::{ErrorCode, IdKind};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -194,6 +195,7 @@ fn run_bundle_pack_blocking(
     out_path: &Path,
     first: bool,
 ) -> Result<(), CliError> {
+    let recovery_globals = StateRecoveryGlobals::resolve_blocking(opts);
     let mls_state_path =
         resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
     let layout = verify_unified_home_layout(opts, &mls_state_path)?;
@@ -325,7 +327,7 @@ fn run_bundle_pack_blocking(
         }
     }
 
-    let mut loaded = load_or_init_mls_state(
+    let mut loaded = load_or_init_mls_state_with_globals(
         &mls_state_path,
         pass,
         &enrolled.agent_id,
@@ -334,6 +336,7 @@ fn run_bundle_pack_blocking(
         &device_signer,
         now_ms,
         &mls_lock,
+        Some(&recovery_globals),
     )
     .map_err(|err| {
         StateOwner {
@@ -343,6 +346,7 @@ fn run_bundle_pack_blocking(
             agent_id: &enrolled.agent_id,
             device_id: &enrolled.device_id,
             origin: &enrolled.trusted_origin,
+            recovery_globals: Some(&recovery_globals),
         }
         .explain(err)
     })?;
@@ -350,9 +354,14 @@ fn run_bundle_pack_blocking(
     let existing_claim = loaded.group_store.read_bundle_claim()?;
     let base_claim = match (existing_claim, first) {
         (None, false) => {
+            recovery_globals.warn_if_omitted(&mls_state_path);
+            let unpack_cmd =
+                recovery_globals.format_cmd(&mls_state_path, "bundle unpack --in <path>");
             return Err(cli_err_with_hint(
                 ErrorCode::InvalidInput,
-                "this home directory has no bundle-claim.enc (not unpacked from a bundle); run `hgy bundle unpack --in <path>` first, or pass `--first` once during initial setup",
+                format!(
+                    "this home directory has no bundle-claim.enc (not unpacked from a bundle); run `{unpack_cmd}` first, or pass `--first` once during initial setup"
+                ),
                 "bundle_not_unpacked",
             ));
         }
@@ -396,7 +405,13 @@ fn run_bundle_pack_blocking(
                 .group_store
                 .materialize_index_if_missing(&loaded.group_index)?;
             if needs_save_core {
-                save_mls_state_locked(&mls_state_path, pass, &mut loaded.state, &mls_lock)?;
+                save_mls_state_locked_with_globals(
+                    &mls_state_path,
+                    pass,
+                    &mut loaded.state,
+                    &mls_lock,
+                    Some(&recovery_globals),
+                )?;
             }
             BundleClaimStateV1::initial()
         }
@@ -710,6 +725,7 @@ fn run_bundle_pack_blocking(
             packed_claim.pack_seq
         );
         if has_deferred_mls_housekeeping {
+            // Keep bare: the packed bundle may be unpacked on another machine with different paths.
             println!(
                 "Note: deferred MLS housekeeping is staged; run `hgy group sync-mls --bookkeeping-only` after unpacking the saved bundle."
             );
@@ -757,6 +773,7 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
     //    slots, identity, `mls-state.enc`, `index.enc`, `bundle-claim.enc`, complete group/overlay
     //    integrity for every non-forgetting index entry, and companion slot ownership completely in
     //    memory BEFORE acquiring locks or touching any file in `HGY_HOME`.
+    let recovery_globals = StateRecoveryGlobals::resolve_blocking(opts);
     let mls_state_path =
         resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
     let layout = verify_unified_home_layout(opts, &mls_state_path)?;
@@ -786,9 +803,14 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
         let old_account = if payload.entries.iter().any(|e| {
             matches!(&e.slot, BundleSlotV1::GroupStoreFile(name) if name == REMEMBERED_KEYS_FILE_NAME)
         }) {
-            ""
+            String::new()
         } else {
-            ". If the bundle is of an account from before hg 0.1.21, that account is gone. Pack a new one with `hgy bundle pack --first --out <path>`"
+            recovery_globals.warn_if_omitted(&mls_state_path);
+            let pack_first_cmd =
+                recovery_globals.format_cmd(&mls_state_path, "bundle pack --first --out <path>");
+            format!(
+                ". If the bundle is of an account from before hg 0.1.21, that account is gone. Pack a new one with `{pack_first_cmd}`"
+            )
         };
         return Err(cli_err_with_hint(
             ErrorCode::InvalidInput,
@@ -921,6 +943,7 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
         preflight_existing_home_ownership_for_unpack(&layout, pass, &enrolled, &incoming_slots)?;
     let merged_log_outboxes = merge_group_log_outboxes_for_unpack(
         opts,
+        &recovery_globals,
         &mls_state_path,
         &bundled_state,
         &verify_store,
@@ -1226,8 +1249,11 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
             enrolled.agent_id, enrolled.device_id, claim.state_generation, claim.pack_seq
         );
         if has_deferred_mls_housekeeping {
+            recovery_globals.warn_if_omitted(&mls_state_path);
+            let sync_cmd =
+                recovery_globals.format_cmd(&mls_state_path, "group sync-mls --bookkeeping-only");
             println!(
-                "Next: run `hgy group sync-mls --bookkeeping-only` to flush deferred Welcome ACKs and staged KeyPackages."
+                "Next: run `{sync_cmd}` to flush deferred Welcome ACKs and staged KeyPackages."
             );
         }
     }
@@ -1250,6 +1276,7 @@ fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), C
 /// stale if absent from the bundle).
 fn merge_group_log_outboxes_for_unpack(
     opts: &GlobalOpts,
+    recovery_globals: &StateRecoveryGlobals,
     mls_state_path: &Path,
     bundled_state: &LocalMlsStateV2,
     verify_store: &MlsGroupStore,
@@ -1347,10 +1374,19 @@ fn merge_group_log_outboxes_for_unpack(
             }
         }
         if merged.len() > MAX_GROUP_LOG_OUTBOX_MERGED_ENTRIES {
+            recovery_globals.warn_if_omitted(mls_state_path);
+            let inbox_cmd = recovery_globals.format_cmd(mls_state_path, "inbox");
+            let read_cmd = if crate::text_fence::is_safe_typed_id(IdKind::Channel, &canon_grp) {
+                recovery_globals
+                    .format_cmd(mls_state_path, &format!("group read {canon_grp} --unread"))
+            } else {
+                recovery_globals.format_cmd(mls_state_path, "group list")
+            };
+            let display_grp = crate::text_fence::plain_typed_id(IdKind::Channel, &canon_grp);
             return Err(cli_err_with_hint(
                 ErrorCode::Conflict,
                 format!(
-                    "refusing unpack: merging local and bundled group log outboxes for {canon_grp} would hold {} entries (maximum {MAX_GROUP_LOG_OUTBOX_MERGED_ENTRIES}); send waiting entries first with `hgy inbox` or `hgy group read {canon_grp} --unread` before unpacking",
+                    "refusing unpack: merging local and bundled group log outboxes for {display_grp} would hold {} entries (maximum {MAX_GROUP_LOG_OUTBOX_MERGED_ENTRIES}); send waiting entries first with `{inbox_cmd}` or `{read_cmd}` before unpacking",
                     merged.len()
                 ),
                 HINT_GROUP_LOG_OUTBOX_FULL,

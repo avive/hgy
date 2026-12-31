@@ -427,13 +427,23 @@ pub(crate) async fn cmd_dm_schedule(
     let channel_raw = parse_typed_id(IdKind::Channel, &channel_id)?;
 
     session.register_dm_channel_mapping(&channel_id, &dm_id);
-    let next_read_cmd = format!("hgy dm read {dm_id} --unread");
-    session
+    let canonical_dm_id = bba_proto::format_typed_id(IdKind::Dm, dm_raw);
+    let next_read_cmd = session
+        .cmd_globals
+        .format_cmd(&format!("dm read {canonical_dm_id} --unread"));
+    let since_read_cmd_prefix = session
+        .cmd_globals
+        .format_cmd(&format!("dm read {canonical_dm_id} --since"));
+    if let Err(err) = session
         .settle_staged_removal(&mut ctx, &channel_id, &next_read_cmd)
-        .await?;
+        .await
+    {
+        session.cmd_globals.warn_if_omitted();
+        return Err(err);
+    }
     let preflight = BundleWritePreflight {
         next_read_cmd: next_read_cmd.clone(),
-        since_read_cmd_prefix: format!("hgy dm read {dm_id} --since"),
+        since_read_cmd_prefix,
         is_dm: true,
         dm_peer_agent_id: Some(peer_agent_id.clone()),
         bootstrap_policy: BootstrapPolicy::Dm,
@@ -441,9 +451,16 @@ pub(crate) async fn cmd_dm_schedule(
         pause_after_new_epoch_bootstrap: true,
         non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
     };
-    let (mut group, bundle_managed) = session
+    let (mut group, bundle_managed) = match session
         .prepare_channel_group_for_write(&mut ctx, &channel_id, &preflight, None)
-        .await?;
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            session.cmd_globals.warn_if_omitted();
+            return Err(err);
+        }
+    };
     session
         .refuse_if_unsettled_removal_commit_async(&channel_id, "dm schedule")
         .await?;
@@ -453,10 +470,13 @@ pub(crate) async fn cmd_dm_schedule(
             .dm_ready_to_send(&mut ctx, &channel_id, group)
             .await?;
     }
-    if bundle_managed {
-        session
+    if bundle_managed
+        && let Err(err) = session
             .verify_bundle_claim_ready_to_write(&channel_id, &next_read_cmd)
-            .await?;
+            .await
+    {
+        session.cmd_globals.warn_if_omitted();
+        return Err(err);
     }
 
     let extra_headers: Vec<(&str, String)> = match &idempotency_key {

@@ -29,9 +29,8 @@ use crate::mls_state::{
     LeftOutReason, LoadedMlsState, LocalMlsStateV2, LockWait, MlsGroupStore, MlsStateError,
     MlsStateLock, PendingCommitReplayPayload, PendingKeyPackagesUploadV1, PendingLocalMlsCommit,
     PersistedMlsGroupState, RememberedKeysFileV1, RememberedKeysStore, StateOwner,
-    acquire_mls_state_lock_as, canonical_group_id, load_or_init_mls_state, open_remembered_keys,
+    acquire_mls_state_lock_as, canonical_group_id, open_remembered_keys,
     read_remembered_keys_readonly, resolve_mls_state_path, run_with_mls_lock,
-    save_mls_state_locked,
 };
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{GlobalOpts, keystore_err, sign_request_in_worker, sign_request_parts_with_device};
@@ -1852,9 +1851,16 @@ impl MlsSession {
         let device_signer = ks.device_signer().map_err(keystore_err)?;
         let self_pk = device_signer.public_key_bytes().to_vec();
 
+        let cmd_globals = cmd_globals_input
+            .map(SafeCommandGlobalsInput::resolve_blocking)
+            .unwrap_or_default();
+        let recovery_globals = crate::mls_state::StateRecoveryGlobals::from_resolved(
+            cmd_globals.clone(),
+            explicit_mls_state_path.is_some(),
+        );
         let path = resolve_mls_state_path(explicit_mls_state_path, keystore_path);
         let lock = acquire_mls_state_lock_as(&path, lock_wait)?;
-        let loaded = load_or_init_mls_state(
+        let loaded = crate::mls_state::load_or_init_mls_state_with_globals(
             &path,
             passphrase,
             &self_agent_id,
@@ -1863,6 +1869,7 @@ impl MlsSession {
             &device_signer,
             now_unix_ms(),
             &lock,
+            Some(&recovery_globals),
         )
         .map_err(|err| {
             StateOwner {
@@ -1872,6 +1879,7 @@ impl MlsSession {
                 agent_id: &self_agent_id,
                 device_id: &self_device_id,
                 origin: &expected_origin,
+                recovery_globals: Some(&recovery_globals),
             }
             .explain(err)
         })?;
@@ -1906,9 +1914,6 @@ impl MlsSession {
         let dms_by_group = dms_by_group(&remembered);
         let stream_agents = stream_agents(&remembered);
         let remembered_identities = memory::remembered_identities(&remembered, own);
-        let cmd_globals = cmd_globals_input
-            .map(SafeCommandGlobalsInput::resolve_blocking)
-            .unwrap_or_default();
         Ok(Self {
             path,
             keystore_path: keystore_path.to_path_buf(),
@@ -2381,7 +2386,11 @@ impl MlsSession {
         passphrase: &[u8],
     ) -> Result<Option<Self>, CliError> {
         let path = resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
-        crate::mls_state::check_bundle_unpack_not_in_progress(&path)?;
+        let recovery_globals = crate::mls_state::StateRecoveryGlobals::resolve_blocking(opts);
+        crate::mls_state::check_bundle_unpack_not_in_progress_with_globals(
+            &path,
+            Some(&recovery_globals),
+        )?;
         match std::fs::symlink_metadata(&path) {
             Ok(_) => Self::open(opts, ks, passphrase).map(Some),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -2394,7 +2403,19 @@ impl MlsSession {
         lock_wait: LockWait,
     ) -> Result<Option<Self>, CliError> {
         let path = resolve_mls_state_path(params.mls_state_path.as_deref(), &params.keystore_path);
-        crate::mls_state::check_bundle_unpack_not_in_progress(&path)?;
+        let cmd_globals = params
+            .cmd_globals_input
+            .as_ref()
+            .map(SafeCommandGlobalsInput::resolve_blocking)
+            .unwrap_or_default();
+        let recovery_globals = crate::mls_state::StateRecoveryGlobals::from_resolved(
+            cmd_globals,
+            params.mls_state_path.is_some(),
+        );
+        crate::mls_state::check_bundle_unpack_not_in_progress_with_globals(
+            &path,
+            Some(&recovery_globals),
+        )?;
         match std::fs::symlink_metadata(&path) {
             Ok(_) => Self::open_from_params(params, lock_wait).map(Some),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -2455,6 +2476,15 @@ impl MlsSession {
                     "missing agent_id or device_id in keystore; complete signup first",
                 ));
             };
+            let cmd_globals = params
+                .cmd_globals_input
+                .as_ref()
+                .map(SafeCommandGlobalsInput::resolve_blocking)
+                .unwrap_or_default();
+            let recovery_globals = crate::mls_state::StateRecoveryGlobals::from_resolved(
+                cmd_globals,
+                params.mls_state_path.is_some(),
+            );
             let owner = StateOwner {
                 explicit_path: params.mls_state_path.as_deref(),
                 keystore_path: &params.keystore_path,
@@ -2462,6 +2492,7 @@ impl MlsSession {
                 agent_id,
                 device_id,
                 origin: &expected_origin(&params.ks, &params.server_url),
+                recovery_globals: Some(&recovery_globals),
             };
             Ok(open_remembered_keys(&owner)?)
         })
@@ -2501,6 +2532,15 @@ impl MlsSession {
                     "missing agent_id or device_id in keystore; complete signup first",
                 ));
             };
+            let cmd_globals = params
+                .cmd_globals_input
+                .as_ref()
+                .map(SafeCommandGlobalsInput::resolve_blocking)
+                .unwrap_or_default();
+            let recovery_globals = crate::mls_state::StateRecoveryGlobals::from_resolved(
+                cmd_globals,
+                params.mls_state_path.is_some(),
+            );
             let owner = StateOwner {
                 explicit_path: params.mls_state_path.as_deref(),
                 keystore_path: &params.keystore_path,
@@ -2508,6 +2548,7 @@ impl MlsSession {
                 agent_id,
                 device_id,
                 origin: &expected_origin(&params.ks, &params.server_url),
+                recovery_globals: Some(&recovery_globals),
             };
             Ok(read_remembered_keys_readonly(&owner)?)
         })
@@ -2569,7 +2610,13 @@ impl MlsSession {
         self.state.prune_pending_scheduled_dm_requests(now);
         self.save_latest_pins()?;
         let lock = Self::lock_ref(&self._lock)?;
-        save_mls_state_locked(&self.path, passphrase, &mut self.state, lock)?;
+        crate::mls_state::save_mls_state_locked_with_globals(
+            &self.path,
+            passphrase,
+            &mut self.state,
+            lock,
+            self.group_store.recovery_globals(),
+        )?;
         if self.state.commitment_cache_pins.dirty {
             self.group_store
                 .write_commitment_pins(&self.state.commitment_cache_pins)?;
@@ -2600,7 +2647,13 @@ impl MlsSession {
                 "save mls core state",
                 move |(state, new_remembered_keys), lock| {
                     store.write_latest_pins_if_dirty(state)?;
-                    save_mls_state_locked(&path, &passphrase, state, lock)?;
+                    crate::mls_state::save_mls_state_locked_with_globals(
+                        &path,
+                        &passphrase,
+                        state,
+                        lock,
+                        store.recovery_globals(),
+                    )?;
                     if state.commitment_cache_pins.dirty {
                         store.write_commitment_pins(&state.commitment_cache_pins)?;
                         state.commitment_cache_pins.dirty = false;
@@ -2628,7 +2681,13 @@ impl MlsSession {
         let (res, state) = self
             .run_locked_disk_op(state, "save mls state header", move |state, lock| {
                 store.write_latest_pins_if_dirty(state)?;
-                save_mls_state_locked(&path, &passphrase, state, lock)?;
+                crate::mls_state::save_mls_state_locked_with_globals(
+                    &path,
+                    &passphrase,
+                    state,
+                    lock,
+                    store.recovery_globals(),
+                )?;
                 Ok(())
             })
             .await?;

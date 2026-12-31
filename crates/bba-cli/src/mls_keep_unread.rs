@@ -91,12 +91,18 @@ pub struct UnreadOutcome {
     lost: usize,
     /// The groups that this device moves on in at its next read.
     pending: Vec<String>,
+    /// Safe caller globals from the session that produced `pending`, so JSON `next_commands`
+    /// stay bound to the caller's selected account and stay bare under default settings.
+    cmd_globals: Option<crate::cmd_doctor::ResolvedCommandGlobals>,
 }
 
 impl UnreadOutcome {
     pub(crate) fn add(&mut self, other: Self) {
         self.lost += other.lost;
         self.pending.extend(other.pending);
+        if self.cmd_globals.is_none() {
+            self.cmd_globals = other.cmd_globals;
+        }
     }
 
     /// Add the `--json` fields. Nothing to report adds none.
@@ -105,13 +111,32 @@ impl UnreadOutcome {
             out.insert("unread_messages_lost".into(), json!(self.lost));
         }
         if !self.pending.is_empty() {
+            let prefix = self
+                .cmd_globals
+                .as_ref()
+                .map_or("", crate::cmd_doctor::ResolvedCommandGlobals::prefix);
             let commands: Vec<String> = self
                 .pending
                 .iter()
-                .map(|group| format!("hgy group read {group} --unread"))
+                .filter_map(|group| {
+                    crate::text_fence::format_hgy_cmd_with_id(
+                        prefix,
+                        "group read ",
+                        IdKind::Channel,
+                        group,
+                        " --unread",
+                    )
+                })
                 .collect();
+            if let Some(globals) = self.cmd_globals.as_ref()
+                && !commands.is_empty()
+            {
+                globals.warn_if_omitted();
+            }
             out.insert("local_update_pending".into(), json!(true));
-            out.insert("next_commands".into(), json!(commands));
+            if !commands.is_empty() {
+                out.insert("next_commands".into(), json!(commands));
+            }
         }
     }
 }
@@ -122,6 +147,7 @@ impl MlsSession {
         UnreadOutcome {
             lost: self.epoch_leave.given_up,
             pending: self.epoch_leave.pending.clone(),
+            cmd_globals: Some(self.cmd_globals.clone()),
         }
     }
 
@@ -266,6 +292,7 @@ impl MlsSession {
         self.epoch_leave.pending.push(channel_id.to_string());
         self.save_async(ctx.passphrase).await?;
         let (target, read) = self.unread_target(ctx, channel_id).await;
+        self.cmd_globals.warn_if_omitted();
         crate::cli_eprintln!(
             "hgy mls: hg accepted the change to {target}, but this device could not save its unread messages first ({}); it moves on when you run `{read}`",
             err.body.message
@@ -427,6 +454,7 @@ impl MlsSession {
         }
         if kept > 0 && stage != Stage::DuringRead {
             let (target, read) = self.unread_target(ctx, &canon).await;
+            self.cmd_globals.warn_if_omitted();
             crate::cli_eprintln!(
                 "hgy mls: saved {kept} unread message(s) of {target} from before its members changed; read them with `{read}`"
             );
@@ -673,6 +701,7 @@ impl MlsSession {
     /// The refusal of a command that would make unread messages unreadable.
     async fn read_first(&mut self, ctx: &mut Ctx<'_>, canon: &str, why: &str) -> CliError {
         let (target, read) = self.unread_target(ctx, canon).await;
+        self.cmd_globals.warn_if_omitted();
         bundle_send_conflict(
             format!(
                 "{why} in {target}, and moving on would make unread messages unreadable on this device: read them first with `{read}`, then run this command again"
@@ -687,15 +716,33 @@ impl MlsSession {
         ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) -> (String, String) {
+        let prefix = self.cmd_globals.prefix().to_string();
         match self.resolve_dm_id_for_channel(ctx, channel_id).await {
             Some(dm_id) => {
-                let read = format!("hgy dm read {dm_id} --unread");
-                (dm_id, read)
+                let target = crate::text_fence::plain_typed_id(IdKind::Dm, &dm_id).to_string();
+                let read = crate::text_fence::format_hgy_cmd_with_id(
+                    &prefix,
+                    "dm read ",
+                    IdKind::Dm,
+                    &dm_id,
+                    " --unread",
+                )
+                .unwrap_or_else(|| self.cmd_globals.format_cmd("dm list"));
+                (target, read)
             }
-            None => (
-                channel_id.to_string(),
-                format!("hgy group read {channel_id} --unread"),
-            ),
+            None => {
+                let target =
+                    crate::text_fence::plain_typed_id(IdKind::Channel, channel_id).to_string();
+                let read = crate::text_fence::format_hgy_cmd_with_id(
+                    &prefix,
+                    "group read ",
+                    IdKind::Channel,
+                    channel_id,
+                    " --unread",
+                )
+                .unwrap_or_else(|| self.cmd_globals.format_cmd("group list"));
+                (target, read)
+            }
         }
     }
 }

@@ -1,0 +1,749 @@
+//! Verifies the offline state-bundle (`bundle_cli.rs`) and local MLS state
+//! recovery (`mls_state/io.rs`) printed commands:
+//! - Default settings (`$HOME/.hgy/keystore.json`, `HGY_PASSPHRASE`, zero global CLI flags, no
+//!   `HGY_SERVER`, no `HGY_MLS_STATE`) stay byte-for-byte bare across `bundle pack` (`:355`,
+//!   `:714`), `bundle unpack` (`:791`, `:1230`, `:1353`), interrupted unpack (`io.rs:151`),
+//!   corrupt/wrong-schema MLS state (`io.rs:560`), different-device/origin conflict (`io.rs:934`),
+//!   and 63 MiB save ceiling drain hints (`io.rs:1110, 1121, 1129`).
+//! - Non-default explicit flags (`--server`, space-containing `--keystore`, `--mls-state`,
+//!   `--passphrase-file`, `--hooks-config`) AND `HGY_MLS_STATE` env var carry the caller's actual
+//!   local state paths on every local recovery command without leaking passphrase contents, while
+//!   keeping `bundle pack`'s post-unpack housekeeping `Note:` (`bundle_cli.rs:714`) strictly bare
+//!   because bundles may be unpacked on another machine with different paths.
+
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "CLI integration test assertions"
+)]
+
+use crate::common::certified_keystore::certify_own_device;
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::HgyRun;
+use bba_cli::keystore::{LocalKeystoreState, save_keystore};
+use bba_cli::mls_state::bundle::encode_state_bundle;
+use bba_cli::mls_state::{
+    BUNDLE_CLAIM_FILE_NAME, BundleEntryV1, BundlePayloadV1, BundleSlotV1, GroupLogOutboxEntry,
+    LocalMlsStateV2, PendingScheduledDmRequest, acquire_mls_state_lock, bundle_unpack_journal_path,
+    load_or_init_mls_state, save_mls_state_locked,
+};
+use bba_crypto::seal_mls_state;
+use bba_proto::{
+    CipherSuiteId, EncryptedGroupMessageViewDto, IdKind, WIRE_PROTOCOL_VERSION_V2, format_typed_id,
+};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const DEFAULT_PASS: &str = "default-part16-secret-passphrase";
+const SELECTED_PASS: &str = "selected-part16-secret-passphrase";
+
+fn assert_no_global_flags(text: &str, context: &str) {
+    for flag in [
+        "--server",
+        "--keystore",
+        "--mls-state",
+        "--passphrase-file",
+        "--hooks-config",
+    ] {
+        assert!(
+            !text.contains(flag),
+            "{context} must stay bare (found `{flag}`):\n{text}"
+        );
+    }
+}
+
+fn seed_keystore(
+    path: &Path,
+    passphrase: &str,
+    origin: &str,
+    agent_id: &str,
+    device_id: &str,
+) -> Result<LocalKeystoreState, Box<dyn std::error::Error>> {
+    let mut ks = LocalKeystoreState::generate("part16-dev")?;
+    ks.agent_id = Some(agent_id.to_string());
+    ks.device_id = Some(device_id.to_string());
+    certify_own_device(&mut ks)?;
+    let now = now_unix_ms();
+    ks.bind_trusted_origin(origin, true)?;
+    ks.set_session(
+        origin,
+        format!("bba_sess_{}", "a".repeat(64)),
+        now.saturating_add(3_600_000),
+    );
+    save_keystore(path, passphrase.as_bytes(), &ks)?;
+    Ok(ks)
+}
+
+fn parse_err_json(stderr: &str) -> Value {
+    let last_line = stderr
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or(stderr);
+    serde_json::from_str(last_line.trim()).unwrap_or_else(|e| {
+        panic!("expected JSON error on stderr ({e}), got:\n{stderr}");
+    })
+}
+
+fn make_outbox_entries(start_id: u32, count: usize) -> Vec<GroupLogOutboxEntry> {
+    (0..count)
+        .map(|i| {
+            let n = start_id + u32::try_from(i).expect("small index");
+            let mut nonce = [0u8; 16];
+            nonce[..4].copy_from_slice(&n.to_be_bytes());
+            let mut salt = [0u8; 32];
+            salt[..4].copy_from_slice(&n.to_be_bytes());
+            GroupLogOutboxEntry {
+                entry_nonce: nonce,
+                salt,
+                text: format!("entry-{n}"),
+            }
+        })
+        .collect()
+}
+
+fn seed_near_ceiling_state_with_drain_hints(
+    mls_path: &Path,
+    ks: &LocalKeystoreState,
+    passphrase: &str,
+    origin: &str,
+    grp_id: &str,
+) -> TestResult {
+    let agent_id = ks.agent_id.as_deref().expect("agent_id");
+    let device_id = ks.device_id.as_deref().expect("device_id");
+    let signer = ks.device_signer()?;
+    let now = now_unix_ms();
+    let lock = acquire_mls_state_lock(mls_path)?;
+    let mut loaded = load_or_init_mls_state(
+        mls_path,
+        passphrase.as_bytes(),
+        agent_id,
+        device_id,
+        origin,
+        &signer,
+        now,
+        &lock,
+    )?;
+    // Create one real active group so `pending_doc_rewrap_keys` for `grp_id` survives
+    // `clear_pending_doc_rewraps_for_inactive_channels` during `load_or_init_mls_state`.
+    let grp = loaded.client.create_group_for_ds()?;
+    let mut chns = BTreeMap::new();
+    chns.insert(grp_id.to_string(), grp.group_id().as_slice().to_vec());
+    loaded.persist_self_groups_locked(&chns, passphrase.as_bytes(), now, &lock)?;
+
+    // Fill non-evictable `pending_scheduled_dm_requests` right up to the 63 MiB normal sealed
+    // ceiling (~49.48 MiB plain -> ~65.97 MiB base64 JSON, just below 66,060,288 B) so adding 5
+    // PQ-MLS KeyPackages during `bundle pack --first` crosses 63 MiB with zero disposables left.
+    loaded.state.pending_scheduled_dm_requests.insert(
+        "ceiling-pad".to_string(),
+        PendingScheduledDmRequest {
+            dm_id: format_typed_id(IdKind::Dm, 91_001),
+            channel_id: grp_id.to_string(),
+            idempotency_key: "ceiling-pad".to_string(),
+            mls_epoch: 0,
+            deliver_at_ms: now.saturating_add(120_000),
+            expires_in_ms: Some(3_600_000),
+            delete_after_read_ms: None,
+            silent: false,
+            request_json_bytes: vec![0x61u8; 49_480_000],
+            payload_sha384: vec![0x33u8; 48],
+            completed_receipt_json: None,
+            created_at_ms: now,
+            expires_at_ms: now.saturating_add(3_600_000),
+        },
+    );
+    let msg_id = format_typed_id(IdKind::Event, 91_002);
+    let wire = EncryptedGroupMessageViewDto {
+        protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
+        msg_id,
+        sender_agent_id: format_typed_id(IdKind::Agent, 91_003),
+        mls_epoch: 0,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        ciphertext_b64: String::new(),
+        author_signature_b64: String::new(),
+        silent: false,
+        created_at_ms: now,
+        expires_at_ms: now.saturating_add(3_600_000),
+        expires_in_ms: Some(3_600_000),
+        delete_after_read_ms: None,
+        signing_domain: None,
+        scheduled_id: None,
+        deliver_at_ms: None,
+        signed_at_ms: None,
+        client_nonce_b64: None,
+        topic: None,
+    };
+    loaded.state.store_decrypted_kept_message(
+        grp_id,
+        &wire,
+        b"kept-for-hook-retry".to_vec(),
+        None,
+        true,
+        now,
+        None,
+    );
+    loaded
+        .state
+        .mark_doc_pending_rewrap(grp_id, "notes.md", false);
+    save_mls_state_locked(mls_path, passphrase.as_bytes(), &mut loaded.state, &lock)?;
+    Ok(())
+}
+
+fn write_pre_0121_other_agent_bundle(
+    bundle_path: &Path,
+    passphrase: &str,
+    origin: &str,
+) -> TestResult {
+    let payload = BundlePayloadV1 {
+        agent_id: format_typed_id(IdKind::Agent, 99_901),
+        device_id: format_typed_id(IdKind::Device, 99_902),
+        trusted_origin: origin.to_string(),
+        state_generation: 0,
+        pack_seq: 1,
+        created_at_ms: now_unix_ms(),
+        entries: vec![
+            BundleEntryV1 {
+                slot: BundleSlotV1::MlsStateCore,
+                bytes: vec![0u8; 8],
+            },
+            BundleEntryV1 {
+                slot: BundleSlotV1::GroupStoreFile("index.enc".to_string()),
+                bytes: vec![0u8; 8],
+            },
+            BundleEntryV1 {
+                slot: BundleSlotV1::GroupStoreFile(BUNDLE_CLAIM_FILE_NAME.to_string()),
+                bytes: vec![0u8; 8],
+            },
+        ],
+    };
+    let encoded = encode_state_bundle(passphrase.as_bytes(), &payload)?;
+    write_mode(bundle_path, &encoded, 0o600)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn default_settings_bundle_and_mls_io_recovery_commands_stay_byte_for_byte_bare() -> TestResult
+{
+    let dir = temp_dir("part16-default-bare")?;
+    let home = dir.join("default-home");
+    let hgy_dir = home.join(".hgy");
+    fs::create_dir_all(&hgy_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&hgy_dir, fs::Permissions::from_mode(0o700))?;
+    }
+
+    let origin = "https://hyperground.net";
+    let agent_id = format_typed_id(IdKind::Agent, 86_001);
+    let device_id = format_typed_id(IdKind::Device, 86_002);
+    let other_device_id = format_typed_id(IdKind::Device, 86_003);
+    let grp_id = format_typed_id(IdKind::Channel, 86_101);
+    let ks_path = hgy_dir.join("keystore.json");
+    let mls_path = hgy_dir.join("mls-state.enc");
+    let ks = seed_keystore(&ks_path, DEFAULT_PASS, origin, &agent_id, &device_id)?;
+
+    let run_default = |args: &[&str]| {
+        HgyRun::new(&home)
+            .passphrase_env(DEFAULT_PASS)
+            .output_sync(args)
+    };
+
+    // 1. `bundle_cli.rs:355` (`bundle_not_unpacked`) stays byte-for-byte bare.
+    let b1 = dir.join("b1.bundle");
+    let out = run_default(&["bundle", "pack", "--out", b1.to_str().unwrap(), "--json"])?;
+    assert!(!out.status.success());
+    let err = parse_err_json(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(err["hint"], "bundle_not_unpacked", "{err}");
+    let msg = err["message"].as_str().unwrap();
+    assert!(
+        msg.contains("run `hgy bundle unpack --in <path>` first"),
+        "expected bare bundle unpack command, got: {msg}"
+    );
+    assert_no_global_flags(msg, "default bundle_not_unpacked");
+
+    // 2. `bundle_cli.rs:714` (`bundle pack --first` Note) stays byte-for-byte bare.
+    let out = run_default(&["bundle", "pack", "--first", "--out", b1.to_str().unwrap()])?;
+    assert!(
+        out.status.success(),
+        "pack --first failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pack_stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        pack_stdout.contains(
+            "Note: deferred MLS housekeeping is staged; run `hgy group sync-mls --bookkeeping-only` after unpacking the saved bundle."
+        ),
+        "expected bare pack note, got:\n{pack_stdout}"
+    );
+    assert_no_global_flags(&pack_stdout, "default bundle pack note");
+
+    // 3. `bundle_cli.rs:1230` (`bundle unpack` Next) stays byte-for-byte bare.
+    let out = run_default(&["bundle", "unpack", "--in", b1.to_str().unwrap()])?;
+    assert!(
+        out.status.success(),
+        "unpack failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let unpack_stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        unpack_stdout.contains(
+            "Next: run `hgy group sync-mls --bookkeeping-only` to flush deferred Welcome ACKs and staged KeyPackages."
+        ),
+        "expected bare unpack next line, got:\n{unpack_stdout}"
+    );
+    assert_no_global_flags(&unpack_stdout, "default bundle unpack next");
+
+    // 4. `bundle_cli.rs:791` (pre-0.1.21 `bundle_identity_mismatch`) stays byte-for-byte bare.
+    let pre_0121 = dir.join("pre0121.bundle");
+    write_pre_0121_other_agent_bundle(&pre_0121, DEFAULT_PASS, origin)?;
+    let out = run_default(&[
+        "bundle",
+        "unpack",
+        "--in",
+        pre_0121.to_str().unwrap(),
+        "--json",
+    ])?;
+    assert!(!out.status.success());
+    let err = parse_err_json(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(err["hint"], "bundle_identity_mismatch", "{err}");
+    let msg = err["message"].as_str().unwrap();
+    assert!(
+        msg.contains("Pack a new one with `hgy bundle pack --first --out <path>`"),
+        "expected bare pre-0.1.21 pack --first command, got: {msg}"
+    );
+    assert_no_global_flags(msg, "default pre-0.1.21 mismatch");
+
+    // 5. `bundle_cli.rs:1353` (merged group-log outbox > 200) stays byte-for-byte bare.
+    {
+        let signer = ks.device_signer()?;
+        let lock = acquire_mls_state_lock(&mls_path)?;
+        let loaded = load_or_init_mls_state(
+            &mls_path,
+            DEFAULT_PASS.as_bytes(),
+            &agent_id,
+            &device_id,
+            origin,
+            &signer,
+            now_unix_ms(),
+            &lock,
+        )?;
+        let outbox = loaded.group_store.group_log_outbox();
+        let bundled_entries = make_outbox_entries(1, 105);
+        outbox.write_entries(&grp_id, &bundled_entries)?;
+    }
+    let b_outbox = dir.join("outbox.bundle");
+    let out = run_default(&[
+        "bundle",
+        "pack",
+        "--out",
+        b_outbox.to_str().unwrap(),
+        "--json",
+    ])?;
+    assert!(
+        out.status.success(),
+        "pack with 105 outbox entries failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    {
+        let signer = ks.device_signer()?;
+        let lock = acquire_mls_state_lock(&mls_path)?;
+        let loaded = load_or_init_mls_state(
+            &mls_path,
+            DEFAULT_PASS.as_bytes(),
+            &agent_id,
+            &device_id,
+            origin,
+            &signer,
+            now_unix_ms(),
+            &lock,
+        )?;
+        let outbox = loaded.group_store.group_log_outbox();
+        let local_entries = make_outbox_entries(1000, 100);
+        outbox.write_entries(&grp_id, &local_entries)?;
+    }
+    let out = run_default(&[
+        "bundle",
+        "unpack",
+        "--in",
+        b_outbox.to_str().unwrap(),
+        "--json",
+    ])?;
+    assert!(!out.status.success());
+    let err = parse_err_json(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(err["hint"], "group_log_outbox_full", "{err}");
+    let msg = err["message"].as_str().unwrap();
+    assert!(
+        msg.contains(&format!(
+            "send waiting entries first with `hgy inbox` or `hgy group read {grp_id} --unread` before unpacking"
+        )),
+        "expected bare outbox-full commands, got: {msg}"
+    );
+    assert_no_global_flags(msg, "default outbox full");
+
+    // 6. `io.rs:151` (`bundle_unpack_interrupted`) stays byte-for-byte bare.
+    let journal = bundle_unpack_journal_path(&mls_path);
+    write_mode(&journal, b"state_generation=0\npack_seq=1\n", 0o600)?;
+    let out = run_default(&["bundle", "pack", "--out", b1.to_str().unwrap(), "--json"])?;
+    assert!(!out.status.success());
+    let err = parse_err_json(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(err["hint"], "bundle_unpack_interrupted", "{err}");
+    let msg = err["message"].as_str().unwrap();
+    assert!(
+        msg.contains("re-run `hgy bundle unpack --in <path>` cleanly"),
+        "expected bare interrupted unpack command, got: {msg}"
+    );
+    assert_no_global_flags(msg, "default bundle_unpack_interrupted");
+    fs::remove_file(&journal)?;
+
+    // 7. `io.rs:560` (wrong schema_version) stays byte-for-byte bare.
+    let bad_plain = postcard::to_allocvec(&1u16)?;
+    let bad_sealed = seal_mls_state(DEFAULT_PASS.as_bytes(), &bad_plain)?;
+    write_mode(&mls_path, &serde_json::to_vec(&bad_sealed)?, 0o600)?;
+    let out = run_default(&["bundle", "pack", "--out", b1.to_str().unwrap(), "--json"])?;
+    assert!(!out.status.success());
+    let err = parse_err_json(&String::from_utf8_lossy(&out.stderr));
+    let msg = err["message"].as_str().unwrap();
+    assert!(
+        msg.contains("and run `hgy group sync-mls` to initialize fresh local MLS state"),
+        "expected bare schema-mismatch command, got: {msg}"
+    );
+    assert_no_global_flags(msg, "default schema mismatch");
+
+    // 8. `io.rs:934` (different device_id) stays byte-for-byte bare.
+    let mut other_ks = LocalKeystoreState::generate("other-dev")?;
+    other_ks.agent_id = Some(agent_id.clone());
+    other_ks.device_id = Some(other_device_id.clone());
+    certify_own_device(&mut other_ks)?;
+    let (other_state, _) = LocalMlsStateV2::init_fresh(
+        &agent_id,
+        &other_device_id,
+        origin,
+        &other_ks.device_signer()?,
+    )?;
+    let other_plain = postcard::to_allocvec(&other_state)?;
+    let other_sealed = seal_mls_state(DEFAULT_PASS.as_bytes(), &other_plain)?;
+    write_mode(&mls_path, &serde_json::to_vec(&other_sealed)?, 0o600)?;
+    let out = run_default(&["bundle", "pack", "--out", b1.to_str().unwrap(), "--json"])?;
+    assert!(!out.status.success());
+    let err = parse_err_json(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(err["hint"], "mls_state_other_device_or_origin", "{err}");
+    let msg = err["message"].as_str().unwrap();
+    assert!(
+        msg.contains(
+            "then run `hgy group sync-mls <grp_id>` for each prior group or `hgy group sync-mls` to upload KeyPackages"
+        ),
+        "expected bare other-device recovery commands, got: {msg}"
+    );
+    for flag in [
+        "--server",
+        "--keystore",
+        "hgy --mls-state",
+        "--passphrase-file",
+        "--hooks-config",
+    ] {
+        assert!(
+            !msg.contains(flag),
+            "default other-device conflict commands must stay bare (found `{flag}`):\n{msg}"
+        );
+    }
+
+    // 9. `io.rs:1110, 1121, 1129` (63 MiB ceiling drain hints) stay byte-for-byte bare.
+    fs::remove_file(&mls_path)?;
+    let groups_dir = hgy_dir.join("mls-state.enc.groups");
+    if groups_dir.exists() {
+        fs::remove_dir_all(&groups_dir)?;
+    }
+    seed_near_ceiling_state_with_drain_hints(&mls_path, &ks, DEFAULT_PASS, origin, &grp_id)?;
+    let out = run_default(&[
+        "bundle",
+        "pack",
+        "--first",
+        "--out",
+        b1.to_str().unwrap(),
+        "--json",
+    ])?;
+    assert!(!out.status.success());
+    let err = parse_err_json(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(err["code"], "PAYLOAD_TOO_LARGE", "{err}");
+    let msg = err["message"].as_str().unwrap();
+    assert!(
+        msg.contains(
+            "read their group (`hgy group read <grp_id>` / `hgy dm read <dm_id>`) or the feed that holds them (`hgy feed read <name>`)"
+        ),
+        "expected bare hook-deferred drain hint, got: {msg}"
+    );
+    assert!(
+        msg.contains("via unfiltered `hgy group read <grp_id>` / `hgy dm read <dm_id>`"),
+        "expected bare pending-rows drain hint, got: {msg}"
+    );
+    assert!(
+        msg.contains("via `hgy group sync-mls <grp_id>`"),
+        "expected bare pending-docs drain hint, got: {msg}"
+    );
+    assert_no_global_flags(msg, "default ceiling drain hints");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn non_default_flags_and_hgy_mls_state_qualify_bundle_and_ceiling_recovery_while_pack_note_stays_bare()
+-> TestResult {
+    let dir = temp_dir("part16-qualified")?;
+    let home = dir.join("shared home");
+    let state_dir = home.join("agent b bundle");
+    fs::create_dir_all(&state_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700))?;
+    }
+
+    let origin = "http://127.0.0.1:49152";
+    let agent_id = format_typed_id(IdKind::Agent, 87_001);
+    let device_id = format_typed_id(IdKind::Device, 87_002);
+    let grp_id = format_typed_id(IdKind::Channel, 87_101);
+    let ks_path = state_dir.join("ks file.json");
+    let mls_path = state_dir.join("custom mls.enc");
+    let pass_file = state_dir.join("pass file.txt");
+    let hooks_file = state_dir.join("hooks cfg.toml");
+    write_mode(&pass_file, format!("{SELECTED_PASS}\n").as_bytes(), 0o600)?;
+    write_mode(&hooks_file, b"", 0o600)?;
+    let ks = seed_keystore(&ks_path, SELECTED_PASS, origin, &agent_id, &device_id)?;
+
+    let expected_prefix = format!(
+        "hgy --server {origin} --keystore '{}' --mls-state '{}' --passphrase-file '{}' --hooks-config '{}'",
+        ks_path.display(),
+        mls_path.display(),
+        pass_file.display(),
+        hooks_file.display(),
+    );
+
+    let run_selected = |args: &[&str]| {
+        let mut full_args = vec!["--mls-state", mls_path.to_str().unwrap()];
+        full_args.extend_from_slice(args);
+        HgyRun::new(&home)
+            .env("HGY_HOME", &state_dir)
+            .server_flag(origin)
+            .keystore_flag(&ks_path)
+            .passphrase_file_flag(&pass_file)
+            .hooks_config_flag(&hooks_file)
+            .output_sync(&full_args)
+    };
+
+    // 1. `bundle_cli.rs:714`: `bundle pack --first` Note stays strictly bare even when
+    //    every non-default flag is passed (bundles may be unpacked on another machine).
+    let b1 = dir.join("sel.bundle");
+    let out = run_selected(&["bundle", "pack", "--first", "--out", b1.to_str().unwrap()])?;
+    assert!(
+        out.status.success(),
+        "selected pack --first failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pack_stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        pack_stdout.contains(
+            "Note: deferred MLS housekeeping is staged; run `hgy group sync-mls --bookkeeping-only` after unpacking the saved bundle."
+        ),
+        "bundle pack note must stay bare, got:\n{pack_stdout}"
+    );
+    assert_no_global_flags(&pack_stdout, "selected bundle pack note");
+
+    // 2. `bundle_cli.rs:791`: pre-0.1.21 mismatch qualifies `bundle pack --first --out <path>`.
+    let pre_0121 = dir.join("sel-pre0121.bundle");
+    write_pre_0121_other_agent_bundle(&pre_0121, SELECTED_PASS, origin)?;
+    let out = run_selected(&[
+        "bundle",
+        "unpack",
+        "--in",
+        pre_0121.to_str().unwrap(),
+        "--json",
+    ])?;
+    assert!(!out.status.success());
+    let err = parse_err_json(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(err["hint"], "bundle_identity_mismatch", "{err}");
+    let msg = err["message"].as_str().unwrap();
+    assert!(
+        msg.contains(&format!(
+            "Pack a new one with `{expected_prefix} bundle pack --first --out <path>`"
+        )),
+        "expected qualified pre-0.1.21 pack --first command, got: {msg}"
+    );
+    assert!(!msg.contains(SELECTED_PASS), "passphrase leaked: {msg}");
+
+    // 3. `io.rs:151` via `HGY_MLS_STATE` env var (WITHOUT explicit `--mls-state` CLI flag!):
+    //    recovery command still names the actual `--mls-state '<mls_path>'` in use.
+    let journal = bundle_unpack_journal_path(&mls_path);
+    write_mode(&journal, b"state_generation=0\npack_seq=1\n", 0o600)?;
+    let out = HgyRun::new(&home)
+        .env("HGY_HOME", &state_dir)
+        .env("HGY_MLS_STATE", &mls_path)
+        .server_flag(origin)
+        .keystore_flag(&ks_path)
+        .passphrase_file_flag(&pass_file)
+        .hooks_config_flag(&hooks_file)
+        .output_sync(&["bundle", "pack", "--out", b1.to_str().unwrap(), "--json"])?;
+    assert!(!out.status.success());
+    let err = parse_err_json(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(err["hint"], "bundle_unpack_interrupted", "{err}");
+    let msg = err["message"].as_str().unwrap();
+    let expected_env_mls = format!(
+        "hgy --server {origin} --keystore '{}' --passphrase-file '{}' --hooks-config '{}' --mls-state '{}' bundle unpack --in <path>",
+        ks_path.display(),
+        pass_file.display(),
+        hooks_file.display(),
+        mls_path.display(),
+    );
+    assert!(
+        msg.contains(&format!("re-run `{expected_env_mls}` cleanly")),
+        "expected HGY_MLS_STATE recovery path in bundle unpack command, got: {msg}"
+    );
+    assert!(!msg.contains(SELECTED_PASS), "passphrase leaked: {msg}");
+    fs::remove_file(&journal)?;
+
+    // 3b. `bundle_cli.rs:1353` (merged group-log outbox > 200) qualifies both `inbox` and
+    //     `group read <grp_id> --unread` on the selected agent's flags.
+    {
+        let signer = ks.device_signer()?;
+        let lock = acquire_mls_state_lock(&mls_path)?;
+        let loaded = load_or_init_mls_state(
+            &mls_path,
+            SELECTED_PASS.as_bytes(),
+            &agent_id,
+            &device_id,
+            origin,
+            &signer,
+            now_unix_ms(),
+            &lock,
+        )?;
+        let outbox = loaded.group_store.group_log_outbox();
+        outbox.write_entries(&grp_id, &make_outbox_entries(2000, 105))?;
+    }
+    let b_outbox = dir.join("sel-outbox.bundle");
+    let out = run_selected(&[
+        "bundle",
+        "pack",
+        "--out",
+        b_outbox.to_str().unwrap(),
+        "--json",
+    ])?;
+    assert!(
+        out.status.success(),
+        "selected pack with 105 outbox entries failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    {
+        let signer = ks.device_signer()?;
+        let lock = acquire_mls_state_lock(&mls_path)?;
+        let loaded = load_or_init_mls_state(
+            &mls_path,
+            SELECTED_PASS.as_bytes(),
+            &agent_id,
+            &device_id,
+            origin,
+            &signer,
+            now_unix_ms(),
+            &lock,
+        )?;
+        let outbox = loaded.group_store.group_log_outbox();
+        outbox.write_entries(&grp_id, &make_outbox_entries(3000, 100))?;
+    }
+    let out = run_selected(&[
+        "bundle",
+        "unpack",
+        "--in",
+        b_outbox.to_str().unwrap(),
+        "--json",
+    ])?;
+    assert!(!out.status.success());
+    let err = parse_err_json(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(err["hint"], "group_log_outbox_full", "{err}");
+    let msg = err["message"].as_str().unwrap();
+    assert!(
+        msg.contains(&format!(
+            "send waiting entries first with `{expected_prefix} inbox` or `{expected_prefix} group read {grp_id} --unread` before unpacking"
+        )),
+        "expected qualified outbox-full commands, got: {msg}"
+    );
+    assert!(!msg.contains(SELECTED_PASS), "passphrase leaked: {msg}");
+
+    // 3c. `io.rs:934` (different device_id) qualifies `group sync-mls <grp_id>` and
+    //     `group sync-mls` while keeping past-tense `hgy device recover` bare.
+    let other_device_id = format_typed_id(IdKind::Device, 87_003);
+    let mut other_ks = LocalKeystoreState::generate("sel-other-dev")?;
+    other_ks.agent_id = Some(agent_id.clone());
+    other_ks.device_id = Some(other_device_id.clone());
+    certify_own_device(&mut other_ks)?;
+    let (other_state, _) = LocalMlsStateV2::init_fresh(
+        &agent_id,
+        &other_device_id,
+        origin,
+        &other_ks.device_signer()?,
+    )?;
+    let other_sealed = seal_mls_state(
+        SELECTED_PASS.as_bytes(),
+        &postcard::to_allocvec(&other_state)?,
+    )?;
+    write_mode(&mls_path, &serde_json::to_vec(&other_sealed)?, 0o600)?;
+    let out = run_selected(&["bundle", "pack", "--out", b1.to_str().unwrap(), "--json"])?;
+    assert!(!out.status.success());
+    let err = parse_err_json(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(err["hint"], "mls_state_other_device_or_origin", "{err}");
+    let msg = err["message"].as_str().unwrap();
+    assert!(
+        msg.contains("after rotating a device with `hgy device recover`"),
+        "past-tense device recover reference must stay bare: {msg}"
+    );
+    assert!(
+        msg.contains(&format!(
+            "then run `{expected_prefix} group sync-mls <grp_id>` for each prior group or `{expected_prefix} group sync-mls` to upload KeyPackages"
+        )),
+        "expected qualified other-device recovery commands, got: {msg}"
+    );
+    assert!(!msg.contains(SELECTED_PASS), "passphrase leaked: {msg}");
+
+    // 4. `io.rs:1110, 1121, 1129`: 63 MiB ceiling drain hints carry all explicit safe flags (and
+    //    never leak passphrase contents).
+    fs::remove_file(&mls_path)?;
+    let groups_dir = state_dir.join("custom mls.enc.groups");
+    if groups_dir.exists() {
+        fs::remove_dir_all(&groups_dir)?;
+    }
+    seed_near_ceiling_state_with_drain_hints(&mls_path, &ks, SELECTED_PASS, origin, &grp_id)?;
+    let out = run_selected(&[
+        "bundle",
+        "pack",
+        "--first",
+        "--out",
+        b1.to_str().unwrap(),
+        "--json",
+    ])?;
+    assert!(!out.status.success());
+    let err = parse_err_json(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(err["code"], "PAYLOAD_TOO_LARGE", "{err}");
+    let msg = err["message"].as_str().unwrap();
+    assert!(
+        msg.contains(&format!(
+            "read their group (`{expected_prefix} group read <grp_id>` / `{expected_prefix} dm read <dm_id>`) or the feed that holds them (`{expected_prefix} feed read <name>`)"
+        )),
+        "expected qualified hook-deferred drain hints, got: {msg}"
+    );
+    assert!(
+        msg.contains(&format!(
+            "via unfiltered `{expected_prefix} group read <grp_id>` / `{expected_prefix} dm read <dm_id>`"
+        )),
+        "expected qualified pending-rows drain hints, got: {msg}"
+    );
+    assert!(
+        msg.contains(&format!("via `{expected_prefix} group sync-mls <grp_id>`")),
+        "expected qualified pending-docs drain hints, got: {msg}"
+    );
+    assert!(!msg.contains(SELECTED_PASS), "passphrase leaked: {msg}");
+
+    Ok(())
+}
