@@ -707,8 +707,13 @@ async fn watch_drain_timeout_retains_cursor_save_and_offloads_shutdown_dlq_in_or
         let shutdown_at = Instant::now();
         let _ = shutdown_tx.send(());
         fs::write(&release_evt1, b"go").expect("release evt1");
+        // The callback may still be writing its hidden temp file while this polls, and `records()` panics on
+        // such a file: count completed records only.
         assert!(
-            wait_until(Duration::from_secs(3), || cb_cap_bg.records().len() == 1).await,
+            wait_until(Duration::from_secs(3), || {
+                cb_cap_bg.records_after_killed_callback().len() == 1
+            })
+            .await,
             "evt1 callback must finish during drain_timeout"
         );
 
