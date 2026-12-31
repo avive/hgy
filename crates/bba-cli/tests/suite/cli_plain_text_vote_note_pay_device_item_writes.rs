@@ -1405,26 +1405,26 @@ async fn vote_note_pay_device_and_item_writes_emit_plain_text_and_neutralize_hos
         device_id: alice_dev_id.clone(),
     };
     assert_eq!(
-        format_device_revoke_plain(&clean_rev, false, true),
+        format_device_revoke_plain(&clean_rev, false, true, "Recover it."),
         format!("Revoked device {alice_dev_id} (revoked=true)")
     );
     assert_eq!(
-        format_device_revoke_plain(&clean_rev, true, true),
+        format_device_revoke_plain(&clean_rev, true, true, "Recover it."),
         format!(
-            "Revoked device {alice_dev_id} (revoked=true, self_revoked=true; cached session cleared — run `hgy device recover` or switch `--keystore`)"
+            "Revoked device {alice_dev_id} (revoked=true, self_revoked=true; cached session cleared). Recover it. Or switch `--keystore`."
         )
     );
     assert_eq!(
-        format_device_revoke_plain(&clean_rev, true, false),
+        format_device_revoke_plain(&clean_rev, true, false, "Recover it."),
         format!(
-            "Revoked device {alice_dev_id} (revoked=true, self_revoked=true; local session cleanup failed — run `hgy device recover` or switch `--keystore`)"
+            "Revoked device {alice_dev_id} (revoked=true, self_revoked=true; local session cleanup failed). Recover it. Or switch `--keystore`."
         )
     );
     let hostile_rev = RevokeDeviceResponseDto {
         revoked: true,
         device_id: "dev_bad\nFORGED".to_string(),
     };
-    let rev_h = format_device_revoke_plain(&hostile_rev, false, true);
+    let rev_h = format_device_revoke_plain(&hostile_rev, false, true, "Recover it.");
     assert_eq!(rev_h, "Revoked device [unsafe_id] (revoked=true)");
     assert!(!rev_h.contains("FORGED"));
 
@@ -1700,6 +1700,18 @@ async fn device_revoke_and_recover_live_json_parity_cleanup_failure_and_hostile_
     assert!(!rev_other_hs.contains("FORGED_REV"));
     hostile_mode.store(false, Ordering::SeqCst);
 
+    // Both commands that a self-revocation names act on the revoked device's keystore.
+    let recover = |keystore: &std::path::Path| {
+        let recover = format!(
+            "hgy --server {base_url} --keystore {} --passphrase-file {} device recover",
+            keystore.display(),
+            pass_file.display()
+        );
+        format!(
+            "To get a new device, choose one of two commands. `{recover} --out-keystore <new-path> --out-passphrase-file <0600-path>` writes a new keystore and keeps this one. `{recover} --overwrite-keystore` replaces this one."
+        )
+    };
+
     // 2. `device revoke` (self, writable keystore dir): plain text + complete `--json` bytes.
     let ks_self_plain = home.join("ks-self-plain.json");
     make_enrolled_ks(&ks_self_plain)?;
@@ -1717,7 +1729,8 @@ async fn device_revoke_and_recover_live_json_parity_cleanup_failure_and_hostile_
     assert_eq!(
         String::from_utf8_lossy(&out_rev_self.stdout).trim(),
         format!(
-            "Revoked device {alice_dev_id} (revoked=true, self_revoked=true; cached session cleared — run `hgy device recover` or switch `--keystore`)"
+            "Revoked device {alice_dev_id} (revoked=true, self_revoked=true; cached session cleared). {} Or switch `--keystore`.",
+            recover(&ks_self_plain)
         )
     );
     let ks_after_self =
@@ -1750,7 +1763,7 @@ async fn device_revoke_and_recover_live_json_parity_cleanup_failure_and_hostile_
             "revoked": true,
             "device_id": alice_dev_id,
             "self_revoked": true,
-            "hint": "this keystore's device was revoked and its cached session was cleared; run `hgy device recover` or switch --keystore",
+            "hint": format!("this keystore's device was revoked and its cached session was cleared. {} Or switch --keystore.", recover(&ks_self_json)),
         }),
     )?;
 
@@ -1799,7 +1812,8 @@ async fn device_revoke_and_recover_live_json_parity_cleanup_failure_and_hostile_
         assert_eq!(
             ro_plain_s.trim(),
             format!(
-                "Revoked device {alice_dev_id} (revoked=true, self_revoked=true; local session cleanup failed — run `hgy device recover` or switch `--keystore`)"
+                "Revoked device {alice_dev_id} (revoked=true, self_revoked=true; local session cleanup failed). {} Or switch `--keystore`.",
+                recover(&ks_ro)
             )
         );
         assert!(!ro_plain_s.contains("cached session cleared"));
@@ -1819,7 +1833,7 @@ async fn device_revoke_and_recover_live_json_parity_cleanup_failure_and_hostile_
                 "device_id": alice_dev_id,
                 "self_revoked": true,
                 "local_session_cleared": false,
-                "hint": "this keystore's device was revoked on the server, but clearing its local cached session failed; run `hgy device recover` or switch --keystore",
+                "hint": format!("this keystore's device was revoked on the server, but clearing its local cached session failed. {} Or switch --keystore.", recover(&ks_ro)),
             }),
         )?;
         let ro_json_err = String::from_utf8_lossy(&out_ro_json.stderr);

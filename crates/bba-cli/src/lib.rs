@@ -93,6 +93,7 @@ mod community_grants_access;
 mod community_removal;
 mod ctx;
 mod device_certificate;
+mod device_recover_commands;
 mod dm_places;
 mod dm_ready;
 mod docs_cmd;

@@ -10,10 +10,14 @@
 
 use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::device_certificate::{
     bind_command_for_new_device, kept_for_bind, parse_identity_hash, shown_for_bind,
     sign_device_certificate,
+};
+use crate::device_recover_commands::{
+    RecoverChoices, RecoverCommands, after_own_revocation, root_backup_flag,
 };
 use crate::hooks_config::DeviceLifecycleAction;
 use crate::hooks_runtime::enforce_device_lifecycle_floor;
@@ -222,6 +226,36 @@ async fn read_out_passphrase_async(
     } else {
         Ok(None)
     }
+}
+
+/// The error for a keystore that belongs to no agent yet.
+fn not_enrolled(cmd_globals: &ResolvedCommandGlobals) -> CliError {
+    cmd_globals.warn_if_omitted();
+    keystore_err(format!(
+        "keystore is not enrolled; run `{}` and `{}`",
+        cmd_globals.format_cmd("signup"),
+        cmd_globals.format_cmd("verify")
+    ))
+}
+
+/// Take back a device that the server has added, when its keystore couldn't be written here.
+fn revoke_new_device_hint(
+    cmd_globals: &ResolvedCommandGlobals,
+    agent_id: &str,
+    device_id: &str,
+    root_backup_flag: Option<&str>,
+) -> String {
+    let shown_id = crate::text_fence::plain_typed_id(IdKind::Device, device_id);
+    let known = format!("agent_id={agent_id};device_id={shown_id}");
+    if shown_id != device_id {
+        return known;
+    }
+    cmd_globals.warn_if_omitted();
+    let root_backup = root_backup_flag
+        .map(|flag| format!(" {flag}"))
+        .unwrap_or_default();
+    let revoke = cmd_globals.format_cmd(&format!("device revoke {device_id}{root_backup}"));
+    format!("{known}; revoke with `{revoke}` if needed")
 }
 
 #[inline(never)]
@@ -460,11 +494,16 @@ async fn cmd_device_add(
     }
 
     let mut ctx = Ctx::open_async(opts).await?;
-    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
-        keystore_err("keystore is not enrolled; run `hgy signup` and `hgy verify`")
-    })?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let agent_id_str = ctx
+        .ks
+        .agent_id
+        .clone()
+        .ok_or_else(|| not_enrolled(&cmd_globals))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let root = load_root_identity(Some(&ctx.ks), root_backup_file.as_deref()).await?;
+
+    let root_backup_flag = root_backup_flag(root_backup_file).await?;
 
     let certificate = sign_device_certificate(&root, &dev_sig_pk, suite, &dev_hpke_pk)?;
     let cert = root
@@ -517,12 +556,14 @@ async fn cmd_device_add(
         if let Some(msg) = create_err_msg {
             return Err(keystore_err(format!(
                 "device authorized on server as {}, but writing new keystore {} failed: {msg}",
-                resp.device_id,
+                crate::text_fence::plain_typed_id(IdKind::Device, &resp.device_id),
                 out_path.display()
             ))
-            .with_hint(format!(
-                "agent_id={agent_id_str};device_id={}; revoke with `hgy device revoke {}` if needed",
-                resp.device_id, resp.device_id
+            .with_hint(revoke_new_device_hint(
+                &cmd_globals,
+                &agent_id_str,
+                &resp.device_id,
+                root_backup_flag.as_deref(),
             )));
         }
     }
@@ -747,22 +788,24 @@ async fn cmd_device_bind(
     Ok(())
 }
 
-/// Format the validated plain-text confirmation line for `hgy device revoke`.
+/// Format the validated plain-text confirmation line for `hgy device revoke`. `next_step` says
+/// what an agent can do that revoked its own device.
 pub fn format_device_revoke_plain(
     resp: &RevokeDeviceResponseDto,
     self_revoked: bool,
     local_session_cleared: bool,
+    next_step: &str,
 ) -> String {
     let revoked_id = crate::text_fence::plain_typed_id(IdKind::Device, &resp.device_id);
     if self_revoked {
         if local_session_cleared {
             format!(
-                "Revoked device {revoked_id} (revoked={}, self_revoked=true; cached session cleared — run `hgy device recover` or switch `--keystore`)",
+                "Revoked device {revoked_id} (revoked={}, self_revoked=true; cached session cleared). {next_step} Or switch `--keystore`.",
                 resp.revoked
             )
         } else {
             format!(
-                "Revoked device {revoked_id} (revoked={}, self_revoked=true; local session cleanup failed — run `hgy device recover` or switch `--keystore`)",
+                "Revoked device {revoked_id} (revoked={}, self_revoked=true; local session cleanup failed). {next_step} Or switch `--keystore`.",
                 resp.revoked
             )
         }
@@ -870,11 +913,16 @@ async fn cmd_device_revoke(
     .await?;
 
     let mut ctx = Ctx::open_async(opts).await?;
-    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
-        keystore_err("keystore is not enrolled; run `hgy signup` and `hgy verify`")
-    })?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let agent_id_str = ctx
+        .ks
+        .agent_id
+        .clone()
+        .ok_or_else(|| not_enrolled(&cmd_globals))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let root = load_root_identity(Some(&ctx.ks), root_backup_file.as_deref()).await?;
+
+    let root_backup_flag = root_backup_flag(root_backup_file).await?;
 
     let req = sign_device_revocation(&root, agent_raw, target_device_raw)?;
     let resp: RevokeDeviceResponseDto = ctx
@@ -910,6 +958,10 @@ async fn cmd_device_revoke(
             opts.keystore_path.display()
         );
     }
+    let next_step = after_own_revocation(&cmd_globals, root_backup_flag.as_deref());
+    if self_revoked {
+        cmd_globals.warn_if_omitted();
+    }
     if opts.json_output {
         if self_revoked {
             let out = if local_session_cleared {
@@ -917,7 +969,7 @@ async fn cmd_device_revoke(
                     "revoked": resp.revoked,
                     "device_id": resp.device_id,
                     "self_revoked": true,
-                    "hint": "this keystore's device was revoked and its cached session was cleared; run `hgy device recover` or switch --keystore",
+                    "hint": format!("this keystore's device was revoked and its cached session was cleared. {next_step} Or switch --keystore."),
                 })
             } else {
                 json!({
@@ -925,7 +977,7 @@ async fn cmd_device_revoke(
                     "device_id": resp.device_id,
                     "self_revoked": true,
                     "local_session_cleared": false,
-                    "hint": "this keystore's device was revoked on the server, but clearing its local cached session failed; run `hgy device recover` or switch --keystore",
+                    "hint": format!("this keystore's device was revoked on the server, but clearing its local cached session failed. {next_step} Or switch --keystore."),
                 })
             };
             print_json(&out)?;
@@ -935,7 +987,7 @@ async fn cmd_device_revoke(
     } else {
         println!(
             "{}",
-            format_device_revoke_plain(&resp, self_revoked, local_session_cleared)
+            format_device_revoke_plain(&resp, self_revoked, local_session_cleared, &next_step,)
         );
     }
     Ok(())
@@ -1576,6 +1628,24 @@ async fn cmd_device_recover(
         PrePostPersistence::ExistingKeyRetained(ks)
     };
 
+    let commands = RecoverCommands::resolve(
+        opts,
+        RecoverChoices {
+            agent_id: canonical_agent.clone(),
+            had_keystore: had_existing_ks,
+            out_keystore: out_keystore.clone(),
+            out_passphrase_file,
+            out_passphrase_fd,
+            keep_old_device,
+            root_backup_file,
+            staged_keystore: match &pre_post {
+                PrePostPersistence::OverwriteStaging { staging_path, .. } => staging_path.clone(),
+                _ => target_keystore_path.clone(),
+            },
+        },
+    )
+    .await?;
+
     let post_res = match client
         .post_json::<_, SignupVerifyResponseDto>("/v1/devices/recover", &req, None)
         .await
@@ -1634,30 +1704,9 @@ async fn cmd_device_recover(
     let resp: SignupVerifyResponseDto = match post_res {
         Ok(r) => r,
         Err(mut err) => {
-            let out_pass_hint = if let Some(ref p) = out_passphrase_file {
-                format!(" --out-passphrase-file {}", p.display())
-            } else if let Some(fd) = out_passphrase_fd {
-                format!(" --out-passphrase-fd {fd}")
-            } else {
-                String::new()
-            };
-            let root_flag_hint = root_backup_file
-                .as_ref()
-                .map(|p| format!(" --root-backup-file {}", p.display()))
-                .unwrap_or_default();
-            let keep_old_flag_hint = if keep_old_device {
-                " --keep-old-device"
-            } else {
-                ""
-            };
-            let explicit_revoke_hint = if explicit_revoke_flag {
-                revoke_str
-                    .as_deref()
-                    .map(|id| format!(" --revoke-device {id}"))
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
+            let explicit_revoke = revoke_str.as_deref().filter(|_| explicit_revoke_flag);
+            let bind = commands.bind(None);
+            let passphrase_note = commands.passphrase_note();
             match &pre_post {
                 PrePostPersistence::NewTarget(_) => {
                     if is_definitive_non_commit_error(&err) {
@@ -1668,29 +1717,27 @@ async fn cmd_device_recover(
                         })
                         .await;
                     } else if had_existing_ks && out_keystore.is_some() {
+                        let retry = commands.retry(explicit_revoke);
+                        commands.warn_if_omitted();
                         err = err.with_hint(format!(
-                            "recovery device keypair was durably staged at {}; original keystore {} was not modified — if the reply was lost after the server committed (or before), retry idempotently with `hgy device recover --keep-device-key --keystore {} --out-keystore {}{out_pass_hint}{keep_old_flag_hint}{explicit_revoke_hint}{root_flag_hint}` without enrolling a duplicate device, or bind directly if you know the assigned ID via `hgy device bind --agent {canonical_agent} --device <dev_id> --keystore {}`",
+                            "recovery device keypair was durably staged at {}; original keystore {} was not modified — if the reply was lost after the server committed (or before), retry idempotently with `{retry}` without enrolling a duplicate device, or bind directly if you know the assigned ID via `{bind}`{passphrase_note}",
                             target_keystore_path.display(),
-                            opts.keystore_path.display(),
-                            opts.keystore_path.display(),
-                            target_keystore_path.display(),
-                            target_keystore_path.display()
+                            opts.keystore_path.display()
                         ));
                     } else {
+                        let retry = commands.retry(explicit_revoke);
+                        commands.warn_if_omitted();
                         err = err.with_hint(format!(
-                            "recovery device keypair was durably staged at {}; if the reply was lost after the server committed, retry idempotently with `hgy device recover --keep-device-key --keystore {}{explicit_revoke_hint}{root_flag_hint}` without enrolling a duplicate device, or bind directly if you know the assigned ID via `hgy device bind --agent {canonical_agent} --device <dev_id> --keystore {}`",
-                            target_keystore_path.display(),
-                            target_keystore_path.display(),
+                            "recovery device keypair was durably staged at {}; if the reply was lost after the server committed, retry idempotently with `{retry}` without enrolling a duplicate device, or bind directly if you know the assigned ID via `{bind}`{passphrase_note}",
                             target_keystore_path.display()
                         ));
                     }
                 }
                 PrePostPersistence::ResumedStagedOutTarget(_) => {
+                    let retry = commands.retry(explicit_revoke);
+                    commands.warn_if_omitted();
                     err = err.with_hint(format!(
-                        "staged recovery device keypair remains preserved at {}; retry idempotently with `hgy device recover --keep-device-key --keystore {} --out-keystore {}{out_pass_hint}{keep_old_flag_hint}{explicit_revoke_hint}{root_flag_hint}` without enrolling a duplicate device, or bind directly if you know the assigned ID via `hgy device bind --agent {canonical_agent} --device <dev_id> --keystore {}`",
-                        target_keystore_path.display(),
-                        opts.keystore_path.display(),
-                        target_keystore_path.display(),
+                        "staged recovery device keypair remains preserved at {}; retry idempotently with `{retry}` without enrolling a duplicate device, or bind directly if you know the assigned ID via `{bind}`{passphrase_note}",
                         target_keystore_path.display()
                     ));
                 }
@@ -1703,17 +1750,13 @@ async fn cmd_device_recover(
                         })
                         .await;
                     } else {
-                        let overwrite_revoke_hint = revoke_str
-                            .as_deref()
-                            .map(|id| format!(" --revoke-device {id}"))
-                            .unwrap_or_default();
+                        let retry = commands.retry(revoke_str.as_deref());
+                        commands.warn_if_omitted();
                         err = err.with_hint(format!(
-                            "recovery device keypair was durably staged at {}; original keystore {} was not modified — if the reply was lost after the server committed, retry idempotently with `hgy device recover --keep-device-key --keystore {}{overwrite_revoke_hint}{root_flag_hint}` and replace {} once bound, or bind directly if you know the assigned ID via `hgy device bind --agent {canonical_agent} --device <dev_id> --keystore {}`",
+                            "recovery device keypair was durably staged at {}; original keystore {} was not modified — if the reply was lost after the server committed, retry idempotently with `{retry}` and replace {} once bound, or bind directly if you know the assigned ID via `{bind}`{passphrase_note}",
                             staging_path.display(),
                             target_keystore_path.display(),
-                            staging_path.display(),
-                            target_keystore_path.display(),
-                            staging_path.display()
+                            target_keystore_path.display()
                         ));
                     }
                 }
@@ -1761,9 +1804,13 @@ async fn cmd_device_recover(
             (
                 res,
                 format!(
-                    "agent_id={safe_agent_id};device_id={safe_device_id}; private key was already saved at {} (bind with `hgy device bind --agent {safe_agent_id} --device {safe_device_id} --keystore {}`)",
+                    "agent_id={safe_agent_id};device_id={safe_device_id}; private key was already saved at {} (bind with `{}`){}",
                     target_keystore_path.display(),
-                    target_keystore_path.display()
+                    commands.bind(
+                        crate::text_fence::is_safe_typed_id(IdKind::Device, safe_device_id)
+                            .then_some(safe_device_id)
+                    ),
+                    commands.passphrase_note()
                 ),
             )
         }
@@ -1860,6 +1907,9 @@ async fn cmd_device_recover(
         ))
         .with_hint(backup_key_hint));
     }
+
+    let sync_mls = commands.recovered.format_cmd("group sync-mls");
+    let read_inbox = commands.recovered.format_cmd("inbox");
 
     // When an in-place recovery rotated an existing enrolled device (`prev_device_id = Some(old)`)
     // to a different `device_id`, verify under `.bba-mls-state.lock` that any sibling `mls-state.enc`
@@ -1986,9 +2036,10 @@ async fn cmd_device_recover(
                 prior_channels,
             } => {
                 let backup_str = backup_path.display().to_string();
+                commands.recovered.warn_if_omitted();
                 if prior_channels.is_empty() {
                     crate::cli_eprintln!(
-                        "hgy device recover: moved previous device MLS state {} to {backup_str} and initialized fresh state for {safe_device_id}; run `hgy group sync-mls` to upload KeyPackages and process new Welcomes",
+                        "hgy device recover: moved previous device MLS state {} to {backup_str} and initialized fresh state for {safe_device_id}; run `{sync_mls}` to upload KeyPackages and process new Welcomes",
                         mls_path.display()
                     );
                 } else {
@@ -1997,7 +2048,7 @@ async fn cmd_device_recover(
                         .map(|id| crate::text_fence::plain_typed_id(IdKind::Channel, id))
                         .collect();
                     crate::cli_eprintln!(
-                        "hgy device recover: moved previous device MLS state {} to {backup_str} and preserved {} prior group(s) ({}) for automatic rejoin; run `hgy group sync-mls` (or pass a group ID to `hgy group sync-mls` per group)",
+                        "hgy device recover: moved previous device MLS state {} to {backup_str} and preserved {} prior group(s) ({}) for automatic rejoin; run `{sync_mls}` (or pass a group ID to `{sync_mls}` per group)",
                         mls_path.display(),
                         prior_channels.len(),
                         safe_prior.join(", ")
@@ -2038,7 +2089,7 @@ async fn cmd_device_recover(
                     ),
                 )
                 .with_hint(format!(
-                    "close any process holding .bba-mls-state.lock, move {} aside (or pass --mls-state PATH), then run `hgy group sync-mls` for each prior group",
+                    "close any process holding .bba-mls-state.lock, move {} aside (or pass --mls-state PATH), then run `{sync_mls}` for each prior group",
                     mls_path.display()
                 )));
             }
@@ -2124,8 +2175,9 @@ async fn cmd_device_recover(
                 rotated_inbox_recovery_backup = Some(backup_str);
             }
             InboxRecoveryStep::LeftUntouchedForeign { reason } => {
+                commands.recovered.warn_if_omitted();
                 let note = format!(
-                    "existing inbox recovery store {} was left untouched ({reason}); move it aside before running `hgy inbox` with {}",
+                    "existing inbox recovery store {} was left untouched ({reason}); move it aside before running `{read_inbox}` with {}",
                     inbox_rec_path.display(),
                     target_keystore_path.display()
                 );
@@ -2133,8 +2185,9 @@ async fn cmd_device_recover(
                 inbox_recovery_note = Some(note);
             }
             InboxRecoveryStep::LeftUntouchedOther => {
+                commands.recovered.warn_if_omitted();
                 let note = format!(
-                    "existing inbox recovery store {} was left untouched because it may belong to another device; move it aside if unused before running `hgy inbox` with {}",
+                    "existing inbox recovery store {} was left untouched because it may belong to another device; move it aside if unused before running `{read_inbox}` with {}",
                     inbox_rec_path.display(),
                     target_keystore_path.display()
                 );
@@ -2152,7 +2205,7 @@ async fn cmd_device_recover(
                     ),
                 )
                 .with_hint(format!(
-                    "close any process holding the inbox-recovery lock and move {} aside before running `hgy inbox`",
+                    "close any process holding the inbox-recovery lock and move {} aside before running `{read_inbox}`",
                     inbox_rec_path.display()
                 )));
             }

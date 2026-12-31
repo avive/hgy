@@ -461,6 +461,13 @@ pub async fn run_with_args_and_floor_paths(
     } else {
         None
     };
+    // With `--keychain`, `passphrase` is what the OS keychain holds for the keystore. No run in a test
+    // reads the keychain of the person who runs it.
+    let passphrase = passphrase.map(|p| Zeroizing::new(p.to_string()));
+    let (env_passphrase, resolved_passphrase) = match passphrase {
+        Some(held) if args.contains(&"--keychain") => (None, std::sync::OnceLock::from(held)),
+        given => (given, std::sync::OnceLock::new()),
+    };
     let mut opts = GlobalOpts {
         server_url: server_url.to_string(),
         explicit_server_arg: false,
@@ -472,10 +479,10 @@ pub async fn run_with_args_and_floor_paths(
         cli_passphrase_fd: None,
         explicit_passphrase_fd_arg: None,
         env_passphrase_file_path: None,
-        env_passphrase: passphrase.map(|p| Zeroizing::new(p.to_string())),
+        env_passphrase,
         use_keychain: false,
         non_interactive: true,
-        resolved_passphrase: std::sync::OnceLock::new(),
+        resolved_passphrase,
         cached_hooks_config: std::sync::OnceLock::new(),
         pre_screened_unauthed_origin: std::sync::Arc::new(std::sync::OnceLock::new()),
         shared_http_client: std::sync::Arc::new(std::sync::OnceLock::new()),
@@ -4784,7 +4791,7 @@ fn passphrase_source_flag(opts: &GlobalOpts) -> Option<String> {
 }
 
 /// `flag` with `path`, or with a placeholder when a shell can't take the path.
-fn path_flag_or_placeholder(flag: &'static str, path: &std::path::Path) -> String {
+pub(crate) fn path_flag_or_placeholder(flag: &'static str, path: &std::path::Path) -> String {
     format_explicit_path_flag(flag, path).unwrap_or_else(|_| format!("{flag} <path>"))
 }
 

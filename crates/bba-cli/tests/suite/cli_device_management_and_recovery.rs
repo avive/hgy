@@ -2888,6 +2888,85 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
             .expect("resumed drop-before device id");
         assert_ne!(drop_before_dev_id, committed_drop_after_dev_str);
 
+        // 7k. The passphrase comes from the OS keychain, whose entry belongs to the path of the
+        //     original keystore. A command that opens another file leaves `--keychain` out, and the
+        //     hint says how to give the passphrase of that file.
+        let backup = root_backup.to_str().unwrap_or("");
+        let ks_keychain_out_path = dir.join("ks-keychain-out.json");
+        drop_mode_knob.store(RECOVER_DROP_BEFORE_COMMIT, Ordering::SeqCst);
+        let lost = run_cli(
+            &[
+                "--keychain",
+                "device",
+                "recover",
+                "--out-keystore",
+                ks_keychain_out_path.to_str().unwrap_or(""),
+                "--out-passphrase-file",
+                worker_pass_file.to_str().unwrap_or(""),
+                "--root-backup-file",
+                backup,
+            ],
+            &server_url,
+            ks_drop_before_path.clone(),
+            Some(pass_str),
+            isolated_floor.clone(),
+        )
+        .await
+        .expect_err("a dropped reply");
+        let hint = lost.body.hint.unwrap_or_default();
+        let printed: Vec<&str> = hint.split('`').skip(1).step_by(2).collect();
+        assert_eq!(printed.len(), 2, "the retry and the bind command: {hint}");
+        assert!(
+            printed[0].contains(" --keychain ") && !printed[1].contains("--keychain"),
+            "only the retry opens the original keystore: {hint}"
+        );
+
+        drop_mode_knob.store(RECOVER_DROP_AFTER_COMMIT, Ordering::SeqCst);
+        let lost = run_cli(
+            &[
+                "--keychain",
+                "device",
+                "recover",
+                "--overwrite-keystore",
+                "--root-backup-file",
+                backup,
+            ],
+            &server_url,
+            ks_drop_before_path.clone(),
+            Some(pass_str),
+            isolated_floor.clone(),
+        )
+        .await
+        .expect_err("a dropped reply");
+        let hint = lost.body.hint.unwrap_or_default();
+        assert!(!hint.contains(pass_str), "no passphrase in a hint");
+        let printed: Vec<&str> = hint.split('`').skip(1).step_by(2).collect();
+        assert_eq!(printed[2], "--passphrase-file <0600-path>", "{hint}");
+        let original = ks_drop_before_path.display().to_string();
+        assert!(
+            hint.contains(&format!("the passphrase that you use for {original}")),
+            "{hint}"
+        );
+        let new_device = format_typed_id(
+            IdKind::Device,
+            last_committed_recover_dev.load(Ordering::SeqCst),
+        );
+        for (command, verb) in [(printed[0], "recover"), (printed[1], "bind")] {
+            assert!(!command.contains("--keychain"), "{command}");
+            let command = command.replace("<dev_id>", &new_device);
+            let mut args: Vec<&str> = command.split(' ').skip(1).collect();
+            assert!(args.contains(&verb), "{command}");
+            args.extend(["--passphrase-file", pass_file.to_str().unwrap_or("")]);
+            run_cli(
+                &args,
+                &server_url,
+                dir.join("no-keystore.json"),
+                None,
+                isolated_floor.clone(),
+            )
+            .await?;
+        }
+
         // 8. Negative guardrails: DLP secret in `--label` (exit 4), invalid device ID prefix (exit 2).
         let err_dlp = run_cli(
             &[
@@ -3109,7 +3188,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
             .ok_or("mock server task missing")??;
         assert_eq!(st.verified_add_count, 4);
         assert_eq!(st.verified_revoke_ids.len(), 2);
-        assert_eq!(st.verified_recover_count, 13);
+        assert_eq!(st.verified_recover_count, 15);
         // Expected revocations during recovery:
         // 1) explicit `--revoke-device <dev2>` on fresh recovery
         // 2) auto-revoke `<rec1>` during `--out-keystore` rotation
@@ -3120,6 +3199,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
         // 7) NO revoke during `--keep-device-key`
         // 8) auto-revoke `<root_only_src>` during DropAfterCommit `--out-keystore` (idempotent retry does not duplicate)
         // 9) auto-revoke `<committed_drop_after>` during DropBeforeCommit retry (retaining original revocation intent)
+        // 10) auto-revoke `<drop_before>` during DropAfterCommit `--overwrite-keystore` with `--keychain`
         assert_eq!(
             st.verified_recover_revoked_ids,
             vec![
@@ -3130,6 +3210,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
                 parse_typed_id(IdKind::Device, &new_ow_dev_id)?,
                 parse_typed_id(IdKind::Device, &root_only_src_dev_id)?,
                 committed_drop_after_dev_raw,
+                parse_typed_id(IdKind::Device, &drop_before_dev_id)?,
             ]
         );
         assert!(

@@ -143,6 +143,50 @@ impl SafeCommandGlobalsInput {
         }
     }
 
+    /// The options for commands about `keystore`, another keystore of the same computer, such as the
+    /// one that `hgy device recover --out-keystore` writes. Its passphrase comes from
+    /// `passphrase_file` or `passphrase_fd`, and from the caller's own source when both are `None`.
+    /// `--keychain` is left out, because an entry in the OS keychain belongs to one keystore path.
+    #[must_use]
+    pub(crate) fn for_keystore(
+        mut self,
+        keystore: PathBuf,
+        passphrase_file: Option<PathBuf>,
+        passphrase_fd: Option<i32>,
+    ) -> Self {
+        self.snapshot.keystore_path = keystore;
+        self.snapshot.has_explicit_keystore_arg = true;
+        self.snapshot.use_keychain = false;
+        if passphrase_file.is_some() || passphrase_fd.is_some() {
+            self.snapshot.explicit_passphrase_file_arg = passphrase_file;
+            self.snapshot.explicit_passphrase_fd_arg = passphrase_fd;
+            self.resolved_passphrase_source = None;
+        }
+        self
+    }
+
+    /// Whether no printed option and no variable of the caller gives the passphrase for another path:
+    /// it came from the OS keychain, or somebody typed it.
+    #[must_use]
+    pub(crate) fn passphrase_belongs_to_path(&self) -> bool {
+        let in_variable = self
+            .snapshot
+            .env_passphrase
+            .as_deref()
+            .is_some_and(|pass| !pass.trim().is_empty());
+        self.snapshot.explicit_passphrase_file_arg.is_none()
+            && self.snapshot.explicit_passphrase_fd_arg.is_none()
+            && self.resolved_passphrase_source.is_none()
+            && (self.snapshot.use_keychain || !in_variable)
+    }
+
+    /// Leave `--mls-state` out: the group state of a device never serves another device.
+    #[must_use]
+    pub(crate) fn without_mls_state(mut self) -> Self {
+        self.snapshot.mls_state_path = None;
+        self
+    }
+
     /// Format `hgy [<safe globals>] <tail>` inside a blocking worker using
     /// [`DoctorCommandGlobals::format_command`]. Omits `--keystore` when using the default
     /// `~/.hgy/keystore.json` without an explicit `--keystore` argument. Returns `None` if any
@@ -221,6 +265,7 @@ impl SafeCommandGlobalsInput {
             omitted_path_flags.push("--hooks-config");
         }
         let prefix = globals.format_prefix(include_keystore, include_mls_state, true);
+        let prefix_without_keystore = globals.format_prefix(false, include_mls_state, true);
         let include_read_keystore = self.snapshot.has_explicit_keystore_arg;
         let mut omitted_read_path_flags = Vec::new();
         if include_read_keystore && globals.keystore_flag.is_none() {
@@ -238,6 +283,7 @@ impl SafeCommandGlobalsInput {
             .unwrap_or_default();
         ResolvedCommandGlobals {
             prefix,
+            prefix_without_keystore,
             read_prefix,
             server_prefix,
             omitted_path_flags,
@@ -258,6 +304,7 @@ impl SafeCommandGlobalsInput {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ResolvedCommandGlobals {
     prefix: String,
+    prefix_without_keystore: String,
     read_prefix: String,
     server_prefix: String,
     omitted_path_flags: Vec<&'static str>,
@@ -278,6 +325,12 @@ impl ResolvedCommandGlobals {
     #[must_use]
     pub(crate) fn prefix(&self) -> &str {
         &self.prefix
+    }
+
+    /// [`Self::prefix`] without `--keystore`, for a command that names its keystore itself.
+    #[must_use]
+    pub(crate) fn prefix_without_keystore(&self) -> &str {
+        &self.prefix_without_keystore
     }
 
     /// Leading read-relevant global flags (`--server` plus explicit `--keystore` and
