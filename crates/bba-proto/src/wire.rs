@@ -1182,7 +1182,8 @@ pub struct MlsCommitRequestDto {
     /// asserts this commit is strictly cutting cryptographic leaf keys for lapsed `paid_subscription`
     /// subscribers (`remove_agent_ids`): aborts atomically with `409 CONFLICT` if any target renewed
     /// or holds an active pass, and leaves `cbn:` unwritten so paying again restores access.
-    /// When `false`, removing members is an explicit moderation kick that deletes `chp:` and writes `cbn:`.
+    /// When `false`, removing a member that did not leave on its own is a moderation kick: it bans the
+    /// member (`cbn:`) and cancels the timers of its paid pass. The pass itself stays.
     #[serde(default)]
     pub remove_if_expired_only: bool,
 }

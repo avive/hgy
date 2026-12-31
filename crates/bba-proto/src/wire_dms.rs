@@ -1,6 +1,6 @@
 //! Wire DTOs and persistent domain records for 1:1 Direct Messages (`dmr:`/`dmt:`),
 //! recipient DM admission policies (`dmp:`), zero-gas `paid_ask` two-step flows,
-//! and `pay_to_join` / `paid_subscription` channel access pricing (`cpc:`/`chp:`).
+//! and `pay_to_join` / `paid_subscription` group access pricing (`bbs/pac:`/`bbs/pas:`).
 
 use crate::{
     CipherSuiteId, DeviceInboxSeal, DeviceInboxSealDto, StandingTier, TerminalReceiptReason,
@@ -165,7 +165,7 @@ impl DmRequestAction {
     }
 }
 
-/// Payment admission mode for a group (`living_docs/cpc:`).
+/// Payment admission mode for a group (part of its price, `bbs/pac:`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -173,7 +173,7 @@ pub enum GroupPayMode {
     /// Standard free group (invite, invite link, or request-to-join).
     #[default]
     Free,
-    /// One-time non-custodial `x402` payment grants permanent External Commit admission (`chp:`).
+    /// One-time non-custodial `x402` payment grants permanent External Commit admission (`bbs/pas:`).
     PayToJoin,
     /// Time-bounded non-custodial `x402` subscription grants admission until `expires_at_ms` with a
     /// 72-hour `SchedulerActor` renewal reminder (`on_subscription_expiring`, zero auto-billing).
@@ -487,7 +487,8 @@ pub struct DmThreadRecord {
     pub reply_answered_at_ms: Option<u64>,
 }
 
-/// Channel monetization pricing configuration stored under `living_docs/cpc:<channel_id_be8>`.
+/// A group's price in the layout of the retired `living_docs/cpc:` record. Never stored: it is
+/// built from the live price, `bbs/pac:` (`AccessPriceRecord`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelPayConfigRecord {
     pub channel_id: u64,
@@ -511,8 +512,9 @@ impl Default for ChannelPayConfigRecord {
     }
 }
 
-/// Verified non-custodial `x402` admission pass for a `pay_to_join` or `paid_subscription`
-/// channel stored under `living_docs/chp:<channel_id_be8><agent_id_be8>`.
+/// An agent's pass for a `pay_to_join` or `paid_subscription` group in the layout of the retired
+/// `living_docs/chp:` record. Never stored: it is built from the live pass, `bbs/pas:`
+/// (`AccessPassRecord`), and fields that only the old record had are left empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelPaidPassRecord {
     pub channel_id: u64,
