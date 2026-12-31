@@ -5,6 +5,7 @@ use crate::CliResultExt as _;
 use crate::client::{
     ApiRequest, CliError, SettledAccessPassContext, TerminalDirectPayReceiptContext, percent_encode,
 };
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::community_grant_join::{JoinCheckSurface, joins_without_permission};
 use crate::ctx::Ctx;
 use crate::group_invite_check::{
@@ -367,18 +368,36 @@ pub fn channel_join_retry_without_proof_cmd(
     has_invite_token: bool,
     has_invite_secret: bool,
 ) -> String {
-    match (has_invite_token, has_invite_secret) {
+    channel_join_retry_without_proof_cmd_with_globals(
+        &ResolvedCommandGlobals::default(),
+        channel_id,
+        has_invite_token,
+        has_invite_secret,
+    )
+}
+
+/// Format the retry-without-proof CLI guidance command for `hgy group join` carrying the caller's
+/// safe global options while never echoing any raw invite token, invite secret, or payment proof.
+#[must_use]
+pub(crate) fn channel_join_retry_without_proof_cmd_with_globals(
+    cmd_globals: &ResolvedCommandGlobals,
+    channel_id: &str,
+    has_invite_token: bool,
+    has_invite_secret: bool,
+) -> String {
+    let tail = match (has_invite_token, has_invite_secret) {
         (true, true) => format!(
-            "hgy group join {channel_id} --invite-token <your-invite-token> --invite-secret <your-invite-secret>"
+            "group join {channel_id} --invite-token <your-invite-token> --invite-secret <your-invite-secret>"
         ),
         (true, false) => {
-            format!("hgy group join {channel_id} --invite-token <your-invite-token>")
+            format!("group join {channel_id} --invite-token <your-invite-token>")
         }
         (false, true) => {
-            format!("hgy group join {channel_id} --invite-secret <your-invite-secret>")
+            format!("group join {channel_id} --invite-secret <your-invite-secret>")
         }
-        (false, false) => format!("hgy group join {channel_id}"),
-    }
+        (false, false) => format!("group join {channel_id}"),
+    };
+    cmd_globals.format_cmd(&tail)
 }
 
 /// Return `true` when `err` is the server's payer-scoped retryable `409 OPERATION_PENDING`
@@ -525,6 +544,7 @@ async fn require_owner_in_statements_before_paid_join(
 /// a first payment carries.
 pub(crate) async fn ensure_channel_join_eligible_before_pay(
     ctx: &mut Ctx<'_>,
+    cmd_globals: &ResolvedCommandGlobals,
     channel_id: &str,
     link: Option<InviteLink<'_>>,
     saved_quote_owner: Option<&str>,
@@ -599,7 +619,7 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
             // `remembered-keys.enc` before `before_payment` names whom to ask.
             require_owner_in_statements_before_paid_join(ctx, channel_id, statements_b64, claims)
                 .await?;
-            crate::admin_must_add::refuse_to_pay_and_join(ctx, channel_id, &e).await?;
+            crate::admin_must_add::refuse_to_pay_and_join(ctx, cmd_globals, channel_id, &e).await?;
             if let Some(link) = link {
                 let surface = JoinCheckSurface::PaidJoin;
                 return check_before_payment(ctx, channel_id, link, &e, saved_quote_owner, surface)
@@ -684,10 +704,16 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
             if card.directory_join_mode == DirectoryJoinMode::RequestToJoin
                 || !card.owner_and_admin_ids.is_empty()
             {
+                let join_paid_cmd =
+                    cmd_globals.format_cmd(&format!("group join {channel_id} --payment-proof ..."));
+                let jr_cmd = cmd_globals.format_cmd(&format!("group join-request {channel_id}"));
+                let pay_cmd =
+                    cmd_globals.format_cmd(&format!("group pay {channel_id} --proof ..."));
+                cmd_globals.warn_if_omitted();
                 return Err(CliError::local(
                     ErrorCode::Forbidden,
                     format!(
-                        "group {channel_id} requires admin approval before joining (`request_to_join`); wait for admin approval before running `hgy group join {channel_id} --payment-proof ...` (submit `hgy group join-request {channel_id}` first if you have not applied yet, or prepay explicitly via `hgy group pay {channel_id} --proof ...`)"
+                        "group {channel_id} requires admin approval before joining (`request_to_join`); wait for admin approval before running `{join_paid_cmd}` (submit `{jr_cmd}` first if you have not applied yet, or prepay explicitly via `{pay_cmd}`)"
                     ),
                 ));
             }

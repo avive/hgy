@@ -125,7 +125,8 @@ impl Serialize for SettledAccessPassContext {
             group_id: &'a str,
             tx_hash: &'a str,
             access_pass: &'a bba_proto::AccessPassDto,
-            retry_without_proof: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            retry_without_proof: Option<&'a str>,
             #[serde(skip_serializing_if = "Option::is_none")]
             payment_response: Option<&'a str>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,12 +134,14 @@ impl Serialize for SettledAccessPassContext {
         }
         let (payment_response, payment_response_decoded) =
             payment_response_fields(self.payment_response.as_deref());
+        let retry_without_proof = (!self.retry_without_proof.trim().is_empty())
+            .then_some(self.retry_without_proof.as_str());
         Wire {
             payment_settled: true,
             group_id: &self.channel_id,
             tx_hash: &self.tx_hash,
             access_pass: &self.access_pass,
-            retry_without_proof: &self.retry_without_proof,
+            retry_without_proof,
             payment_response,
             payment_response_decoded,
         }
@@ -867,7 +870,9 @@ impl CliError {
             ctx.channel_id, ctx.tx_hash
         );
         // After a failed check another try gives the same refusal, and its hint says so.
-        if self.body.code != ErrorCode::KeyCheckFailed {
+        // Omit the retry command clause when no syntactically valid retry command could be built.
+        if self.body.code != ErrorCode::KeyCheckFailed && !ctx.retry_without_proof.trim().is_empty()
+        {
             pay_note.push_str(&format!(
                 "; retry without --payment-proof: `{}`",
                 ctx.retry_without_proof

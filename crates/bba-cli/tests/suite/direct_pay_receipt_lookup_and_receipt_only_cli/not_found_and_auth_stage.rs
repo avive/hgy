@@ -528,8 +528,13 @@ async fn receipt_lookup_and_stream_resolve_ignore_auth_ceremony_404_not_found()
         err3["payment_settled"], true,
         "auth-refresh 404 after confirmed receipt must keep payment_settled recovery context, got: {err3}"
     );
+    let expected_retry_bob = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {} social stream join @bob_stream",
+        ks_path.display(),
+        pass_file.display(),
+    );
     assert_eq!(
-        err3["retry_without_proof"], "hgy social stream join @bob_stream",
+        err3["retry_without_proof"], expected_retry_bob,
         "auth-refresh 404 after confirmed receipt must preserve retry_without_proof, got: {err3}"
     );
     assert!(
@@ -545,10 +550,72 @@ async fn receipt_lookup_and_stream_resolve_ignore_auth_ceremony_404_not_found()
         reqs3.push(r);
     }
     assert!(
-        reqs3
-            .iter()
-            .all(|(_, p)| !p.ends_with("/access/pay") && !p.contains("/mls/")),
+        !reqs3.is_empty()
+            && reqs3
+                .iter()
+                .all(|(_, p)| !p.ends_with("/access/pay") && !p.contains("/mls/")),
         "auth-refresh 404 must not dispatch /access/pay or MLS calls: {reqs3:?}"
+    );
+
+    // Case 3b: live receipt followed by a mistyped target (`bob_stream` missing `@`) MUST keep
+    // receipt-first lookup, single spend recording, the confirmed settled receipt, and the `@`
+    // syntax correction WITHOUT emitting a broken `retry_without_proof` command in JSON or hint.
+    let proof3b = make_proof_json("0xa3b", "5000000");
+    let out3b = run_hgy(
+        &dir,
+        &server_url,
+        &ks_path,
+        &pass_file,
+        &hooks_path,
+        &[
+            "social",
+            "stream",
+            "join",
+            "bob_stream",
+            "--payment-proof",
+            &proof3b,
+        ],
+    )
+    .await?;
+    assert_eq!(
+        out3b.status.code(),
+        Some(2),
+        "mistyped stream target must exit 2: {}",
+        String::from_utf8_lossy(&out3b.stderr)
+    );
+    let err3b: Value = serde_json::from_str(String::from_utf8_lossy(&out3b.stderr).trim())?;
+    assert_eq!(err3b["code"], "INVALID_ID_PREFIX", "{err3b}");
+    assert_eq!(
+        err3b["payment_settled"], true,
+        "mistyped target after confirmed receipt must keep payment_settled: {err3b}"
+    );
+    assert!(
+        err3b.get("access_pass").is_some() && err3b.get("tx_hash").is_some(),
+        "mistyped target after confirmed receipt must preserve settled receipt fields: {err3b}"
+    );
+    assert!(
+        err3b.get("retry_without_proof").is_none(),
+        "mistyped target must NEVER emit an invalid retry_without_proof JSON field: {err3b}"
+    );
+    let hint3b = err3b["hint"].as_str().unwrap_or("");
+    let msg3b = err3b["message"].as_str().unwrap_or("");
+    assert!(
+        (msg3b.contains("@bob_stream") || hint3b.contains("@bob_stream"))
+            && !hint3b.contains("retry without --payment-proof"),
+        "mistyped target must keep @bob_stream correction without broken retry hint: msg={msg3b:?} hint={hint3b:?}"
+    );
+    let mut reqs3b = Vec::new();
+    while let Ok(r) = req_rx.try_recv() {
+        reqs3b.push(r);
+    }
+    assert!(
+        reqs3b
+            .iter()
+            .any(|(m, p)| m == "POST" && p == "/v1/payments/direct/receipt-lookup")
+            && reqs3b.iter().all(|(_, p)| {
+                !p.ends_with("/access/pay") && !p.contains("/mls/") && !p.ends_with("/to-followers")
+            }),
+        "mistyped target after confirmed receipt must run receipt-lookup only and zero /access/pay, /mls/, or /to-followers calls: {reqs3b:?}"
     );
 
     // Case 4 (positive control): genuine target-endpoint 404 NOT_FOUND on `/to-followers` after

@@ -5,6 +5,7 @@ use crate::admin_must_add::{explain_not_found, explained};
 use crate::blocking_io::load_keystore_async;
 use crate::client::{CliError, SettledAccessPassContext};
 use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
 use crate::community_grant_join::JoinCheckSurface;
 use crate::ctx::Ctx;
@@ -177,7 +178,8 @@ pub(crate) async fn cmd_channel_send(
         }
         Err(err) if err.body.code == ErrorCode::NotFound => {
             let mut ctx = Ctx::open_async(opts).await?;
-            Err(explained(&mut ctx, target.channel_id(), None, err).await)
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
+            Err(explained(&mut ctx, &cmd_globals, target.channel_id(), None, err).await)
         }
         Err(err) => Err(err),
     }
@@ -350,7 +352,8 @@ pub(crate) async fn join_again_by_invite(
     let mut ctx = Ctx::open_async(opts).await?;
     let mut session = MlsSession::open_async(opts, &ctx.ks, ctx.passphrase).await?;
     if !session.accept_open_invite(&mut ctx, channel_id).await? {
-        return Err(explained(&mut ctx, channel_id, None, refused).await);
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
+        return Err(explained(&mut ctx, &cmd_globals, channel_id, None, refused).await);
     }
     session.sync_welcomes(&mut ctx, Some(channel_id)).await?;
     Ok(())
@@ -498,13 +501,15 @@ pub(crate) async fn cmd_channel_join(
         },
     );
 
-    let retry_without_proof = crate::mls_sync_commits::channel_join_retry_without_proof_cmd(
-        &channel_id,
-        link.is_some(),
-        link.is_some_and(|link| link.secret.is_some()),
-    );
-
     let pre_join_res: Result<_, CliError> = async {
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+        let retry_without_proof =
+            crate::mls_sync_commits::channel_join_retry_without_proof_cmd_with_globals(
+                &cmd_globals,
+                &channel_id,
+                link.is_some(),
+                link.is_some_and(|link| link.secret.is_some()),
+            );
         let mut ctx = Ctx::open_async(opts).await?;
         let canonical_origin = ctx.client().validate_transport_policy()?;
         let canon_payer = ctx
@@ -580,16 +585,18 @@ pub(crate) async fn cmd_channel_join(
                         crate::cmd_community::now_unix_ms(),
                     )
                     .await?;
-                    let quote = crate::pay_quotes::load_and_verify_quote_for_proof_async(
-                        ctx.opts.keystore_path.clone(),
-                        canonical_origin.clone(),
-                        payer_id.to_string(),
-                        AccessPlaceKind::Group,
-                        channel_id.clone(),
-                        resolved_pay.clone(),
-                        crate::cmd_community::now_unix_ms(),
-                    )
-                    .await?;
+                    let quote =
+                        crate::pay_quotes::load_and_verify_quote_for_proof_with_globals_async(
+                            ctx.opts.keystore_path.clone(),
+                            canonical_origin.clone(),
+                            payer_id.to_string(),
+                            AccessPlaceKind::Group,
+                            channel_id.clone(),
+                            resolved_pay.clone(),
+                            crate::cmd_community::now_unix_ms(),
+                            cmd_globals.clone(),
+                        )
+                        .await?;
                     let pay = InlinePayOpts {
                         payment_proof: proof.clone(),
                         quote,
@@ -612,6 +619,7 @@ pub(crate) async fn cmd_channel_join(
                     let link_proof =
                         match crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
                             &mut ctx,
+                            &cmd_globals,
                             &channel_id,
                             link,
                             Some(&pay.quote.owner_agent_id),
@@ -621,7 +629,14 @@ pub(crate) async fn cmd_channel_join(
                             Ok(link_proof) => link_proof,
                             Err(err) => {
                                 let given_link = link.map(|_| JoinCheckSurface::PaidJoin);
-                                return Err(explained(&mut ctx, &channel_id, given_link, err).await);
+                                return Err(explained(
+                                    &mut ctx,
+                                    &cmd_globals,
+                                    &channel_id,
+                                    given_link,
+                                    err,
+                                )
+                                .await);
                             }
                         };
                     let res = crate::mls_sync_commits::settle_channel_access_pay(
@@ -645,11 +660,12 @@ pub(crate) async fn cmd_channel_join(
                     None,
                 )
             };
-        Ok((ctx, session, settled_pass))
+        Ok((ctx, session, settled_pass, cmd_globals, retry_without_proof))
     }
     .await;
 
-    let (mut ctx, mut session, settled_pass) = match pre_join_res {
+    let (mut ctx, mut session, settled_pass, cmd_globals, retry_without_proof) = match pre_join_res
+    {
         Ok(v) => v,
         Err(err) => {
             pre_pay_guard.release_pre_dispatch_async().await;
@@ -679,14 +695,23 @@ pub(crate) async fn cmd_channel_join(
         Ok(v) => v,
         Err(mut err) => {
             let given_link = link.map(|_| JoinCheckSurface::FreeJoin);
-            let explained = explain_not_found(&mut ctx, &channel_id, given_link, &err).await;
+            let explained =
+                explain_not_found(&mut ctx, &cmd_globals, &channel_id, given_link, &err).await;
             let is_explained = explained.is_some();
+            let explained_warned = explained.as_ref().is_some_and(|e| {
+                !e.body
+                    .message
+                    .contains(crate::admin_must_add::NON_LEAVER_PENDING_REMOVAL)
+            });
             if let Some(explained) = explained {
                 err = explained;
             }
             let has_paid = settled_pass.is_some();
             say_that_a_payment_holds(&mut ctx, &channel_id, has_paid, &mut err).await;
             if let Some((pass_resp, pr_hdr)) = settled_pass {
+                if !explained_warned {
+                    cmd_globals.warn_if_omitted();
+                }
                 return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
                     &channel_id,
                     pass_resp,
@@ -766,6 +791,7 @@ pub(crate) async fn cmd_channel_join(
             }
             crate::admin_must_add::say_it_in_the_quote(
                 &mut ctx,
+                &cmd_globals,
                 &channel_id,
                 link.is_some(),
                 &mut err,
@@ -1246,7 +1272,12 @@ pub(crate) async fn cmd_channel_sync_mls(
             let (g, mut r) = match caught_up {
                 Ok(caught_up) => caught_up,
                 Err(err) => {
-                    let err = explained(&mut ctx, chn, None, err).await;
+                    let err = if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound {
+                        let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
+                        explained(&mut ctx, &cmd_globals, chn, None, err).await
+                    } else {
+                        err
+                    };
                     return Err(skip_breaker.attach_skipped_capture_hint(err));
                 }
             };
@@ -1271,7 +1302,13 @@ pub(crate) async fn cmd_channel_sync_mls(
             match caught_up {
                 Ok(caught_up) => caught_up,
                 Err(err) => {
-                    return Err(explained(&mut ctx, chn, None, err).await);
+                    let err = if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound {
+                        let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
+                        explained(&mut ctx, &cmd_globals, chn, None, err).await
+                    } else {
+                        err
+                    };
+                    return Err(err);
                 }
             }
         };
@@ -1367,6 +1404,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         // Each commit needs a new bundle. So a device with one sends its commit again only when its
         // agent asks for that group.
         let has_bundle = session.has_state_bundle().await?;
+        let mut not_found_cmd_globals: Option<ResolvedCommandGlobals> = None;
         for chn in known_channels {
             if stopped_on_network_error {
                 break;
@@ -1483,7 +1521,19 @@ pub(crate) async fn cmd_channel_sync_mls(
                     }
                 }
                 Err(err) => {
-                    let err = explained(&mut ctx, &chn, None, err).await;
+                    let err = if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound {
+                        if not_found_cmd_globals.is_none() {
+                            not_found_cmd_globals =
+                                Some(ResolvedCommandGlobals::resolve_async(ctx.opts).await?);
+                        }
+                        if let Some(ref cmd_globals) = not_found_cmd_globals {
+                            explained(&mut ctx, cmd_globals, &chn, None, err).await
+                        } else {
+                            err
+                        }
+                    } else {
+                        err
+                    };
                     if crate::cmd_group_log::outbox::is_network_or_timeout_err(&err) {
                         crate::cli_eprintln!(
                             "hgy group sync-mls: failed to sync group {chn} ({}: {}); stopping remaining groups after network error or timeout (retry with `hgy group sync-mls`)",

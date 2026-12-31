@@ -579,6 +579,11 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
     //     targets so unknown agents/blocks aren't conflated with unconfigured streams), keeps
     //     stderr empty, and preserves exit 5; `--json` stays exit 5 `NOT_FOUND` on stderr with
     //     empty stdout for both.
+    let expected_stream_enable = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {} social stream enable",
+        ks_root_path.display(),
+        pass_file.display(),
+    );
     for (args, expected_plain_exit, expected_phrase, expected_extra, forbidden_phrase) in [
         (
             &["webhook", "get"][..],
@@ -605,7 +610,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
             &["social", "stream", "show"][..],
             5,
             "No followers-only stream configured.",
-            Some("hgy social stream enable"),
+            Some(expected_stream_enable.as_str()),
             None,
         ),
     ] {
@@ -647,7 +652,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
     let not_found_cases: [(&[&str], &str); 2] = [
         (
             &["social", "stream", "read", "@tomg"],
-            "hgy social stream enable",
+            expected_stream_enable.as_str(),
         ),
         (&["state", "get", "mutes"], "hgy state put mutes"),
     ];

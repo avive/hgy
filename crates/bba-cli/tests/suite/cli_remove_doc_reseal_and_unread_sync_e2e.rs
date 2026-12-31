@@ -3368,9 +3368,15 @@ async fn read_only_doc_get_and_stream_join_preserve_unread_and_welcome_503_block
         st_join_json["pending_commits_deferred"].as_bool(),
         Some(true)
     );
+    let expected_stream_read_cmd = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {} social stream read {}",
+        bob.ks_path.display(),
+        bob.pass_file.display(),
+        alice.aid_str
+    );
     assert!(
-        st_join_stderr.contains("hgy social stream read"),
-        "deferred stream join stderr must guide bba social stream read: {st_join_stderr}"
+        st_join_stderr.contains(&expected_stream_read_cmd),
+        "deferred stream join stderr must guide `{expected_stream_read_cmd}`: {st_join_stderr}"
     );
     let st_read = run_bba(
         &bob.dir,

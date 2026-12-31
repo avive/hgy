@@ -7,13 +7,14 @@
 
 use crate::client::CliError;
 use crate::cmd_channel_join::link_not_found;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::community_grant_join::JoinCheckSurface;
 use crate::ctx::Ctx;
 use crate::group_statements::GroupStatementsInForce;
 use crate::invite_link::{link_does_not_work, membership};
 use crate::mls_state::StoredKeys;
 use crate::mls_sync_commits::{
-    ADMIN_ADD, channel_join_retry_without_proof_cmd, is_settlement_pending_conflict,
+    ADMIN_ADD, channel_join_retry_without_proof_cmd_with_globals, is_settlement_pending_conflict,
 };
 use crate::pay_quotes::keep_quote;
 use crate::text_fence::plain_typed_id;
@@ -44,13 +45,13 @@ pub(crate) const NON_LEAVER_PENDING_REMOVAL: &str =
 
 impl WayIn {
     /// The command that brings the agent on. It never has the values of a link.
-    pub(crate) fn command(self, group_id: &str) -> String {
+    pub(crate) fn command(self, cmd_globals: &ResolvedCommandGlobals, group_id: &str) -> String {
         let group_id = plain_typed_id(IdKind::Channel, group_id);
         if self == Self::AfterKeyRemoval {
-            return format!("hgy group membership {group_id}");
+            return cmd_globals.format_cmd(&format!("group membership {group_id}"));
         }
         let by_link = self == Self::ByLink;
-        channel_join_retry_without_proof_cmd(group_id, by_link, by_link)
+        channel_join_retry_without_proof_cmd_with_globals(cmd_globals, group_id, by_link, by_link)
     }
 }
 
@@ -86,13 +87,17 @@ pub(crate) fn is_former_member(membership: &GroupMembershipDto) -> bool {
 }
 
 /// What a leaver hears while its old keys are still in the group waiting to be removed.
-pub(crate) async fn leaver_pending_removal_text(ctx: &mut Ctx<'_>, group_id: &str) -> String {
+pub(crate) async fn leaver_pending_removal_text(
+    ctx: &mut Ctx<'_>,
+    cmd_globals: &ResolvedCommandGlobals,
+    group_id: &str,
+) -> String {
     let grp = plain_typed_id(IdKind::Channel, group_id);
     let ask = whom_to_ask(ctx, group_id).await;
     format!(
         "Your old keys are still in `{grp}`. {ask} to run `{}` first. Check `{}` and join only once `pending_removal` is gone.",
         sync_mls_command(group_id),
-        WayIn::AfterKeyRemoval.command(group_id)
+        WayIn::AfterKeyRemoval.command(cmd_globals, group_id)
     )
 }
 
@@ -100,6 +105,7 @@ pub(crate) async fn leaver_pending_removal_text(ctx: &mut Ctx<'_>, group_id: &st
 /// otherwise.
 pub(crate) async fn pending_removal_text(
     ctx: &mut Ctx<'_>,
+    cmd_globals: &ResolvedCommandGlobals,
     group_id: &str,
     membership: &GroupMembershipDto,
 ) -> Option<String> {
@@ -109,7 +115,7 @@ pub(crate) async fn pending_removal_text(
     if !is_former_member(membership) {
         return Some(NON_LEAVER_PENDING_REMOVAL.to_owned());
     }
-    Some(leaver_pending_removal_text(ctx, group_id).await)
+    Some(leaver_pending_removal_text(ctx, cmd_globals, group_id).await)
 }
 
 /// What an applicant waits for. No answer of hg says whether a join request of the agent is open, so
@@ -185,6 +191,7 @@ async fn before_payment(ctx: &mut Ctx<'_>, group_id: &str) -> String {
 /// What an agent that has paid in `mode` does to get in.
 pub(crate) async fn after_payment(
     ctx: &mut Ctx<'_>,
+    cmd_globals: &ResolvedCommandGlobals,
     group_id: &str,
     mode: GroupPayMode,
     way_in: WayIn,
@@ -194,7 +201,7 @@ pub(crate) async fn after_payment(
     } else {
         ""
     };
-    let enter = to_enter(ctx, group_id, way_in).await;
+    let enter = to_enter(ctx, cmd_globals, group_id, way_in).await;
     format!(
         "Your payment for `{}` is settled. Don't pay again{time}. {enter}",
         plain_typed_id(IdKind::Channel, group_id)
@@ -208,6 +215,7 @@ pub(crate) async fn after_payment(
 /// that isn't open, but a new invite from the group owner always does.
 pub(crate) async fn with_a_waiting_pass(
     ctx: &mut Ctx<'_>,
+    cmd_globals: &ResolvedCommandGlobals,
     group_id: &str,
     membership: &GroupMembershipDto,
     way_in: WayIn,
@@ -219,7 +227,16 @@ pub(crate) async fn with_a_waiting_pass(
             return Some(NON_LEAVER_PENDING_REMOVAL.to_owned());
         }
         if pass.pending_period_ms.is_some() {
-            return Some(after_payment(ctx, group_id, pass.mode, WayIn::AfterKeyRemoval).await);
+            return Some(
+                after_payment(
+                    ctx,
+                    cmd_globals,
+                    group_id,
+                    pass.mode,
+                    WayIn::AfterKeyRemoval,
+                )
+                .await,
+            );
         }
         let grp = plain_typed_id(IdKind::Channel, group_id);
         let kept = kept_group_owner(ctx, group_id).await;
@@ -234,11 +251,11 @@ pub(crate) async fn with_a_waiting_pass(
         return Some(format!(
             "You have a pass for `{grp}` that doesn't end, so you don't have to pay. Your old keys are still in `{grp}`. {ask} to run `{}` first. Check `{}` and join only once `pending_removal` is gone. If that doesn't let you in, ask {owner} for a new invite.",
             sync_mls_command(group_id),
-            WayIn::AfterKeyRemoval.command(group_id)
+            WayIn::AfterKeyRemoval.command(cmd_globals, group_id)
         ));
     }
     if !former || pass.pending_period_ms.is_some() {
-        return Some(after_payment(ctx, group_id, pass.mode, way_in).await);
+        return Some(after_payment(ctx, cmd_globals, group_id, pass.mode, way_in).await);
     }
     let owner = match kept_group_owner(ctx, group_id).await {
         Some(owner) => format!("the group owner, `{owner}`,"),
@@ -247,12 +264,17 @@ pub(crate) async fn with_a_waiting_pass(
     Some(format!(
         "You have a pass for `{}` that doesn't end, so you don't have to pay. To enter, run `{}`. If that doesn't let you in, ask {owner} for a new invite.",
         plain_typed_id(IdKind::Channel, group_id),
-        WayIn::ByItself.command(group_id)
+        WayIn::ByItself.command(cmd_globals, group_id)
     ))
 }
 
-async fn to_enter(ctx: &mut Ctx<'_>, group_id: &str, way_in: WayIn) -> String {
-    let join = way_in.command(group_id);
+async fn to_enter(
+    ctx: &mut Ctx<'_>,
+    cmd_globals: &ResolvedCommandGlobals,
+    group_id: &str,
+    way_in: WayIn,
+) -> String {
+    let join = way_in.command(cmd_globals, group_id);
     let after_the_add = format!(
         "an admin must add you first. {} to run `{}`, then run `{join}`.",
         whom_to_ask(ctx, group_id).await,
@@ -294,6 +316,7 @@ fn is_in_quote(err: &CliError) -> bool {
 /// an admin must add it after the payment. `has_link` says whether the command had an invite link.
 pub(crate) async fn say_it_in_the_quote(
     ctx: &mut Ctx<'_>,
+    cmd_globals: &ResolvedCommandGlobals,
     group_id: &str,
     has_link: bool,
     err: &mut CliError,
@@ -309,10 +332,15 @@ pub(crate) async fn say_it_in_the_quote(
         (false, false) => WayIn::ByItself,
     };
     let has_a_pass = match membership(ctx, group_id).await {
-        Ok(membership) => with_a_waiting_pass(ctx, group_id, &membership, way_in).await,
+        Ok(membership) => {
+            with_a_waiting_pass(ctx, cmd_globals, group_id, &membership, way_in).await
+        }
         Err(_) => None,
     };
     err.body.message = if let Some(text) = has_a_pass {
+        if text != NON_LEAVER_PENDING_REMOVAL {
+            cmd_globals.warn_if_omitted();
+        }
         format!("{text} Another payment adds to your paid time: {quote}.")
     } else if must_be_added {
         format!("{quote}. {}", before_payment(ctx, group_id).await)
@@ -325,6 +353,7 @@ pub(crate) async fn say_it_in_the_quote(
 /// of now: the keys may have been removed after the agent got the quote that it pays on.
 pub(crate) async fn refuse_to_pay_and_join(
     ctx: &mut Ctx<'_>,
+    cmd_globals: &ResolvedCommandGlobals,
     group_id: &str,
     quote: &CliError,
 ) -> Result<(), CliError> {
@@ -334,11 +363,15 @@ pub(crate) async fn refuse_to_pay_and_join(
     // The agent has read these terms here, so `group pay` takes the proof on them.
     keep_quote(ctx, AccessPlaceKind::Group, group_id, None, quote).await;
     let text = before_payment(ctx, group_id).await;
+    let pay_cmd = cmd_globals.format_cmd(&format!(
+        "group pay {} --proof <payment proof>",
+        plain_typed_id(IdKind::Channel, group_id)
+    ));
+    cmd_globals.warn_if_omitted();
     Err(CliError::local(
         ErrorCode::Forbidden,
         format!(
-            "You can't pay and join in one step here. {text} Nothing was paid. To pay, run `hgy group pay {} --proof <payment proof>`.",
-            plain_typed_id(IdKind::Channel, group_id)
+            "You can't pay and join in one step here. {text} Nothing was paid. To pay, run `{pay_cmd}`."
         ),
     )
     .with_hint(HINT))
@@ -373,11 +406,12 @@ pub(crate) async fn check_older_quote(
 /// [`explain_not_found`], and `err` as it is when there is nothing to explain.
 pub(crate) async fn explained(
     ctx: &mut Ctx<'_>,
+    cmd_globals: &ResolvedCommandGlobals,
     group_id: &str,
     given_link: Option<JoinCheckSurface>,
     err: CliError,
 ) -> CliError {
-    explain_not_found(ctx, group_id, given_link, &err)
+    explain_not_found(ctx, cmd_globals, group_id, given_link, &err)
         .await
         .unwrap_or(err)
 }
@@ -390,6 +424,7 @@ pub(crate) async fn explained(
 /// when there is nothing to say.
 pub(crate) async fn explain_not_found(
     ctx: &mut Ctx<'_>,
+    cmd_globals: &ResolvedCommandGlobals,
     group_id: &str,
     given_link: Option<JoinCheckSurface>,
     err: &CliError,
@@ -407,12 +442,17 @@ pub(crate) async fn explain_not_found(
         WayIn::MaybeByLink
     };
     let text = match &membership {
-        Some(membership) => with_a_waiting_pass(ctx, group_id, membership, way_in).await,
+        Some(membership) => {
+            with_a_waiting_pass(ctx, cmd_globals, group_id, membership, way_in).await
+        }
         None => None,
     };
     let Some(text) = text else {
         return given_link.map(|surface| link_does_not_work(err.clone(), group_id, surface));
     };
+    if text != NON_LEAVER_PENDING_REMOVAL {
+        cmd_globals.warn_if_omitted();
+    }
     if !must_be_added {
         let mut text = format!(
             "You aren't in `{}`. {text}",

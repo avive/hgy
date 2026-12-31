@@ -2268,7 +2268,14 @@ async fn hgy_bundle_all_remaining_mls_writes_enforce_gates_without_merge_all() -
     )?;
     assert_eq!(err_ss_open["hint"], "bundle_stale_reread_before_send");
     assert_eq!(err_ss_open["retryable"], false);
-    assert_eq!(err_ss_open["next_command"], "hgy group sync-mls");
+    assert_eq!(
+        err_ss_open["next_command"],
+        format!(
+            "hgy --server {url} --keystore {} --passphrase-file {} group sync-mls",
+            ks4c_path.display(),
+            pass_path.display()
+        )
+    );
     let open_claim_reqs = mock.take_requests().await;
     assert_eq!(
         open_claim_reqs
@@ -2614,11 +2621,15 @@ async fn hgy_bundle_all_remaining_mls_writes_enforce_gates_without_merge_all() -
         "SERVICE_UNAVAILABLE"
     );
     // Only this command says who may join the stream, so it is the one that sets it up.
-    let again = "hgy social stream enable --policy approval_required --replies off";
+    let again = format!(
+        "hgy --server {url} --keystore {} --passphrase-file {} social stream enable --policy approval_required --replies off",
+        ks6_path.display(),
+        pass_path.display()
+    );
     assert_eq!(partial_val["mls_setup_error"]["next_command"], again);
     let partial_stderr = String::from_utf8_lossy(&out_partial.stderr);
     assert!(
-        partial_stderr.contains(&stream_grp_id) && partial_stderr.contains(again),
+        partial_stderr.contains(&stream_grp_id) && partial_stderr.contains(&again),
         "expected partial-success warning on stderr, got: {partial_stderr}"
     );
 

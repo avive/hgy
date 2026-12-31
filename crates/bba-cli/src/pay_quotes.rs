@@ -20,6 +20,7 @@ use crate::blocking_io::run_blocking;
 use crate::cli_app::sign_request_in_worker;
 use crate::client::CliError;
 use crate::cmd_community::now_unix_ms;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::{ResolvedPaymentDetails, normalize_origin_key};
 use crate::hooks_state::{
@@ -356,6 +357,61 @@ pub fn load_and_verify_quote_for_proof(
     resolved_pay: &ResolvedPaymentDetails,
     now_ms: u64,
 ) -> Result<SavedPayQuote, CliError> {
+    load_and_verify_quote_for_proof_with_globals(
+        keystore_path,
+        server_origin,
+        payer_agent_id,
+        place_kind,
+        target_lookup,
+        resolved_pay,
+        now_ms,
+        &ResolvedCommandGlobals::default(),
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "quote lookup and proof match binds keystore path, origin, payer, place, target, resolved proof terms, clock, and caller safe globals"
+)]
+pub(crate) fn load_and_verify_quote_for_proof_with_globals(
+    keystore_path: &Path,
+    server_origin: &str,
+    payer_agent_id: &str,
+    place_kind: AccessPlaceKind,
+    target_lookup: &str,
+    resolved_pay: &ResolvedPaymentDetails,
+    now_ms: u64,
+    cmd_globals: &ResolvedCommandGlobals,
+) -> Result<SavedPayQuote, CliError> {
+    let mut emitted_cmd = false;
+    load_and_verify_quote_for_proof_inner(
+        keystore_path,
+        server_origin,
+        payer_agent_id,
+        place_kind,
+        target_lookup,
+        resolved_pay,
+        now_ms,
+        cmd_globals,
+        &mut emitted_cmd,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "quote lookup and proof match binds keystore path, origin, payer, place, target, resolved proof terms, clock, caller safe globals, and emitted-command flag"
+)]
+fn load_and_verify_quote_for_proof_inner(
+    keystore_path: &Path,
+    server_origin: &str,
+    payer_agent_id: &str,
+    place_kind: AccessPlaceKind,
+    target_lookup: &str,
+    resolved_pay: &ResolvedPaymentDetails,
+    now_ms: u64,
+    cmd_globals: &ResolvedCommandGlobals,
+    emitted_cmd: &mut bool,
+) -> Result<SavedPayQuote, CliError> {
     let path = resolve_pay_quotes_path(keystore_path);
     let norm_origin = normalize_origin_key(server_origin);
     let place_word = place_kind.as_str();
@@ -385,8 +441,12 @@ pub fn load_and_verify_quote_for_proof(
             }
             AccessPlaceKind::Community => "",
         };
+        let pay_cmd = cmd_globals.format_cmd(&format!("{place_word} pay {target_lookup}"));
+        let membership_cmd =
+            cmd_globals.format_cmd(&format!("{place_word} membership {target_lookup}"));
+        *emitted_cmd = true;
         bad_input(format!(
-            "no unexpired saved quote for {place_word} `{target_lookup}` on `{norm_origin}`; run `hgy {place_word} pay {target_lookup}` without `--proof` first{link_flags} to fetch and save current terms. If you have sent this payment before, `hgy {place_word} membership {target_lookup}` says whether it is settled."
+            "no unexpired saved quote for {place_word} `{target_lookup}` on `{norm_origin}`; run `{pay_cmd}` without `--proof` first{link_flags} to fetch and save current terms. If you have sent this payment before, `{membership_cmd}` says whether it is settled."
         ))
     })?;
 
@@ -397,9 +457,11 @@ pub fn load_and_verify_quote_for_proof(
         ))
     })?;
     if proof_amount != quote.amount_cents {
+        let pay_cmd = cmd_globals.format_cmd(&format!("{place_word} pay {target_lookup}"));
+        *emitted_cmd = true;
         return Err(bad_input(format!(
-            "x402 payment proof amount ({proof_amount}c) differs from saved quote ({}c) for {place_word} `{}` — run `hgy {place_word} pay {}` without `--proof` if terms changed",
-            quote.amount_cents, quote.target_id, target_lookup
+            "x402 payment proof amount ({proof_amount}c) differs from saved quote ({}c) for {place_word} `{}` — run `{pay_cmd}` without `--proof` if terms changed",
+            quote.amount_cents, quote.target_id
         )));
     }
     let proof_pay_to = resolved_pay.pay_to.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
@@ -433,8 +495,40 @@ pub async fn load_and_verify_quote_for_proof_async(
     resolved_pay: ResolvedPaymentDetails,
     now_ms: u64,
 ) -> Result<SavedPayQuote, CliError> {
-    run_blocking("load and verify saved payment quote", move || {
-        load_and_verify_quote_for_proof(
+    load_and_verify_quote_for_proof_with_globals_async(
+        keystore_path,
+        server_origin,
+        payer_agent_id,
+        place_kind,
+        target_lookup,
+        resolved_pay,
+        now_ms,
+        ResolvedCommandGlobals::default(),
+    )
+    .await
+}
+
+/// Async variant of [`load_and_verify_quote_for_proof_with_globals`] running file locking and
+/// quote validation on a blocking worker while qualifying refusal commands with caller safe
+/// global flags.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "quote lookup and proof match binds keystore path, origin, payer, place, target, resolved proof terms, clock, and caller safe globals"
+)]
+pub(crate) async fn load_and_verify_quote_for_proof_with_globals_async(
+    keystore_path: PathBuf,
+    server_origin: String,
+    payer_agent_id: String,
+    place_kind: AccessPlaceKind,
+    target_lookup: String,
+    resolved_pay: ResolvedPaymentDetails,
+    now_ms: u64,
+    cmd_globals: ResolvedCommandGlobals,
+) -> Result<SavedPayQuote, CliError> {
+    let globals_for_worker = cmd_globals.clone();
+    let (res, emitted_cmd) = run_blocking("load and verify saved payment quote", move || {
+        let mut emitted_cmd = false;
+        let res = load_and_verify_quote_for_proof_inner(
             &keystore_path,
             &server_origin,
             &payer_agent_id,
@@ -442,9 +536,16 @@ pub async fn load_and_verify_quote_for_proof_async(
             &target_lookup,
             &resolved_pay,
             now_ms,
-        )
+            &globals_for_worker,
+            &mut emitted_cmd,
+        );
+        Ok((res, emitted_cmd))
     })
-    .await
+    .await?;
+    if res.is_err() && emitted_cmd {
+        cmd_globals.warn_if_omitted();
+    }
+    res
 }
 
 /// Remove the saved quote for `(server_origin, payer_agent_id, place_kind, target_id)` and purge

@@ -23,6 +23,7 @@ use crate::client::{
 };
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_community::{normalize_community_target, now_unix_ms, push_fixed_badges};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_social_stream::own_stream;
 use crate::community_grant_join::{JoinCheckSurface, verify_card_statements};
 use crate::ctx::Ctx;
@@ -36,7 +37,7 @@ use crate::invite_link::{InviteLinkFlags, check_before_payment};
 use crate::key_check::refusal;
 use crate::mls_statements::ShownIn;
 use crate::pay_quotes::{
-    keep_quote, load_and_verify_quote_for_proof_async, remove_pay_quote_async,
+    keep_quote, load_and_verify_quote_for_proof_with_globals_async, remove_pay_quote_async,
     should_keep_pay_quote_on_error, signed_payment_on_quote,
 };
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
@@ -758,9 +759,23 @@ pub(crate) async fn cmd_access_pay(
                         .await?;
                     }
                 }
-                if place_kind == AccessPlaceKind::Group {
-                    say_it_in_the_quote(&mut ctx, &target_id, link.is_some(), &mut err).await;
-                    err = explained(&mut ctx, &target_id, given_link, err).await;
+                if place_kind == AccessPlaceKind::Group
+                    && err.parsed_from_api_error
+                    && matches!(
+                        err.body.code,
+                        ErrorCode::PaymentRequired | ErrorCode::NotFound
+                    )
+                {
+                    let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
+                    say_it_in_the_quote(
+                        &mut ctx,
+                        &cmd_globals,
+                        &target_id,
+                        link.is_some(),
+                        &mut err,
+                    )
+                    .await;
+                    err = explained(&mut ctx, &cmd_globals, &target_id, given_link, err).await;
                 }
                 keep_quote(
                     &mut ctx,
@@ -798,6 +813,7 @@ pub(crate) async fn cmd_access_pay(
 
     // Ask the server for NO terms; verify proof against saved quote and sign strictly from it.
     let pre_dispatch_res: Result<_, CliError> = async {
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
         let client = BbaHttpClient::from_opts(opts);
         let canonical_origin = client.validate_transport_policy()?;
         let mut ctx = Ctx::open_with_client_async(opts, client).await?;
@@ -809,7 +825,7 @@ pub(crate) async fn cmd_access_pay(
         let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_id)?;
         let canon_payer = format_typed_id(IdKind::Agent, payer_raw);
 
-        let quote = load_and_verify_quote_for_proof_async(
+        let quote = load_and_verify_quote_for_proof_with_globals_async(
             opts.keystore_path.clone(),
             canonical_origin.clone(),
             canon_payer.clone(),
@@ -817,6 +833,7 @@ pub(crate) async fn cmd_access_pay(
             target_lookup.clone(),
             resolved_pay.clone(),
             now_unix_ms(),
+            cmd_globals.clone(),
         )
         .await?;
 
@@ -862,7 +879,9 @@ pub(crate) async fn cmd_access_pay(
                         ));
                     }
                     Err(now) => {
-                        let now = explained(&mut ctx, &quote.target_id, given_link, now).await;
+                        let now =
+                            explained(&mut ctx, &cmd_globals, &quote.target_id, given_link, now)
+                                .await;
                         if let Some(link) = link
                             && is_quote(&now)
                         {
@@ -946,17 +965,26 @@ pub(crate) async fn cmd_access_pay(
             route_collection(place_kind),
             percent_encode(&quote.target_id)
         );
-        Ok((canonical_origin, ctx, canon_payer, quote, pay_path, req))
+        Ok((
+            canonical_origin,
+            ctx,
+            canon_payer,
+            quote,
+            pay_path,
+            req,
+            cmd_globals,
+        ))
     }
     .await;
 
-    let (canonical_origin, mut ctx, canon_payer, quote, pay_path, req) = match pre_dispatch_res {
-        Ok(v) => v,
-        Err(err) => {
-            pre_pay_guard.release_pre_dispatch_async().await;
-            return Err(err);
-        }
-    };
+    let (canonical_origin, mut ctx, canon_payer, quote, pay_path, req, cmd_globals) =
+        match pre_dispatch_res {
+            Ok(v) => v,
+            Err(err) => {
+                pre_pay_guard.release_pre_dispatch_async().await;
+                return Err(err);
+            }
+        };
     let pay = match ApiRequest::json(Method::POST, &pay_path, &req) {
         Ok(req) => req.headers(&extra_headers),
         Err(err) => {
@@ -987,7 +1015,9 @@ pub(crate) async fn cmd_access_pay(
                 .await;
             }
             if place_kind == AccessPlaceKind::Group {
-                return Err(explained(&mut ctx, &quote.target_id, given_link, e).await);
+                return Err(
+                    explained(&mut ctx, &cmd_globals, &quote.target_id, given_link, e).await,
+                );
             }
             return Err(e);
         }
@@ -1170,14 +1200,18 @@ pub(crate) async fn cmd_access_pay(
             Some(PostPayFollowUp::Waiting(way_in)) => {
                 println!(
                     "{}",
-                    after_payment(&mut ctx, &resp.target_id, resp.mode, way_in).await
+                    after_payment(&mut ctx, &cmd_globals, &resp.target_id, resp.mode, way_in).await
                 );
+                let _ = std::io::stdout().flush();
+                cmd_globals.warn_if_omitted();
             }
             Some(PostPayFollowUp::LeaverPendingRemoval) => {
                 println!(
                     "{}",
-                    leaver_pending_removal_text(&mut ctx, &resp.target_id).await
+                    leaver_pending_removal_text(&mut ctx, &cmd_globals, &resp.target_id).await
                 );
+                let _ = std::io::stdout().flush();
+                cmd_globals.warn_if_omitted();
             }
             Some(PostPayFollowUp::NonLeaverPendingRemoval) => {
                 println!("{NON_LEAVER_PENDING_REMOVAL}");
@@ -1208,10 +1242,13 @@ pub(crate) async fn cmd_access_pay(
                 );
             }
         }
+        let mut emitted_buyer_command = false;
         if let Some(obj) = out.as_object_mut() {
             match follow_up {
                 Some(PostPayFollowUp::Waiting(way_in)) => {
-                    let hint = after_payment(&mut ctx, &resp.target_id, resp.mode, way_in).await;
+                    let hint =
+                        after_payment(&mut ctx, &cmd_globals, &resp.target_id, resp.mode, way_in)
+                            .await;
                     obj.insert("hint".into(), json!(hint));
                     if way_in == WayIn::AfterAnAdd {
                         obj.insert("admin_must_add".into(), json!(true));
@@ -1226,24 +1263,31 @@ pub(crate) async fn cmd_access_pay(
                             json!(sync_mls_command(&resp.target_id)),
                         );
                     }
-                    let next_command = way_in.command(&resp.target_id);
+                    let next_command = way_in.command(&cmd_globals, &resp.target_id);
                     obj.insert("next_command".into(), json!(next_command));
+                    emitted_buyer_command = true;
                 }
                 Some(PostPayFollowUp::LeaverPendingRemoval) => {
-                    let hint = leaver_pending_removal_text(&mut ctx, &resp.target_id).await;
+                    let hint =
+                        leaver_pending_removal_text(&mut ctx, &cmd_globals, &resp.target_id).await;
                     obj.insert("hint".into(), json!(hint));
                     obj.insert("pending_removal".into(), json!(true));
                     obj.insert(
                         "admin_command".into(),
                         json!(sync_mls_command(&resp.target_id)),
                     );
-                    let next_command = WayIn::AfterKeyRemoval.command(&resp.target_id);
+                    let next_command =
+                        WayIn::AfterKeyRemoval.command(&cmd_globals, &resp.target_id);
                     obj.insert("next_command".into(), json!(next_command));
+                    emitted_buyer_command = true;
                 }
                 Some(PostPayFollowUp::NonLeaverPendingRemoval) | None => {}
             }
         }
         crate::print_json(&out)?;
+        if emitted_buyer_command {
+            cmd_globals.warn_if_omitted();
+        }
     }
     if place_kind == AccessPlaceKind::Group {
         crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &resp.target_id)
@@ -1351,19 +1395,45 @@ pub(crate) async fn cmd_access_membership(
     } else {
         println!("{}", format_membership_plain(place_kind, &val, None));
         if let Some(waiting) = outside_with_a_pass(place_kind, &val) {
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
             let way_in = if waiting.admin_must_add {
                 WayIn::AfterAnAdd
             } else {
                 WayIn::MaybeByLink
             };
-            if let Some(text) = with_a_waiting_pass(&mut ctx, &target_seg, &waiting, way_in).await {
+            if let Some(text) =
+                with_a_waiting_pass(&mut ctx, &cmd_globals, &target_seg, &waiting, way_in).await
+            {
                 println!("{text}");
+                let _ = std::io::stdout().flush();
+                if text != NON_LEAVER_PENDING_REMOVAL {
+                    cmd_globals.warn_if_omitted();
+                }
             }
         } else if place_kind == AccessPlaceKind::Group
             && let Ok(dto) = GroupMembershipDto::deserialize(&val)
-            && let Some(text) = pending_removal_text(&mut ctx, &target_seg, &dto).await
+            && dto.pending_removal
         {
-            println!("{text}");
+            let cmd_globals = if is_former_member(&dto) {
+                Some(ResolvedCommandGlobals::resolve_async(ctx.opts).await?)
+            } else {
+                None
+            };
+            let default_globals = ResolvedCommandGlobals::default();
+            if let Some(text) = pending_removal_text(
+                &mut ctx,
+                cmd_globals.as_ref().unwrap_or(&default_globals),
+                &target_seg,
+                &dto,
+            )
+            .await
+            {
+                println!("{text}");
+                let _ = std::io::stdout().flush();
+                if let Some(cmd_globals) = cmd_globals {
+                    cmd_globals.warn_if_omitted();
+                }
+            }
         }
     }
     if place_kind == AccessPlaceKind::Group {

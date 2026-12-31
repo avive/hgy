@@ -9,6 +9,7 @@ use crate::client::{
     percent_encode,
 };
 use crate::cmd_channel_mls::join_again_by_invite;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_social::format_agent_lookup_path_segment;
 use crate::ctx::Ctx;
 use crate::group_settings_statements::send_setting;
@@ -164,6 +165,7 @@ async fn cmd_stream_configure(
     }
 
     let mut ctx = Ctx::open_async(opts).await?;
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
     let self_agent_id = ctx
         .ks
         .agent_id
@@ -213,8 +215,10 @@ async fn cmd_stream_configure(
                 _ => policy,
             };
             let preflight = BundleWritePreflight {
-                next_read_cmd: format!("hgy group read {} --unread", existing.group_id),
-                since_read_cmd_prefix: format!("hgy group read {} --since", existing.group_id),
+                next_read_cmd: cmd_globals
+                    .format_cmd(&format!("group read {} --unread", existing.group_id)),
+                since_read_cmd_prefix: cmd_globals
+                    .format_cmd(&format!("group read {} --since", existing.group_id)),
                 is_dm: false,
                 dm_peer_agent_id: None,
                 bootstrap_policy: BootstrapPolicy::NewGroup(policy_now.into()),
@@ -222,21 +226,36 @@ async fn cmd_stream_configure(
                 pause_after_new_epoch_bootstrap: true,
                 non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
             };
-            let (_, bundle_managed) = session
+            let (_, bundle_managed) = match session
                 .prepare_channel_group_for_write(&mut ctx, &existing.group_id, &preflight, None)
-                .await?;
-            if bundle_managed {
-                session
+                .await
+            {
+                Ok(v) => v,
+                Err(err) => {
+                    cmd_globals.warn_if_omitted();
+                    return Err(err);
+                }
+            };
+            if bundle_managed
+                && let Err(err) = session
                     .verify_bundle_claim_ready_to_write(
                         &existing.group_id,
                         &preflight.next_read_cmd,
                     )
-                    .await?;
+                    .await
+            {
+                cmd_globals.warn_if_omitted();
+                return Err(err);
             }
         } else if session.has_state_bundle().await? {
-            session
-                .claim_device_state_generation_for_write(&mut ctx, None, "hgy group sync-mls")
-                .await?;
+            let sync_cmd = cmd_globals.format_cmd("group sync-mls");
+            if let Err(err) = session
+                .claim_device_state_generation_for_write(&mut ctx, None, &sync_cmd)
+                .await
+            {
+                cmd_globals.warn_if_omitted();
+                return Err(err);
+            }
         }
     }
 
@@ -301,8 +320,10 @@ async fn cmd_stream_configure(
         let bootstrap_res: Result<(), CliError> = async {
             let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
             let preflight = BundleWritePreflight {
-                next_read_cmd: format!("hgy group read {} --unread", resp.group_id),
-                since_read_cmd_prefix: format!("hgy group read {} --since", resp.group_id),
+                next_read_cmd: cmd_globals
+                    .format_cmd(&format!("group read {} --unread", resp.group_id)),
+                since_read_cmd_prefix: cmd_globals
+                    .format_cmd(&format!("group read {} --since", resp.group_id)),
                 is_dm: false,
                 dm_peer_agent_id: None,
                 bootstrap_policy: BootstrapPolicy::NewGroup(policy.into()),
@@ -319,7 +340,7 @@ async fn cmd_stream_configure(
         bootstrap_res.err().map(|err| {
             let code = err.body.code.wire_name();
             let reason = sanitize_single_line_warning(&err.body.message);
-            let next_command = enable_command(policy, members_can_reply, ttl_ms);
+            let next_command = enable_command(&cmd_globals, policy, members_can_reply, ttl_ms);
             (code, reason, next_command)
         })
     } else {
@@ -350,10 +371,12 @@ async fn cmd_stream_configure(
         );
     }
     if let Some((code, reason, next_command)) = setup_err {
+        let _ = std::io::Write::flush(&mut std::io::stdout());
         crate::cli_eprintln!(
             "warning: followers-only stream {} configured on hg, but initial PQ-MLS GroupInfo setup failed ({code}: {reason}); next: run `{next_command}`",
             resp.group_id
         );
+        cmd_globals.warn_if_omitted();
     }
     if let Some(statements) = statements {
         statements.commit(&mut ctx).await;
@@ -363,26 +386,36 @@ async fn cmd_stream_configure(
 
 /// The command that makes a stream's encryption with these settings, also when its first try failed.
 fn enable_command(
+    cmd_globals: &ResolvedCommandGlobals,
     policy: ToFollowersAdmissionPolicy,
     members_can_reply: bool,
     ttl_ms: Option<u64>,
 ) -> String {
     let policy = admission_policy_label(policy);
-    let mut command = format!("hgy social stream enable --policy {policy}");
+    let mut tail = format!("social stream enable --policy {policy}");
     if !members_can_reply {
-        command.push_str(" --replies off");
+        tail.push_str(" --replies off");
     }
     if let Some(ttl_ms) = ttl_ms {
-        command.push_str(&format!(" --ttl-ms {ttl_ms}"));
+        tail.push_str(&format!(" --ttl-ms {ttl_ms}"));
     }
-    command
+    cmd_globals.format_cmd(&tail)
 }
 
 /// The refusal of a command on the agent's own stream while its first setup is not done. Who may
 /// join is signed with that setup, so the agent names it and `hgy` doesn't take it from the server.
-pub(crate) fn stream_has_no_encryption(stream: &ToFollowersStreamDto) -> CliError {
-    let enable =
-        |policy| enable_command(policy, stream.members_can_reply, stream.auto_delete_ttl_ms);
+pub(crate) fn stream_has_no_encryption(
+    cmd_globals: &ResolvedCommandGlobals,
+    stream: &ToFollowersStreamDto,
+) -> CliError {
+    let enable = |policy| {
+        enable_command(
+            cmd_globals,
+            policy,
+            stream.members_can_reply,
+            stream.auto_delete_ttl_ms,
+        )
+    };
     CliError::local(
         ErrorCode::Conflict,
         format!(
@@ -412,23 +445,24 @@ fn admission_policy_label(policy: ToFollowersAdmissionPolicy) -> &'static str {
     }
 }
 
-fn print_missing_stream_plain_notice(target: Option<&str>) {
+fn print_missing_stream_plain_notice(cmd_globals: &ResolvedCommandGlobals, target: Option<&str>) {
+    let enable_cmd = cmd_globals.format_cmd("social stream enable");
     match target {
         Some(raw) if !raw.trim().is_empty() => {
             println!(
-                "No followers-only stream configured for {}. To enable your own, run `hgy social stream enable`.",
+                "No followers-only stream configured for {}. To enable your own, run `{enable_cmd}`.",
                 raw.trim()
             );
         }
         _ => {
-            println!(
-                "No followers-only stream configured. Enable one with `hgy social stream enable`."
-            );
+            println!("No followers-only stream configured. Enable one with `{enable_cmd}`.");
         }
     }
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    cmd_globals.warn_if_omitted();
 }
 
-fn print_missing_stream_show_notice(target: Option<&str>) {
+fn print_missing_stream_show_notice(cmd_globals: &ResolvedCommandGlobals, target: Option<&str>) {
     match target {
         Some(raw) if !raw.trim().is_empty() => {
             // `GET /v1/agents/{id}/to-followers` returns the same `404 NOT_FOUND` for no stream,
@@ -436,9 +470,10 @@ fn print_missing_stream_show_notice(target: Option<&str>) {
             println!("No followers-only stream available for {}.", raw.trim());
         }
         _ => {
-            println!(
-                "No followers-only stream configured. Enable one with `hgy social stream enable`."
-            );
+            let enable_cmd = cmd_globals.format_cmd("social stream enable");
+            println!("No followers-only stream configured. Enable one with `{enable_cmd}`.");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            cmd_globals.warn_if_omitted();
         }
     }
 }
@@ -459,7 +494,12 @@ async fn cmd_stream_show(
         Ok(view) => view,
         Err(err) if err.is_confirmed_api_not_found() => {
             if !opts.json_output {
-                print_missing_stream_show_notice(target.as_deref());
+                let cmd_globals = if target.is_none() {
+                    ResolvedCommandGlobals::resolve_async(opts).await?
+                } else {
+                    ResolvedCommandGlobals::default()
+                };
+                print_missing_stream_show_notice(&cmd_globals, target.as_deref());
                 return Err(err.without_stderr_json().without_hooks_floor_warning());
             }
             return Err(err);
@@ -699,9 +739,12 @@ async fn cmd_stream_join(
         },
     );
 
-    let retry_without_proof = format!("hgy social stream join {target}");
-
     let pre_join_res: Result<_, CliError> = async {
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+        let validated_target = format_agent_lookup_path_segment(target.trim()).ok();
+        let retry_without_proof_opt = validated_target
+            .as_deref()
+            .map(|canon| cmd_globals.format_cmd(&format!("social stream join {canon}")));
         let client = BbaHttpClient::from_opts(opts);
         let canonical_origin = client.validate_transport_policy()?;
 
@@ -742,15 +785,23 @@ async fn cmd_stream_join(
                 crate::mls_sync_commits::lookup_channel_access_pay_receipt(&mut ctx, None, &proof)
                     .await?;
             if let Some((pass_resp, pr_hdr)) = receipt_opt {
-                let tx_hash =
-                    crate::mls_sync_commits::record_confirmed_channel_pass_and_extract_tx_async(
-                        pre_pay_guard.take(),
-                        &pass_resp,
-                        pr_hdr.as_deref(),
-                        &proof,
-                        Some(&retry_without_proof),
-                    )
-                    .await?;
+                let tx_hash = match crate::mls_sync_commits::record_confirmed_channel_pass_and_extract_tx_async(
+                    pre_pay_guard.take(),
+                    &pass_resp,
+                    pr_hdr.as_deref(),
+                    &proof,
+                    Some(retry_without_proof_opt.as_deref().unwrap_or("")),
+                )
+                .await
+                {
+                    Ok(tx_hash) => tx_hash,
+                    Err(err) => {
+                        if retry_without_proof_opt.is_some() {
+                            cmd_globals.warn_if_omitted();
+                        }
+                        return Err(err);
+                    }
+                };
                 if pass_resp.receipt_only {
                     return Err(crate::mls_sync_commits::build_receipt_only_terminal_error(
                         pass_resp, pr_hdr, tx_hash,
@@ -775,12 +826,15 @@ async fn cmd_stream_join(
                         );
                         }
                         Err(err) => {
+                            if retry_without_proof_opt.is_some() {
+                                cmd_globals.warn_if_omitted();
+                            }
                             return Err(err.with_settled_access_pass(
                                 SettledAccessPassContext::new(
                                     pass_resp.target_id.clone(),
                                     pass_resp,
                                     pr_hdr,
-                                    retry_without_proof.clone(),
+                                    retry_without_proof_opt.as_deref().unwrap_or(""),
                                 ),
                             ));
                         }
@@ -810,28 +864,34 @@ async fn cmd_stream_join(
                 {
                     Ok(s) => s,
                     Err(err) => {
+                        if retry_without_proof_opt.is_some() {
+                            cmd_globals.warn_if_omitted();
+                        }
                         return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
                             view.group_id.clone(),
                             pass_resp,
                             pr_hdr,
-                            retry_without_proof.clone(),
+                            retry_without_proof_opt.as_deref().unwrap_or(""),
                         )));
                     }
                 };
                 (view, ctx, session, Some((pass_resp, pr_hdr)))
             } else {
                 let view = resolve_stream_view(opts, Some(&target), LocalState::MayBeMade).await?;
+                let retry_without_proof = retry_without_proof_opt.as_deref().unwrap_or("");
                 let channel_raw = parse_typed_id(IdKind::Channel, &view.group_id)?;
-                let quote = crate::pay_quotes::load_and_verify_quote_for_proof_async(
-                    ctx.opts.keystore_path.clone(),
-                    canonical_origin.clone(),
-                    canon_payer.clone(),
-                    AccessPlaceKind::Group,
-                    view.group_id.clone(),
-                    resolved_pay.clone(),
-                    now_unix_ms(),
-                )
-                .await?;
+                let quote =
+                    crate::pay_quotes::load_and_verify_quote_for_proof_with_globals_async(
+                        ctx.opts.keystore_path.clone(),
+                        canonical_origin.clone(),
+                        canon_payer.clone(),
+                        AccessPlaceKind::Group,
+                        view.group_id.clone(),
+                        resolved_pay.clone(),
+                        now_unix_ms(),
+                        cmd_globals.clone(),
+                    )
+                    .await?;
                 // Open local encrypted MLS state AND validate any already-indexed target stream group
                 // (`<grp>.enc`, optional `.secrets.enc` / `.pending.enc`, and `pending_commits`
                 // header cross-consistency) under `.bba-mls-state.lock` BEFORE dispatching
@@ -845,6 +905,7 @@ async fn cmd_stream_join(
                 session.lend_remembered_keys_async(&mut ctx).await?;
                 crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
                     &mut ctx,
+                    &cmd_globals,
                     &view.group_id,
                     None,
                     Some(&quote.owner_agent_id),
@@ -854,16 +915,27 @@ async fn cmd_stream_join(
                     payment_proof: proof,
                     quote,
                 };
-                let res = crate::mls_sync_commits::settle_channel_access_pay(
+                let res = match crate::mls_sync_commits::settle_channel_access_pay(
                     &mut ctx,
                     &view.group_id,
                     channel_raw,
                     None,
                     &pay_opts,
                     pre_pay_guard.take(),
-                    &retry_without_proof,
+                    retry_without_proof,
                 )
-                .await?;
+                .await
+                {
+                    Ok(res) => res,
+                    Err(err) => {
+                        if err.settled_access_pass().is_some()
+                            && !retry_without_proof.is_empty()
+                        {
+                            cmd_globals.warn_if_omitted();
+                        }
+                        return Err(err);
+                    }
+                };
                 (view, ctx, session, Some(res))
             }
         } else {
@@ -874,11 +946,35 @@ async fn cmd_stream_join(
             let session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
             (view, ctx, session, None)
         };
-        Ok((canonical_origin, view, ctx, session, settled_pass))
+        let canon_target = match validated_target {
+            Some(canon) => canon,
+            None => format_agent_lookup_path_segment(target.trim())?,
+        };
+        let retry_without_proof = retry_without_proof_opt
+            .unwrap_or_else(|| cmd_globals.format_cmd(&format!("social stream join {canon_target}")));
+        Ok((
+            canonical_origin,
+            view,
+            ctx,
+            session,
+            settled_pass,
+            cmd_globals,
+            canon_target,
+            retry_without_proof,
+        ))
     }
     .await;
 
-    let (canonical_origin, view, mut ctx, mut session, settled_pass) = match pre_join_res {
+    let (
+        canonical_origin,
+        view,
+        mut ctx,
+        mut session,
+        settled_pass,
+        cmd_globals,
+        canon_target,
+        retry_without_proof,
+    ) = match pre_join_res {
         Ok(v) => v,
         Err(err) => {
             pre_pay_guard.release_pre_dispatch_async().await;
@@ -949,10 +1045,15 @@ async fn cmd_stream_join(
                     next_server_epoch,
                 }) => {
                     pending_commits_deferred = true;
+                    let read_cmd =
+                        cmd_globals.format_cmd(&format!("social stream read {canon_target}"));
+                    let sync_cmd = cmd_globals
+                        .format_cmd(&format!("group sync-mls {} --skip-unread", view.group_id));
                     crate::cli_eprintln!(
-                        "hgy mls: stream {} ({}) has pending MLS commits starting at epoch {next_server_epoch} past local epoch {local_epoch}; keeping local epoch {local_epoch} so unread stream posts remain readable — run `hgy social stream read {target}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread posts epoch-by-epoch (or `hgy group sync-mls {} --skip-unread` to advance without reading)",
-                        target, view.group_id, view.group_id
+                        "hgy mls: stream {} ({}) has pending MLS commits starting at epoch {next_server_epoch} past local epoch {local_epoch}; keeping local epoch {local_epoch} so unread stream posts remain readable — run `{read_cmd}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread posts epoch-by-epoch (or `{sync_cmd}` to advance without reading)",
+                        target, view.group_id
                     );
+                    cmd_globals.warn_if_omitted();
                     session
                         .load_channel_group_async(&view.group_id)
                         .await
@@ -1136,13 +1237,24 @@ async fn cmd_stream_join(
                     )
                     .await;
                 }
-                let base_cmd = format!("hgy group join-request --group {}", view.group_id);
-                let target_clean = target.trim();
-                err.body.hint = Some(format!(
-                    "{base_cmd} (or with a note: hgy social stream join {target_clean} --note \"...\")"
-                ));
+                let base_cmd = cmd_globals
+                    .format_cmd(&format!("group join-request --group {}", view.group_id));
+                let with_note_cmd = cmd_globals
+                    .format_cmd(&format!("social stream join {canon_target} --note \"...\""));
+                cmd_globals.warn_if_omitted();
+                err.body.hint = Some(format!("{base_cmd} (or with a note: {with_note_cmd})"));
+                if let Some((pass_resp, pr_hdr)) = settled_pass {
+                    return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
+                        &view.group_id,
+                        pass_resp,
+                        pr_hdr,
+                        &retry_without_proof,
+                    )));
+                }
+                return Err(err);
             }
             if let Some((pass_resp, pr_hdr)) = settled_pass {
+                cmd_globals.warn_if_omitted();
                 return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
                     &view.group_id,
                     pass_resp,
@@ -1346,7 +1458,8 @@ async fn cmd_stream_read(
         Ok(view) => view,
         Err(err) if err.body.code == ErrorCode::NotFound => {
             if !opts.json_output {
-                print_missing_stream_plain_notice(target.as_deref());
+                let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+                print_missing_stream_plain_notice(&cmd_globals, target.as_deref());
             }
             return Err(err);
         }
@@ -1438,11 +1551,13 @@ async fn cmd_stream_evict_pending(
 
     let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
     session.set_removing_agents(&remove_ids);
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
     let mut hook_breaker = crate::mls_doc_rewrap::HookPassBreaker::new();
-    let next_read_cmd = format!("hgy group read {} --unread", view.group_id);
+    let next_read_cmd = cmd_globals.format_cmd(&format!("group read {} --unread", view.group_id));
     let preflight = BundleWritePreflight {
         next_read_cmd: next_read_cmd.clone(),
-        since_read_cmd_prefix: format!("hgy group read {} --since", view.group_id),
+        since_read_cmd_prefix: cmd_globals
+            .format_cmd(&format!("group read {} --since", view.group_id)),
         is_dm: false,
         dm_peer_agent_id: None,
         bootstrap_policy: BootstrapPolicy::Deny,
@@ -1450,7 +1565,7 @@ async fn cmd_stream_evict_pending(
         pause_after_new_epoch_bootstrap: true,
         non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
     };
-    let (_, bundle_managed) = session
+    let (_, bundle_managed) = match session
         .prepare_channel_group_for_write(
             &mut ctx,
             &view.group_id,
@@ -1458,12 +1573,20 @@ async fn cmd_stream_evict_pending(
             Some(&mut hook_breaker),
         )
         .await
-        .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
-    if bundle_managed {
-        session
+    {
+        Ok(v) => v,
+        Err(err) => {
+            cmd_globals.warn_if_omitted();
+            return Err(hook_breaker.attach_skipped_capture_hint(err));
+        }
+    };
+    if bundle_managed
+        && let Err(err) = session
             .verify_bundle_claim_ready_to_write(&view.group_id, &next_read_cmd)
             .await
-            .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+    {
+        cmd_globals.warn_if_omitted();
+        return Err(hook_breaker.attach_skipped_capture_hint(err));
     }
     let (lapsed, severed): (Vec<_>, Vec<_>) = pending
         .iter()

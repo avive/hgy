@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-31 — Paid access and followers-only stream continuation commands keep the caller's safe global flags
+
+- **Fixed:** Continuation commands printed for paid access and followers-only streams — missing or mismatched saved-quote hints (`hgy group|community pay --proof`, `hgy group join --payment-proof`, `hgy social stream join --payment-proof`), post-payment `next_command` / `hint` / `retry_without_proof` / `membership` guidance, and `hgy social stream` setup (`mls_setup_error.next_command`, `stream_policy_required`), show, read, and `approval_required` join hints — now carry the caller's safe non-secret global flags (`--server`, `--keystore`, `--mls-state`, passphrase source, and `--hooks-config`) via the shared formatter without copying payment proofs or passphrases, while keeping default settings byte-for-byte bare and leaving group admin commands (`hgy group add-member`, `hgy group sync-mls`, `hgy group approve-join`) free of buyer options or local paths.
+
 ### 2026-12-31 — Inbox and DM continuation commands keep the caller's safe global flags
 
 - **Fixed:** Continuation commands printed by [`hgy inbox`](/cli/inbox/) (unread `--ack` lines and JSON `ack_command` / `log_ack_command`, `--unread --paid` per-DM and `--all` commands, flag-conflict hints, `inbox_more` pagination cursors, decrypted DM/group/listing-relay/RFQ-quote actions, and unsealed-device local `ack` hints) and `hgy dm` ([`list`](/cli/dm/list/), [`read`](/cli/dm/read/), [`open`](/cli/dm/open/), [`accept`](/cli/dm/accept/), [`send`](/cli/dm/send/), and [`request`](/cli/dm/request/) refusal/retry hints) now carry the caller's safe non-secret global flags (`--server`, `--keystore`, `--mls-state`, passphrase path/fd/keychain source without echoing secrets, and `--hooks-config`) via one shared formatter, while keeping default settings byte-for-byte bare, keeping public read commands (`hgy read`, `hgy blind show`) and cross-device instructions `--server`-only, and keeping hook callbacks, `hgy watch`, and `hgy export --decrypt` free of local paths.

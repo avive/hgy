@@ -8022,7 +8022,14 @@ async fn authorize_owner_epoch0_bootstrap(
                         == Some(caller_raw)
                 {
                     if stream.mls_epoch == 0 {
-                        return Err(crate::cmd_social_stream::stream_has_no_encryption(&stream));
+                        let cmd_globals =
+                            crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(ctx.opts)
+                                .await?;
+                        cmd_globals.warn_if_omitted();
+                        return Err(crate::cmd_social_stream::stream_has_no_encryption(
+                            &cmd_globals,
+                            &stream,
+                        ));
                     }
                     gi_err.body.message = format!(
                         "stream group {channel_id} is already at MLS epoch {} and cannot be re-bootstrapped at epoch 0",

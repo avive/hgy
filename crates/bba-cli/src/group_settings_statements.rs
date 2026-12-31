@@ -272,7 +272,13 @@ impl SettingsStatements {
             ShownIn::OwnStream => {
                 let own = format_typed_id(IdKind::Agent, self.signer.agent().agent_id);
                 match own_stream(ctx, &own).await? {
-                    Some(stream) => stream_has_no_encryption(&stream),
+                    Some(stream) => {
+                        let cmd_globals =
+                            crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(ctx.opts)
+                                .await?;
+                        cmd_globals.warn_if_omitted();
+                        stream_has_no_encryption(&cmd_globals, &stream)
+                    }
                     None => CliError::local(ErrorCode::NotFound, "you have no followers-only stream"),
                 }
             }

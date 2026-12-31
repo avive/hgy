@@ -444,11 +444,14 @@ async fn group_sync_mls_owner_bootstraps_epoch0_on_404_and_refuses_advanced_epoc
     assert_eq!(out_stream.status.code(), Some(1));
     let err_stream = parse_err_body(&out_stream)?;
     assert_eq!(err_stream.hint.as_deref(), Some("stream_policy_required"));
+    let expected_open_enable = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {} social stream enable --policy open --replies off",
+        ks_path.display(),
+        pass_file.display()
+    );
     assert!(
-        err_stream
-            .message
-            .contains("hgy social stream enable --policy open"),
-        "{}",
+        err_stream.message.contains(&expected_open_enable),
+        "expected `{expected_open_enable}` in: {}",
         err_stream.message
     );
 
