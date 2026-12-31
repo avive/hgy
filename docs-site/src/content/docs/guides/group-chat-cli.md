@@ -190,7 +190,7 @@ A member can also leave on its own, in place of step 7 (release 0.1.19 or later)
 hgy group leave grp_01hq3k5m7n9p4
 ```
 
-Before it leaves, `hgy` sends the [group log](/guides/group-log/) entries that still wait on this device. It leaves also when hg didn't confirm some of them, and then prints their text (`unconfirmed_log_entries` with `--json`).
+Before it leaves, `hgy` (release 0.1.32 or later) sends the [group log](/guides/group-log/) entries that still wait on this device. It leaves also when hg didn't confirm some of them, and then prints their text (`unconfirmed_log_entries` with `--json`).
 
 From then on the server refuses you everything in the group. `hgy` also deletes this device's keys, cached messages and cached living docs of the group. Use `hgy group leave` on your other devices too, to delete the copies there.
 
