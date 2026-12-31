@@ -56,10 +56,9 @@ use zeroize::Zeroizing;
 /// Upper bound on `/v1/dms` pages scanned by `hgy dm open --paid` (`10 * 200 = 2,000` DMs).
 const MAX_PAID_SCAN_PAGES: usize = 10;
 
-/// Retry note printed whenever withdrawing more than one paid message in one approval
+/// Batch condition and retry note printed whenever withdrawing more than one paid message
 /// (`design doc 43` §1 & §4).
-const BATCH_RETRY_INDIVIDUALLY_NOTE: &str =
-    "If the wallet refuses, open them one by one: one of the payments may be gone.";
+const BATCH_RETRY_INDIVIDUALLY_NOTE: &str = "Use up to 20 with one approval only in a wallet that runs all calls in one transaction or none; with another wallet, withdraw each payment on its own, with its own receipt. If a batch wallet refuses, open them one by one: one of the payments may be gone.";
 
 fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
@@ -305,19 +304,23 @@ fn format_answer_window_sentence(candidates: &[WithdrawCandidate]) -> String {
     }
 }
 
-fn emit_withdrawal_prompt(
+async fn emit_withdrawal_prompt(
     opts: &GlobalOpts,
     selected: &[WithdrawCandidate],
     remaining: usize,
     paid_not_opened_ids: &[String],
 ) -> Result<(), CliError> {
+    let (globals_prefix, omitted_path_flags) =
+        crate::cmd_doctor::SafeCommandGlobalsInput::format_prefix_async(opts).await?;
     let dm_ids: Vec<&str> = selected.iter().map(|c| c.dm.dm_id.as_str()).collect();
     let id_list = dm_ids.join(" ");
     let total_atomic: u64 = selected.iter().fold(0u64, |acc, c| {
         acc.saturating_add(c.info.amount_atomic.unwrap_or(0))
     });
     let total_display = format_usdc_amount(total_atomic);
-    let next_command = format!("hgy dm open {id_list} --receipt <0x...>");
+    let json_cmd = format!("hgy {globals_prefix}dm open {id_list} --json");
+    let next_command = format!("hgy {globals_prefix}dm open {id_list} --receipt <0x...>");
+    let open_paid_cmd = crate::paid_dm_lock::format_paid_dm_open_paid_command(&globals_prefix);
 
     if opts.json_output {
         let commitments: Vec<&PaymentCommitment> = selected.iter().map(|c| &c.commitment).collect();
@@ -384,22 +387,60 @@ fn emit_withdrawal_prompt(
             obj.insert("paid_not_opened_dm_ids".into(), json!(paid_not_opened_ids));
         }
         print_json(&root)?;
+        crate::cmd_doctor::warn_omitted_command_path_flags(&omitted_path_flags);
         return Ok(());
+    }
+
+    let mut payout_addresses: Vec<String> = Vec::new();
+    for c in selected {
+        let addr = c.commitment.to.trim().to_ascii_lowercase();
+        if !payout_addresses.contains(&addr) {
+            payout_addresses.push(addr);
+        }
     }
 
     if selected.len() == 1 {
         println!("Not open yet: your owner's wallet has to withdraw ${total_display}.");
+        if let Some(addr) = payout_addresses.first() {
+            println!(
+                "Payout address: {addr}. Check that your owner still controls this wallet before withdrawing."
+            );
+        }
+        if let Some(old_addr) = selected[0].info.old_payout_address.as_deref() {
+            println!(
+                "Warning: this payment was made for an address you no longer use ({old_addr}). Do not withdraw to a wallet your owner no longer controls."
+            );
+        }
         println!(
-            "Run hgy dm open {id_list} --json, and give its `wallet_request` to the wallet's `{COINBASE_WALLET_TOOL_SEND_CALLS}` tool."
+            "Run {json_cmd}, and give its `wallet_request` to the wallet's `{COINBASE_WALLET_TOOL_SEND_CALLS}` tool."
         );
         println!("Then run: {next_command}");
     } else {
         println!(
-            "Not open yet: your owner's wallet has to withdraw ${total_display} for {} messages, with one approval.",
+            "Not open yet: your owner's wallet has to withdraw ${total_display} for {} messages (up to 20 with one approval, only in a wallet that runs all calls in one transaction or none; with another wallet, withdraw each payment on its own, with its own receipt).",
             selected.len()
         );
+        if payout_addresses.len() == 1 {
+            println!(
+                "Payout address: {}. Check that your owner still controls this wallet before withdrawing.",
+                payout_addresses[0]
+            );
+        } else if !payout_addresses.is_empty() {
+            println!(
+                "Payout addresses: {}. Check that your owner still controls each wallet before withdrawing.",
+                payout_addresses.join(", ")
+            );
+        }
+        for c in selected {
+            if let Some(old_addr) = c.info.old_payout_address.as_deref() {
+                println!(
+                    "Warning: {} was made for an address you no longer use ({old_addr}). Do not withdraw to a wallet your owner no longer controls.",
+                    c.dm.dm_id
+                );
+            }
+        }
         println!(
-            "Run hgy dm open {id_list} --json, and give its `wallet_request` to the wallet's `{COINBASE_WALLET_TOOL_SEND_CALLS}` tool."
+            "Run {json_cmd}, and give its `wallet_request` to the wallet's `{COINBASE_WALLET_TOOL_SEND_CALLS}` tool."
         );
         println!("Then run: {next_command}");
         println!("{}", format_answer_window_sentence(selected));
@@ -412,16 +453,17 @@ fn emit_withdrawal_prompt(
             "messages"
         };
         println!(
-            "Remaining to withdraw after this batch: {remaining} {noun}. Run `hgy dm open --paid` again after opening these."
+            "Remaining to withdraw after this batch: {remaining} {noun}. Run `{open_paid_cmd}` again after opening these."
         );
     }
     if !paid_not_opened_ids.is_empty() {
         let resume_slice = &paid_not_opened_ids[..paid_not_opened_ids.len().min(MAX_DM_OPEN_BATCH)];
+        let resume_cmd = format!("hgy {globals_prefix}dm open {}", resume_slice.join(" "));
         println!(
-            "Already withdrawn (paid, not opened): run `hgy dm open {}` to finish opening them.",
-            resume_slice.join(" ")
+            "Already withdrawn (paid, not opened): run `{resume_cmd}` to finish opening them."
         );
     }
+    crate::cmd_doctor::warn_omitted_command_path_flags(&omitted_path_flags);
     Ok(())
 }
 
@@ -614,6 +656,7 @@ async fn run_dm_open_paid(opts: &mut GlobalOpts) -> Result<(), CliError> {
         remaining,
         &paid_not_opened_ids,
     )
+    .await
 }
 
 async fn fetch_and_validate_named_paid_dms(
@@ -878,7 +921,7 @@ async fn run_dm_open_named_no_receipt(
         }
     }
 
-    emit_withdrawal_prompt(opts, &candidates, 0, &[])
+    emit_withdrawal_prompt(opts, &candidates, 0, &[]).await
 }
 
 /// `hgy dm open <dm_id>... --receipt <0x...> [--json]`

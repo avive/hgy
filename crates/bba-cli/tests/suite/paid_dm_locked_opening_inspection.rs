@@ -6,7 +6,7 @@
 use bba_cli::mls_payload_codec::prepare_sealed_opening_or_note_bytes;
 use bba_cli::paid_dm_lock::{
     LockedOpeningPaymentStatus, LockedPaymentIssue, format_locked_opening_text_line,
-    format_short_utc_day_month, inspect_verified_locked_opening_bytes,
+    format_utc_day_month_time, inspect_verified_locked_opening_bytes,
     is_dm_request_locked_for_receiver, locked_opening_to_json_fields,
 };
 use bba_proto::{
@@ -87,12 +87,15 @@ fn valid_locked_opening_returns_amount_day_and_validity_without_text_or_signatur
     assert_eq!(info.amount_display.as_deref(), Some("$10.00"));
     assert_eq!(info.valid_before_ms, Some(JAN_7_2027_SECS * 1_000));
     assert_eq!(info.old_payout_address, None);
-    assert_eq!(format_short_utc_day_month(JAN_7_2027_SECS * 1_000), "7 Jan");
+    assert_eq!(
+        format_utc_day_month_time(JAN_7_2027_SECS * 1_000),
+        "7 Jan 12:00 UTC"
+    );
 
     let line = format_locked_opening_text_line(&info, Some("sam"));
     assert_eq!(
         line,
-        format!("$10.00 | @sam | locked | withdraw by 7 Jan -> hgy dm open {dm_id}")
+        format!("$10.00 | @sam | locked | withdraw by 7 Jan 12:00 UTC -> hgy dm open {dm_id}")
     );
     assert!(!line.contains(SECRET_BODY));
     assert!(!line.contains(SECRET_EXTRA));

@@ -683,13 +683,31 @@ async fn inbox_unread_paid_lists_three_groups_totals_and_filters_invalid() -> Te
     // $25.00 + $12.00 + $10.00 = $47.00
     assert_eq!(pj["to_withdraw_total_usdc"], "47.00");
     assert_eq!(pj["to_withdraw_total_cents"], 4_700);
-    assert_eq!(pj["withdraw_all_command"], "hgy dm open --paid");
+    let expected_withdraw_all_cmd = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {} dm open --paid",
+        ks_path.display(),
+        pass_file.display()
+    );
+    assert_eq!(pj["withdraw_all_command"], expected_withdraw_all_cmd);
     assert_eq!(pj["without_valid_payment_count"], 6);
     assert!(pj.get("without_valid_payment").is_none());
 
-    // Parity check: `hgy dm open --paid --json` selects the exact same 3 DM IDs in the exact same
-    // order (excluding both the duplicate nonce and the already-saved payment).
-    let dm_open_paid_out = hgy.output(&["--json", "dm", "open", "--paid"]).await?;
+    // Parity check: executing the exact printed `withdraw_all_command` verbatim in a completely
+    // clean shell (no HGY_* env vars) with `--json` selects the exact same 3 DM IDs in the exact
+    // same order (excluding both the duplicate nonce and the already-saved payment).
+    let mut printed_open_paid_argv: Vec<&str> = vec!["--json"];
+    printed_open_paid_argv.extend(
+        expected_withdraw_all_cmd
+            .strip_prefix("hgy ")
+            .ok_or("hgy prefix")?
+            .split_whitespace(),
+    );
+    let dm_open_paid_out = HgyRun::new(&home)
+        .env("PATH", "/usr/bin:/bin")
+        .no_connect_retries()
+        .stdin_null()
+        .output(&printed_open_paid_argv)
+        .await?;
     assert_eq!(
         dm_open_paid_out.status.code(),
         Some(0),
@@ -880,11 +898,45 @@ async fn inbox_unread_paid_lists_three_groups_totals_and_filters_invalid() -> Te
         paid_txt.contains(&format!("-> {expected_late_answer_cmd}")),
         "plain-text to_answer line must use the shared answer command with caller flags and --body <text>:\n{paid_txt}"
     );
+    assert!(
+        paid_txt.contains(" | withdraw by ") && paid_txt.contains(" UTC"),
+        "withdraw by lines must include time and UTC:\n{paid_txt}"
+    );
     assert!(paid_txt.contains(&format!("(old address {OLD_WALLET})")));
     assert!(
-        paid_txt.contains(
-            "To withdraw: 3 messages, $47.00. All with one approval -> hgy dm open --paid"
-        )
+        paid_txt.contains(&format!(
+            "To withdraw: 3 messages, $47.00. Up to 20 with one approval (only with a wallet that runs all calls in one transaction or none; with another wallet, withdraw each payment on its own, with its own receipt) -> {expected_withdraw_all_cmd}"
+        )),
+        "expected updated batch condition and caller-flag withdraw_all_command:\n{paid_txt}"
+    );
+
+    // 6b. Plain-text `hgy dm open` (both single old-address DM and multi-address `--paid` batch)
+    //     names the payout address(es), warns about any address the agent no longer uses, and
+    //     prints the atomic-batch condition with caller flags on every follow-up command.
+    let open_old_txt_out = hgy.output(&["dm", "open", &dm_old_addr]).await?;
+    assert_eq!(open_old_txt_out.status.code(), Some(0));
+    let open_old_txt = String::from_utf8_lossy(&open_old_txt_out.stdout);
+    assert!(
+        open_old_txt.contains(&format!("Payout address: {OLD_WALLET}."))
+            && open_old_txt.contains(&format!(
+                "Warning: this payment was made for an address you no longer use ({OLD_WALLET})."
+            )),
+        "single dm open plain text must name payout address and warn on old address:\n{open_old_txt}"
+    );
+    let open_batch_txt_out = hgy.output(&["dm", "open", "--paid"]).await?;
+    assert_eq!(open_batch_txt_out.status.code(), Some(0));
+    let open_batch_txt = String::from_utf8_lossy(&open_batch_txt_out.stdout);
+    assert!(
+        open_batch_txt.contains("up to 20 with one approval")
+            && open_batch_txt.contains("one transaction or none")
+            && open_batch_txt.contains("with its own receipt")
+            && open_batch_txt.contains(&format!(
+                "Payout addresses: {CURRENT_WALLET}, {OLD_WALLET}."
+            ))
+            && open_batch_txt.contains(&format!(
+                "Warning: {dm_old_addr} was made for an address you no longer use ({OLD_WALLET})."
+            )),
+        "batch dm open plain text must name all payout addresses, warn on old address, and state atomic-batch condition:\n{open_batch_txt}"
     );
     assert!(paid_txt.contains("To answer: 3 messages"));
     assert!(

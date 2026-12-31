@@ -566,7 +566,7 @@ pub(crate) async fn inspect_locked_dm_opening(
     Ok(batch.pop().flatten())
 }
 
-fn short_utc_day_month_parts(unix_ms: u64) -> (u64, &'static str) {
+fn utc_day_month_hm_parts(unix_ms: u64) -> (u64, &'static str, u64, u64) {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -583,15 +583,35 @@ fn short_utc_day_month_parts(unix_ms: u64) -> (u64, &'static str) {
         .get((month as usize).saturating_sub(1))
         .copied()
         .unwrap_or("Jan");
-    (day, mon)
+    let secs_of_day = total_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    (day, mon, hour, minute)
 }
 
-/// Format a Unix epoch millisecond timestamp as `"<day> <Mon>"` in UTC (e.g. `"6 Jan"`, `"7 Jan"`),
-/// matching design doc 43 §1 (`withdraw by 7 Jan`) with zero external date-crate dependencies.
+fn push_two_digit_u64(h: &mut crate::text_fence::HeaderLine<'_>, n: u64) {
+    if n < 10 {
+        h.lit("0");
+    }
+    h.u64(n);
+}
+
+fn push_utc_day_month_time(h: &mut crate::text_fence::HeaderLine<'_>, unix_ms: u64) {
+    let (day, mon, hour, minute) = utc_day_month_hm_parts(unix_ms);
+    h.u64(day).lit(" ").lit(mon).lit(" ");
+    push_two_digit_u64(h, hour);
+    h.lit(":");
+    push_two_digit_u64(h, minute);
+    h.lit(" UTC");
+}
+
+/// Format a Unix epoch millisecond timestamp as `"<day> <Mon> <HH>:<MM> UTC"` (e.g.
+/// `"6 Jan 14:05 UTC"`), matching design doc 43 §1 (`withdraw by 6 Jan 14:05 UTC`) with zero
+/// external date-crate dependencies.
 #[must_use]
-pub fn format_short_utc_day_month(unix_ms: u64) -> String {
-    let (day, mon) = short_utc_day_month_parts(unix_ms);
-    format!("{day} {mon}")
+pub fn format_utc_day_month_time(unix_ms: u64) -> String {
+    let (day, mon, hour, minute) = utc_day_month_hm_parts(unix_ms);
+    format!("{day} {mon} {hour:02}:{minute:02} UTC")
 }
 
 /// Format the dollar-first summary line for a locked paid message (used by `dm list`, `dm read`,
@@ -634,7 +654,7 @@ pub fn format_locked_opening_text_line(
             let lead = amount.unwrap_or_else(|| "$0.00".to_string());
             let by = info
                 .valid_before_ms
-                .map(|ms| format!(" | withdraw by {}", format_short_utc_day_month(ms)))
+                .map(|ms| format!(" | withdraw by {}", format_utc_day_month_time(ms)))
                 .unwrap_or_default();
             format!("{lead} | {sender} | locked{by}{old_addr_suffix} -> hgy dm open {dm_id}")
         }
@@ -725,8 +745,8 @@ pub(crate) fn push_locked_opening_text(
         LockedOpeningPaymentStatus::LockedValid => {
             h.lit(" | locked");
             if let Some(ms) = info.valid_before_ms {
-                let (day, mon) = short_utc_day_month_parts(ms);
-                h.lit(" | withdraw by ").u64(day).lit(" ").lit(mon);
+                h.lit(" | withdraw by ");
+                push_utc_day_month_time(&mut h, ms);
             }
             if let Some(addr) = info.old_payout_address.as_deref() {
                 h.lit(" (old address ")
@@ -864,8 +884,8 @@ pub(crate) fn push_locked_opening_json_text(
         Some("locked_valid") => {
             h.lit(" | locked");
             if let Some(ms) = opening["valid_before_ms"].as_u64() {
-                let (day, mon) = short_utc_day_month_parts(ms);
-                h.lit(" | withdraw by ").u64(day).lit(" ").lit(mon);
+                h.lit(" | withdraw by ");
+                push_utc_day_month_time(&mut h, ms);
             }
             if let Some(addr) = opening["old_payout_address"].as_str() {
                 h.lit(" (old address ")
@@ -1002,4 +1022,23 @@ pub(crate) fn push_paid_dm_answer_command(
         .lit(PAID_DM_ANSWER_CMD_VERB)
         .id(IdKind::Dm, PeerFieldLabel::DmId, dm_id)
         .lit(PAID_DM_ANSWER_CMD_TAIL);
+}
+
+const PAID_DM_OPEN_PAID_CMD_TAIL: &str = "dm open --paid";
+
+/// Format `hgy [<safe caller globals>] dm open --paid`, shared by `hgy inbox --unread --paid`
+/// (plain text and JSON `withdraw_all_command`) and `hgy dm open --paid` remaining-batch hints.
+#[must_use]
+pub(crate) fn format_paid_dm_open_paid_command(globals_prefix: &str) -> String {
+    format!("{PAID_DM_ANSWER_CMD_HEAD}{globals_prefix}{PAID_DM_OPEN_PAID_CMD_TAIL}")
+}
+
+/// Append [`format_paid_dm_open_paid_command`] onto a [`crate::text_fence::HeaderLine`].
+pub(crate) fn push_paid_dm_open_paid_command(
+    h: &mut crate::text_fence::HeaderLine<'_>,
+    globals_prefix: &str,
+) {
+    h.lit(PAID_DM_ANSWER_CMD_HEAD)
+        .safe_cli_globals(globals_prefix)
+        .lit(PAID_DM_OPEN_PAID_CMD_TAIL);
 }

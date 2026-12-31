@@ -515,8 +515,9 @@ timeout_ms = 5000
     assert_no_locked_leaks(&dm_list_text, "dm list text");
     assert!(
         dm_list_text.contains("$10.00 | @alice | locked | withdraw by ")
+            && dm_list_text.contains(" UTC -> hgy dm open ")
             && dm_list_text.contains(&format!("-> hgy dm open {dm_id}")),
-        "dm list text missing dollar-first locked line: {dm_list_text}"
+        "dm list text missing dollar-first locked line with UTC time: {dm_list_text}"
     );
 
     let out = run_hgy(
@@ -563,8 +564,9 @@ timeout_ms = 5000
     let dm_read_text = String::from_utf8_lossy(&out.stdout);
     assert_no_locked_leaks(&dm_read_text, "dm read text");
     assert!(
-        dm_read_text.contains("$10.00 | @alice | locked | withdraw by "),
-        "dm read text missing dollar-first locked line: {dm_read_text}"
+        dm_read_text.contains("$10.00 | @alice | locked | withdraw by ")
+            && dm_read_text.contains(" UTC -> hgy dm open "),
+        "dm read text missing dollar-first locked line with UTC time: {dm_read_text}"
     );
 
     let out = run_hgy(
@@ -611,8 +613,9 @@ timeout_ms = 5000
     let inbox_text = String::from_utf8_lossy(&out.stdout);
     assert_no_locked_leaks(&inbox_text, "inbox text");
     assert!(
-        inbox_text.contains("$10.00 | @alice | locked | withdraw by "),
-        "inbox text missing dollar-first locked line: {inbox_text}"
+        inbox_text.contains("$10.00 | @alice | locked | withdraw by ")
+            && inbox_text.contains(" UTC -> hgy dm open "),
+        "inbox text missing dollar-first locked line with UTC time: {inbox_text}"
     );
 
     let out = run_hgy(

@@ -738,14 +738,31 @@ async fn dm_open_single_batch_paid_receipt_reuse_partial_waive_and_fail_closed_s
         String::from_utf8_lossy(&out.stderr)
     );
     let paid_text = String::from_utf8_lossy(&out.stdout);
-    assert!(paid_text.contains("for 20 messages, with one approval."));
+    assert!(
+        paid_text.contains(
+            "for 20 messages (up to 20 with one approval, only in a wallet that runs all calls in one transaction or none; with another wallet, withdraw each payment on its own, with its own receipt)."
+        ),
+        "unexpected batch header:\n{paid_text}"
+    );
+    assert!(
+        paid_text.contains(&format!("Payout address: {BOB_ADDR}.")),
+        "batch dm open plain text must name the payout address:\n{paid_text}"
+    );
     assert!(paid_text.contains("Opening them starts your time to answer each one: 72 hours."));
     assert!(
         paid_text.contains(
-            "If the wallet refuses, open them one by one: one of the payments may be gone."
-        )
+            "Use up to 20 with one approval only in a wallet that runs all calls in one transaction or none; with another wallet, withdraw each payment on its own, with its own receipt. If a batch wallet refuses, open them one by one: one of the payments may be gone."
+        ),
+        "unexpected batch retry note:\n{paid_text}"
     );
     assert!(paid_text.contains("Remaining to withdraw after this batch: 2 messages."));
+    assert!(
+        paid_text.contains(&format!(
+            "Run `hgy --server {server_url} --passphrase-file {} dm open --paid` again after opening these.",
+            pass_file.display()
+        )),
+        "remaining batch command must carry safe caller flags:\n{paid_text}"
+    );
     assert!(!paid_text.contains("PAID_OPEN_SECRET_BODY_"));
     assert!(!paid_text.contains("d0e1f2a3b4c5d6e7"));
     assert!(post_decrypt_cap.records().is_empty());
@@ -807,8 +824,41 @@ async fn dm_open_single_batch_paid_receipt_reuse_partial_waive_and_fail_closed_s
     assert!(out.status.success());
     let single_prompt = String::from_utf8_lossy(&out.stdout);
     assert!(single_prompt.contains("your owner's wallet has to withdraw $29.00."));
+    assert!(
+        single_prompt.contains(&format!("Payout address: {BOB_ADDR}.")),
+        "single dm open plain text must name payout address:\n{single_prompt}"
+    );
     assert!(!single_prompt.contains(&body_canary_by_dm[dm1]));
     assert!(!single_prompt.contains("d0e1f2a3b4c5d6e7"));
+    // Execute the exact printed `Run hgy ... dm open <dm1> --json` command verbatim in a clean
+    // environment (only HOME, PATH, HGY_CONNECT_RETRIES=0) with zero HGY_* env vars.
+    let printed_json_cmd = single_prompt
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("Run ")
+                .and_then(|rest| rest.split_once(", and give its `wallet_request`"))
+                .map(|(cmd, _)| cmd)
+        })
+        .expect("printed dm open --json command");
+    let printed_json_argv: Vec<&str> = printed_json_cmd
+        .strip_prefix("hgy ")
+        .expect("hgy prefix")
+        .split_whitespace()
+        .collect();
+    let clean_json_out = HgyRun::new(&home)
+        .no_connect_retries()
+        .stdin_null()
+        .output(&printed_json_argv)
+        .await?;
+    assert!(
+        clean_json_out.status.success(),
+        "exact printed dm open --json command failed in clean shell: {}",
+        String::from_utf8_lossy(&clean_json_out.stderr)
+    );
+    let clean_json: Value = serde_json::from_slice(&clean_json_out.stdout)?;
+    assert_eq!(clean_json["status"], json!("withdrawal_required"));
+    assert_eq!(clean_json["dm_ids"], json!([dm1]));
+    assert_eq!(clean_json["messages"][0]["to"], json!(BOB_ADDR));
 
     let out = run_hgy(
         &home,

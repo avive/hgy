@@ -40,8 +40,8 @@ export const PROMISE = [
 ] as const;
 
 export const LIST = [
-  "$25.00 | @kim | locked | withdraw by 6 Jan",
-  "$10.00 | @sam | locked | withdraw by 7 Jan",
+  "$25.00 | @kim | locked | withdraw by 6 Jan 14:05 UTC",
+  "$10.00 | @sam | locked | withdraw by 7 Jan 14:05 UTC",
   "$15.00 | @lee | opened | answer by 3 Jan 09:15",
 ] as const;
 

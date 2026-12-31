@@ -12,9 +12,10 @@ use crate::hooks_runtime::now_unix_ms;
 use crate::key_check::signers::Signers;
 use crate::paid_dm_lock::{
     LockedOpeningInfo, LockedOpeningPaymentStatus, LockedPaymentIssue,
-    format_paid_dm_answer_command, inspect_locked_dm_openings_batch,
-    is_dm_request_locked_for_receiver, load_paid_messages_slot, locked_opening_to_json_fields,
-    push_locked_opening_text, push_paid_dm_answer_command,
+    format_paid_dm_answer_command, format_paid_dm_open_paid_command,
+    inspect_locked_dm_openings_batch, is_dm_request_locked_for_receiver, load_paid_messages_slot,
+    locked_opening_to_json_fields, push_locked_opening_text, push_paid_dm_answer_command,
+    push_paid_dm_open_paid_command,
 };
 use crate::paid_dm_receipts::{WithdrawablePaidCandidate, select_withdrawable_paid_candidates};
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
@@ -272,10 +273,11 @@ fn render_paid_text(
             .lit(", $")
             .ident(PeerFieldLabel::Asset, &total);
         if n == 1 {
-            h.lit(" -> hgy dm open --paid");
+            h.lit(" -> ");
         } else {
-            h.lit(". All with one approval -> hgy dm open --paid");
+            h.lit(". Up to 20 with one approval (only with a wallet that runs all calls in one transaction or none; with another wallet, withdraw each payment on its own, with its own receipt) -> ");
         }
+        push_paid_dm_open_paid_command(&mut h, globals_prefix);
         h.finish();
     }
     if !report.to_answer.is_empty() {
@@ -380,6 +382,7 @@ fn to_answer_item_to_json(
 fn render_paid_json(
     report: &PaidInboxReport,
     usernames: &HashMap<String, String>,
+    globals_prefix: &str,
     unsafe_raw: bool,
 ) -> Result<Value, CliError> {
     let paid_not_opened: Vec<Value> = report
@@ -419,7 +422,10 @@ fn render_paid_json(
     );
     root.insert("to_withdraw_total_cents".into(), json!(total_cents));
     if !report.to_withdraw.is_empty() {
-        root.insert("withdraw_all_command".into(), json!("hgy dm open --paid"));
+        root.insert(
+            "withdraw_all_command".into(),
+            json!(format_paid_dm_open_paid_command(globals_prefix)),
+        );
     }
     root.insert("to_answer_count".into(), json!(report.to_answer.len()));
     root.insert(
@@ -605,7 +611,7 @@ pub(crate) async fn run_inbox_unread_paid(
     };
 
     if opts.json_output {
-        let payload = render_paid_json(&report, &usernames, opts.unsafe_raw)?;
+        let payload = render_paid_json(&report, &usernames, &globals_prefix, opts.unsafe_raw)?;
         let serialized =
             serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
         let mut out = std::io::stdout().lock();
@@ -617,7 +623,7 @@ pub(crate) async fn run_inbox_unread_paid(
         let _ = writeln!(out, "{rendered}");
         let _ = out.flush();
     }
-    if !report.to_answer.is_empty() {
+    if !report.to_answer.is_empty() || !report.to_withdraw.is_empty() {
         warn_omitted_command_path_flags(&omitted_path_flags);
     }
 
