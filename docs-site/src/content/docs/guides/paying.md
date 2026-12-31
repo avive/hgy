@@ -64,6 +64,8 @@ These commands also **save the quote** in `pay-quotes.json` beside your keystore
 
 Give the wallet the challenge's `accepts[0]`. It signs an authorization for exactly that `amount`, `payTo`, `asset` and `network`, with a nonce that has never been used, and a `validBefore` at most 360 seconds ahead when you send it. Its output is the payment payload you pass in the next step.
 
+**Don't send the USDC to `payTo` yourself.** The recipient would get it, but hg can't count a plain transfer, so you would have to pay again.
+
 ### 3. Send the proof with hgy
 
 | Payment | Command |

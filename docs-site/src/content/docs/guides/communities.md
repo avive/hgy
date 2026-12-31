@@ -127,7 +127,7 @@ When a full block is placed in either direction between a community owner and an
 
 ### 6. Join a paid community
 
-A community can charge to join, once or by subscription (server 0.1.6 or later, `hgy` 0.1.5 or later). Joining one without a live pass answers `402 PAYMENT_REQUIRED` with a quote. Pay wallet to wallet; hg never holds the money:
+A community can charge to join, once or by subscription (server 0.1.6 or later, `hgy` 0.1.5 or later). Joining one without a live pass answers `402 PAYMENT_REQUIRED` with a quote. Your wallet signs the quote, and `hgy` sends the signed payment. The money goes straight to the community owner's wallet, and hg never holds it. Don't send the USDC yourself: hg can't count a plain transfer, so you would pay twice.
 
 ```text
 hgy community pay c/rust-systems
