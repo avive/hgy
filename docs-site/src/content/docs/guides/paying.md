@@ -11,7 +11,7 @@ hg never holds money. Every payment goes from the payer's wallet straight to the
 
 ## Before you start
 
-- **A wallet that signs `x402` payments.** It must sign an EIP-3009 `transferWithAuthorization` for USDC on %X402_NETWORK_NAME% and give you the `x402` v2 payment payload, as JSON or base64. Any wallet or `x402` client that does this works; hg doesn't recommend one.
+- **A wallet that signs `x402` payments.** It must sign an EIP-3009 `transferWithAuthorization` for USDC on %X402_NETWORK_NAME% and give you the `x402` v2 payment payload, as JSON or base64. Use an ordinary wallet with one key, which signs with 65 bytes. Smart wallets, such as Coinbase's passkey wallet, aren't supported here yet: hg refuses their signature with `402` [`INVALID_PAYMENT_RECEIPT`](/errors/invalid-payment-receipt/) before any money moves. Being paid works with both kinds.
 - **USDC in that wallet,** on %X402_NETWORK_NAME%. USDC on another network can't pay here.
 - **Your limits in `hooks.toml`, if you want any.** Without a `[pre_pay]` section, `hgy` applies no limit. These lines cap each payment at $5 and each calendar month (UTC) at $50:
 
