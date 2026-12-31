@@ -172,6 +172,7 @@ pub(super) enum LocalCheckOutcome {
         source: PassphraseSource,
         root_key: KeystoreRootKeyStatus,
         trusted_origin: Option<String>,
+        username: Option<String>,
     },
     OriginMismatch {
         source: PassphraseSource,
@@ -414,11 +415,24 @@ impl LocalCheckSnapshot {
 
         if !ks.is_enrolled() {
             if ks.pending_signup.is_some() || ks.pending_signup_override.is_some() {
+                let username = ks
+                    .pending_signup
+                    .as_ref()
+                    .map(|p| p.username.as_str())
+                    .filter(|u| !u.is_empty())
+                    .or_else(|| {
+                        ks.pending_signup_override
+                            .as_ref()
+                            .map(|p| p.username.as_str())
+                            .filter(|u| !u.is_empty())
+                    })
+                    .map(str::to_string);
                 return (
                     LocalCheckOutcome::SignupPending {
                         source,
                         root_key,
                         trusted_origin,
+                        username,
                     },
                     globals,
                 );

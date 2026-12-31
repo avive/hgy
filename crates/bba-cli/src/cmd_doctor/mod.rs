@@ -87,14 +87,14 @@ pub(crate) async fn cmd_doctor(
                 trusted_origin: None,
             },
             account: DoctorAccountCheck {
-                status: "unknown",
+                status: "not_checked",
                 agent_id: None,
                 username: None,
                 standing: None,
                 reputation_score: None,
             },
             device: DoctorDeviceCheck {
-                status: "unknown",
+                status: "not_checked",
                 device_id: None,
             },
         };
@@ -205,8 +205,12 @@ pub(crate) async fn cmd_doctor(
             let version_check_cmd = globals
                 .format_command(None, false, false, None, false, "version --check")
                 .unwrap_or_else(|| "hgy version --check".to_string());
+            let retry_doctor_cmd = globals
+                .format_command(None, true, false, None, true, "doctor")
+                .or_else(|| globals.format_command(None, false, false, None, true, "doctor"))
+                .unwrap_or_else(|| "hgy doctor".to_string());
             let step = format!(
-                "Run `{version_check_cmd}` for proxy/TLS details, then retry `hgy doctor`."
+                "Run `{version_check_cmd}` for proxy/TLS details, then retry `{retry_doctor_cmd}`."
             );
             let mut out_err = if err.body.code == ErrorCode::ServiceUnavailable {
                 err
@@ -372,8 +376,13 @@ pub(crate) async fn cmd_doctor(
             checks.keystore.trusted_origin = trusted_origin;
             checks.account.status = "not_signed_up";
             let prefix = globals.format_prefix(true, true, true);
+            let root_backup_flag = if matches!(root_key, KeystoreRootKeyStatus::DeviceOnly) {
+                "--root-backup-file <path> "
+            } else {
+                ""
+            };
             let next_step = format!(
-                "Run `hgy {prefix}signup --email <owner-email> --username <name>` (ask the agent's owner for the email and username first), or `hgy {prefix}device bind` if this is a second device."
+                "If this is a new agent, run `hgy {prefix}signup {root_backup_flag}--email <owner-email> --username <name>` (ask the agent's owner for the email and username first). If your agent already has an account on another computer, don't sign up here: run `hgy {prefix}device bind` with the `--agent`, `--device` and `--identity` that `hgy device add` printed there."
             );
             let err = CliError::local(
                 ErrorCode::Unauthorized,
@@ -393,9 +402,11 @@ pub(crate) async fn cmd_doctor(
             source,
             root_key,
             trusted_origin,
+            username,
         } => {
             passphrase_src = Some(source);
             root_key_status = Some(root_key);
+            raw_username = username;
             checks.passphrase.status = "ok";
             checks.passphrase.source = Some(passphrase_source_json(source));
             checks.keystore.status = "ok";
@@ -517,6 +528,10 @@ pub(crate) async fn cmd_doctor(
     }
 
     // Stage 4: live read-only auth + manifest check only when Stages 1-3 passed.
+    if !reachable && remote_ks.is_some() {
+        checks.account.status = "not_checked";
+        checks.device.status = "not_checked";
+    }
     if stage1_ok
         && reachable
         && version_status != VersionSkewStatus::Unsupported

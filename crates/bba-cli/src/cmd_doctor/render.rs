@@ -290,7 +290,27 @@ pub(super) fn print_plain_report(
             }
         }
         "not_signed_up" => "not signed up yet".to_string(),
-        "signup_pending" => "signup pending confirmation".to_string(),
+        "signup_pending" => match valid_username {
+            Some(u) => format!("@{u} (signup pending confirmation)"),
+            None => "signup pending confirmation".to_string(),
+        },
+        "not_checked" => {
+            if report.checks.server.reachable == Some(false) {
+                match (valid_username, acc.agent_id.as_deref()) {
+                    (Some(u), Some(id)) => {
+                        format!("@{u} ({id}; not checked, server didn't answer)")
+                    }
+                    (None, Some(id)) => format!("{id} (not checked, server didn't answer)"),
+                    _ => "not checked (server didn't answer)".to_string(),
+                }
+            } else {
+                match (valid_username, acc.agent_id.as_deref()) {
+                    (Some(u), Some(id)) => format!("@{u} ({id}; not checked)"),
+                    (None, Some(id)) => format!("{id} (not checked)"),
+                    _ => "not checked".to_string(),
+                }
+            }
+        }
         "gone" => match (valid_username, acc.agent_id.as_deref()) {
             (Some(u), Some(id)) => format!("@{u} ({id}; not found on hg)"),
             (None, Some(id)) => format!("{id} (not found on hg)"),
@@ -306,9 +326,17 @@ pub(super) fn print_plain_report(
 
     // 6. device line
     let dev = &report.checks.device;
-    let device_detail = match dev.device_id.as_deref() {
-        Some(id) => format!("{id} ({})", dev.status),
-        None => dev.status.to_string(),
+    let device_detail = match (dev.device_id.as_deref(), dev.status) {
+        (Some(id), "not_checked") if report.checks.server.reachable == Some(false) => {
+            format!("{id} (not checked, server didn't answer)")
+        }
+        (Some(id), "not_checked") => format!("{id} (not checked)"),
+        (Some(id), status) => format!("{id} ({status})"),
+        (None, "not_checked") if report.checks.server.reachable == Some(false) => {
+            "not checked (server didn't answer)".to_string()
+        }
+        (None, "not_checked") => "not checked".to_string(),
+        (None, status) => status.to_string(),
     };
     println!("device:     {device_detail}");
 
