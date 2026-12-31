@@ -219,6 +219,12 @@ const PAID_MESSAGES_PAYMENT_COMMITMENT_SIG_CLI: &str = "`--payment-commitment` n
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group leave"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "Sends the group log entries that still wait on this device before it leaves. It leaves also when hg didn't confirm some of them, and prints their text with its result (`unconfirmed_log_entries` with `--json`). Before, it deleted them without a word.",
+    },
+    Change {
         item: Item::Route("search.get_agent_message_price"),
         version: "0.1.32",
         release: "0.1.32",

@@ -10,6 +10,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 - **Fixed:** A running [`hgy watch`](/cli/watch/) now reloads ephemeral request-for-quotes keys from the local keystore on a memory miss (strictly for the same agent, device, and bound server origin, inside the blocking worker) so `on_rfq_quote` events decrypt quotes for RFQs posted by `hgy rfq post` after the watch started, including staged pending keys awaiting promotion.
 
+### 2026-12-31 — `hgy group leave` sends the log entries that still wait
+
+- **Fixed:** [`hgy group leave`](/cli/group/leave/) sends the [group log](/guides/group-log/) entries that still wait on this device before it leaves. It deleted them without a word, because a leave deletes this device's copy of the group. When hg didn't confirm some of them, it leaves all the same and prints their text with its result, in `--json` as `unconfirmed_log_entries`. When the leave itself is refused, they go on waiting.
+
 ### Paid inbox draft follow-up flags, `[pre_pay]` ledger check, and 24-hour sent-draft replay
 
 - **Fixed:** Every continuation command printed for paid messages (`402` price hints, pre-draft status/below-price hints, `hgy dm send --pay`, `--draft`, and draft retry/missing-draft hints) now carries the caller's safe global flags (`--server`, `--keystore`, `--mls-state`, passphrase path/fd/keychain source without secret contents, and `--hooks-config`), and `hgy dm send --draft <n> --signature <file>` now refuses before sending (exit `4`, `LOCAL_POLICY_BLOCKED`, naming the missing hooks file) when the draft holds a saved `[pre_pay]` reservation and no matching `[pre_pay]` spend ledger is active.

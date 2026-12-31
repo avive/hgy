@@ -6,7 +6,6 @@ use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_erro
 use crate::cmd_channel::set_channel_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::LocalKeystoreState;
 use crate::mls_sync::MlsSession;
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, print_json,
@@ -54,6 +53,11 @@ pub(crate) async fn cmd_channel_leave(
         .as_deref()
         .and_then(|id| parse_typed_id(IdKind::Agent, id).ok())
         .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
+    let _ = ctx.ensure_session_token().await?;
+    // A leave deletes this device's copy of the group with the log entries that wait in it, so they
+    // are sent first. An entry that can't be sent now doesn't stop the leave.
+    crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &group).await;
+
     // The server names what `--yes` agrees to when one of these is needed and missing.
     let mut req = LeaveGroupRequestDto {
         confirm_close: yes,
@@ -69,7 +73,6 @@ pub(crate) async fn cmd_channel_leave(
         },
     )?;
 
-    let _ = ctx.ensure_session_token().await?;
     let path = format!("/v1/groups/{}/leave", percent_encode(&group));
     let result = ctx.post_json::<_, LeaveGroupResponseDto>(&path, &req).await;
     let left = match result {
@@ -106,13 +109,25 @@ pub(crate) async fn cmd_channel_leave(
         Err(err) => return Err(err),
     };
 
-    if let Err(err) = forget_local_group(opts, &ctx.ks, ctx.passphrase, &group).await {
+    let local_copy = open_local_copy(opts, &ctx, &group).await;
+    let unconfirmed_log_entries = match &local_copy {
+        Ok(Some(copy)) => &copy.unconfirmed_log_entries[..],
+        Ok(None) | Err(_) => &[],
+    };
+    // The text of these entries is only in the copy, so it is printed before the copy is deleted.
+    print_left(opts, &group, &left, unconfirmed_log_entries)?;
+    let deleted = match local_copy {
+        Ok(Some(mut copy)) => copy.session.forget_group(&group, ctx.passphrase).await,
+        Ok(None) => Ok(()),
+        Err(err) => Err(err),
+    };
+    if let Err(err) = deleted {
         crate::cli_eprintln!(
             "warn: you left {group}, but this device's local copy of it could not be deleted ({}); run `hgy group leave {group}` again to delete it",
             err.body.message
         );
     }
-    print_left(opts, &group, &left)
+    Ok(())
 }
 
 struct Left {
@@ -132,20 +147,38 @@ async fn confirmed_out(ctx: &mut Ctx<'_>, group: &str) -> Option<GroupMembership
         .filter(|m| !m.member && m.state.as_deref() != Some("lapsed"))
 }
 
-async fn forget_local_group(
-    opts: &GlobalOpts,
-    ks: &LocalKeystoreState,
-    passphrase: &[u8],
-    group: &str,
-) -> Result<(), CliError> {
-    let Some(mut session) = MlsSession::open_if_exists_async(opts, ks, passphrase, None).await?
-    else {
-        return Ok(());
-    };
-    session.forget_group(group, passphrase).await
+/// This device's copy of a group, open and locked, so no other command changes it meanwhile.
+struct LocalCopy {
+    session: MlsSession,
+    /// The text of each log entry that still waits in the copy, oldest first. hg may have stored one
+    /// whose answer was lost.
+    unconfirmed_log_entries: Vec<String>,
 }
 
-fn print_left(opts: &GlobalOpts, group: &str, left: &Left) -> Result<(), CliError> {
+async fn open_local_copy(
+    opts: &GlobalOpts,
+    ctx: &Ctx<'_>,
+    group: &str,
+) -> Result<Option<LocalCopy>, CliError> {
+    let Some(session) =
+        MlsSession::open_if_exists_async(opts, &ctx.ks, ctx.passphrase, None).await?
+    else {
+        return Ok(None);
+    };
+    let waiting = session.read_group_log_outbox_async(group).await?;
+    let unconfirmed_log_entries = waiting.iter().map(|entry| entry.text.clone()).collect();
+    Ok(Some(LocalCopy {
+        session,
+        unconfirmed_log_entries,
+    }))
+}
+
+fn print_left(
+    opts: &GlobalOpts,
+    group: &str,
+    left: &Left,
+    unconfirmed_log_entries: &[String],
+) -> Result<(), CliError> {
     if opts.json_output {
         let mut out = json!({
             "group_id": group,
@@ -154,8 +187,11 @@ fn print_left(opts: &GlobalOpts, group: &str, left: &Left) -> Result<(), CliErro
             "closed": left.closed,
             "already_left": left.already_left,
         });
-        if let (Some(keys_removed), Some(obj)) = (left.keys_removed, out.as_object_mut()) {
-            obj.insert("keys_removed".into(), json!(keys_removed));
+        if let Some(keys_removed) = left.keys_removed {
+            out["keys_removed"] = json!(keys_removed);
+        }
+        if !unconfirmed_log_entries.is_empty() {
+            out["unconfirmed_log_entries"] = json!(unconfirmed_log_entries);
         }
         return print_json(&out);
     }
@@ -163,18 +199,26 @@ fn print_left(opts: &GlobalOpts, group: &str, left: &Left) -> Result<(), CliErro
         println!(
             "Closed group {group} permanently (messages, Living Documents and group log deleted)."
         );
-        return Ok(());
-    }
-    let verb = if left.already_left {
-        "Already left"
     } else {
-        "Left"
-    };
-    println!("{verb} group {group} (members: {}).", left.member_count);
-    if left.keys_removed == Some(false) {
-        println!(
-            "You can read nothing more from it. Your devices' keys are removed when the group owner or an admin next runs `hgy group sync-mls`; until then you can't join again."
-        );
+        let verb = if left.already_left {
+            "Already left"
+        } else {
+            "Left"
+        };
+        println!("{verb} group {group} (members: {}).", left.member_count);
+        if left.keys_removed == Some(false) {
+            println!(
+                "You can read nothing more from it. Your devices' keys are removed when the group owner or an admin next runs `hgy group sync-mls`; until then you can't join again."
+            );
+        }
+    }
+    match unconfirmed_log_entries.len() {
+        0 => {}
+        1 => println!("1 waiting log entry was not confirmed as sent."),
+        n => println!("{n} waiting log entries were not confirmed as sent."),
+    }
+    for text in unconfirmed_log_entries {
+        println!("Entry text:\n{text}");
     }
     Ok(())
 }
