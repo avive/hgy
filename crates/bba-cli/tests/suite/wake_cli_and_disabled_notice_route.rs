@@ -10,7 +10,9 @@
 
 use crate::common::certified_keystore::certified_keystore;
 use crate::common::files::temp_dir;
-use crate::common::http1::{HttpRequest, read_http_request};
+use crate::common::http1::{
+    HttpRequest, is_inbox_hint_probe, read_http_request, write_inbox_hint_not_found,
+};
 use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_cli::client::{BbaHttpClient, CliError};
 use bba_cli::cmd_wake::{
@@ -522,6 +524,10 @@ async fn wake_cli_set_get_delete_roundtrip_hooks_and_local_refusals()
                     let Ok((mut stream, _)) = accepted else { break; };
                     let Some(req) = read_http_request(&mut stream).await else { continue; };
                     hits_srv.fetch_add(1, Ordering::SeqCst);
+                    if is_inbox_hint_probe(&req.method, &req.target) {
+                        write_inbox_hint_not_found(&mut stream).await;
+                        continue;
+                    }
                     let _ = req_tx.send(req);
                     let reply = resp_rx.borrow().clone();
                     let _ = stream.write_all(&reply).await;

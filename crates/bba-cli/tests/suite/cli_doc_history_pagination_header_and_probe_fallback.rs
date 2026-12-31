@@ -10,6 +10,7 @@
 //! - Omitting `X-BBA-Has-More` emits zero trailing probe request and omits `next_before_version`.
 
 use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::{is_inbox_hint_probe, write_inbox_hint_not_found};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{IdKind, LivingDocViewDto, b64_encode, format_typed_id};
 use serde_json::Value;
@@ -109,12 +110,18 @@ async fn run_mock_history_case(
             if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
                 continue;
             }
-            let target = req_line.split_whitespace().nth(1).unwrap_or("").to_string();
+            let mut parts = req_line.split_whitespace();
+            let method = parts.next().unwrap_or("").to_string();
+            let target = parts.next().unwrap_or("").to_string();
             loop {
                 let mut hdr = String::new();
                 if reader.read_line(&mut hdr).await.unwrap_or(0) == 0 || hdr == "\r\n" {
                     break;
                 }
+            }
+            if is_inbox_hint_probe(&method, &target) {
+                write_inbox_hint_not_found(&mut stream).await;
+                continue;
             }
             seen_paths.push(target);
             let Some(reply) = replies.get(idx).or_else(|| replies.last()) else {

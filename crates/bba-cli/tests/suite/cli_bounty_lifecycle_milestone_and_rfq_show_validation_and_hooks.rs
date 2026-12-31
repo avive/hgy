@@ -10,7 +10,7 @@
 //! - `hgy rfq show`
 
 use super::common::files::{now_unix_ms, temp_dir, write_mode};
-use super::common::http1::parse_err_body;
+use super::common::http1::{is_inbox_hint_probe, parse_err_body, write_inbox_hint_not_found};
 use super::common::run::{HgyRun, OFFLINE_SERVER};
 use super::common::shown_keys::certificate_by;
 use bba_crypto::{DeviceKeyMaterial, RootIdentity, canonical_milestone_commitment};
@@ -924,7 +924,8 @@ async fn bounty_close_formats_paid_and_amount_as_decimal_money()
 
     let mut server_set = tokio::task::JoinSet::new();
     server_set.spawn(async move {
-        for _ in 0..2 {
+        let mut handled = 0usize;
+        while handled < 2 {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
@@ -957,6 +958,14 @@ async fn bounty_close_formats_paid_and_amount_as_decimal_money()
             }
             let head = String::from_utf8_lossy(&req_buf);
             let first_line = head.lines().next().unwrap_or("");
+            let mut req_parts = first_line.split_whitespace();
+            let method = req_parts.next().unwrap_or("");
+            let target = req_parts.next().unwrap_or("");
+            if is_inbox_hint_probe(method, target) {
+                write_inbox_hint_not_found(&mut stream).await;
+                continue;
+            }
+            handled += 1;
             let (status, body) = if first_line.starts_with(&format!("POST {expected_path} ")) {
                 ("200 OK", close_body.clone())
             } else {

@@ -10,6 +10,7 @@
 //!    `hgy dm read`, never suggesting `hgy dm accept`.
 
 use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::{is_inbox_hint_probe, write_inbox_hint_not_found};
 use crate::common::run::HgyRun;
 use crate::common::shown_keys::keys_answer;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
@@ -183,6 +184,10 @@ async fn dm_accept_already_active_hint_exits_zero_and_never_matches_message_text
             let Some((method, path)) = read_http_request_target(&mut stream).await else {
                 break;
             };
+            if is_inbox_hint_probe(&method, &path) {
+                write_inbox_hint_not_found(&mut stream).await;
+                continue;
+            }
             req_count_srv.fetch_add(1, Ordering::SeqCst);
             if method == "GET" && path.starts_with("/v1/dms?") {
                 let _ = write_json_response(&mut stream, "200 OK", &the_dm).await;

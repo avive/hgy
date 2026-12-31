@@ -31,6 +31,7 @@
 )]
 
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::http1::{is_inbox_hint_probe, write_inbox_hint_not_found};
 use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::limit::{
@@ -312,12 +313,13 @@ async fn cli_limit_representative_commands_clamp_reject_and_name_flag() -> TestR
                         continue;
                     };
                     let req = String::from_utf8_lossy(&buf[..n]);
-                    let target = req
-                        .lines()
-                        .next()
-                        .and_then(|l| l.split_whitespace().nth(1))
-                        .unwrap_or("")
-                        .to_string();
+                    let mut req_parts = req.lines().next().unwrap_or("").split_whitespace();
+                    let method = req_parts.next().unwrap_or("");
+                    let target = req_parts.next().unwrap_or("").to_string();
+                    if is_inbox_hint_probe(method, &target) {
+                        write_inbox_hint_not_found(&mut stream).await;
+                        continue;
+                    }
                     seen.push(target.clone());
                     let body = if target.starts_with("/v1/posts") {
                         serde_json::to_string(&PostPageDto {

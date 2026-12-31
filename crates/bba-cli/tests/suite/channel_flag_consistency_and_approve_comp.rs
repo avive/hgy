@@ -11,7 +11,9 @@
 //!   `bba-channel-join-resolve-v2` when omitted), printing `comp=true` in plain-text output.
 
 use crate::common::files::{temp_dir, write_mode};
-use crate::common::http1::{HttpRequest, parse_err_body, read_http_request};
+use crate::common::http1::{
+    HttpRequest, is_inbox_hint_probe, parse_err_body, read_http_request, write_inbox_hint_not_found,
+};
 use crate::common::owned_group::{OwnedGroup, keys_answer};
 use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_cli::keystore::{LocalKeystoreState, update_keystore};
@@ -706,6 +708,10 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
                 accepted = listener.accept() => {
                     let Ok((mut stream, _)) = accepted else { break };
                     let Some(req) = read_http_request(&mut stream).await else { continue };
+                    if is_inbox_hint_probe(&req.method, &req.target) {
+                        write_inbox_hint_not_found(&mut stream).await;
+                        continue;
+                    }
                     let resp_bytes = if req.method == "GET" && req.target.ends_with("/access") {
                         let dto = GroupAccessDto {
                             group_id: chn_srv.clone(),

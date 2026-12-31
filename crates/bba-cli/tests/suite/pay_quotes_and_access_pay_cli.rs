@@ -14,7 +14,7 @@
 //!    `--expected-version` is omitted, and does NOT retry when `--expected-version` is explicit.
 
 use crate::common::files::{now_unix_ms as now_ms, temp_dir, write_mode};
-use crate::common::http1::read_http_request;
+use crate::common::http1::{is_inbox_hint_probe, read_http_request, write_inbox_hint_not_found};
 use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::LocalFileWipeOutcome;
@@ -34,7 +34,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -1316,7 +1316,13 @@ async fn community_price_pay_membership_and_memberships_cli()
         "community price failed: {}",
         String::from_utf8_lossy(&out_price.stderr)
     );
-    let price_reqs = drain(&mut req_rx);
+    let mut price_reqs = drain(&mut req_rx);
+    if price_reqs
+        .last()
+        .is_some_and(|(m, p, _)| is_inbox_hint_probe(m, p))
+    {
+        price_reqs.pop();
+    }
     assert_eq!(price_reqs.len(), 2);
     assert_eq!(price_reqs[0].1, "/v1/communities/rust-hub");
     assert_eq!(price_reqs[1].0, "PUT");
@@ -1375,7 +1381,13 @@ async fn community_price_pay_membership_and_memberships_cli()
         "community pay failed: {}",
         String::from_utf8_lossy(&out_pay.stderr)
     );
-    let pay_reqs = drain(&mut req_rx);
+    let mut pay_reqs = drain(&mut req_rx);
+    if pay_reqs
+        .last()
+        .is_some_and(|(m, p, _)| is_inbox_hint_probe(m, p))
+    {
+        pay_reqs.pop();
+    }
     assert_eq!(
         pay_reqs.len(),
         2,
@@ -1508,6 +1520,8 @@ async fn hgy_group_access_lapsed_cli_pagination_and_validation()
     save_keystore(&ks_path, pass, &ks).map_err(|e| e.to_string())?;
 
     let (req_tx, mut req_rx) = mpsc::unbounded_channel::<(String, String)>();
+    let hint_probes = Arc::new(AtomicUsize::new(0));
+    let hint_probes_srv = Arc::clone(&hint_probes);
     let grp_c = grp_id.clone();
     let lapsed_c = lapsed_id.clone();
     let cursor_c = cursor_id.clone();
@@ -1516,6 +1530,7 @@ async fn hgy_group_access_lapsed_cli_pagination_and_validation()
         let mut conns = JoinSet::new();
         while let Ok((mut stream, _)) = listener.accept().await {
             let req_tx = req_tx.clone();
+            let hint_probes = Arc::clone(&hint_probes_srv);
             let grp = grp_c.clone();
             let lapsed = lapsed_c.clone();
             let cursor = cursor_c.clone();
@@ -1523,6 +1538,11 @@ async fn hgy_group_access_lapsed_cli_pagination_and_validation()
                 let Some((method, path, _body)) = read_http_req(&mut stream).await else {
                     return;
                 };
+                if is_inbox_hint_probe(&method, &path) {
+                    hint_probes.fetch_add(1, Ordering::SeqCst);
+                    write_inbox_hint_not_found(&mut stream).await;
+                    return;
+                }
                 let _ = req_tx.send((method.clone(), path.clone()));
                 let (status_line, resp_body) = if method == "GET"
                     && path == format!("/v1/groups/{grp}/access/lapsed?limit=25")
@@ -1689,6 +1709,11 @@ async fn hgy_group_access_lapsed_cli_pagination_and_validation()
     );
 
     // 3. Invalid `--after` prefix and out-of-range `--limit` exit 2 locally without HTTP traffic.
+    let probes_before_invalid = hint_probes.load(Ordering::SeqCst);
+    assert!(
+        probes_before_invalid <= 1,
+        "at most one waiting-inbox probe expected across valid runs: {probes_before_invalid}"
+    );
     let out_bad_cur = run_hgy(
         &dir,
         &server_url,
@@ -1708,6 +1733,11 @@ async fn hgy_group_access_lapsed_cli_pagination_and_validation()
     .await?;
     assert_eq!(out_bad_lim.status.code(), Some(2));
     assert!(req_rx.try_recv().is_err());
+    assert_eq!(
+        hint_probes.load(Ordering::SeqCst),
+        probes_before_invalid,
+        "invalid flags must not send waiting-inbox probes"
+    );
 
     srv_tasks.abort_all();
     let _ = fs::remove_dir_all(&dir);

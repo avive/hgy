@@ -9,6 +9,28 @@ use tokio::net::TcpStream;
 const MAX_HEADER_BYTES: usize = 256 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
+/// Request target sent by `hgy`'s post-command waiting-inbox hint probe.
+pub const INBOX_HINT_WHATS_NEW_TARGET: &str = "/v1/whats-new?include_following=false";
+
+/// Whether a mock HTTP request is `hgy`'s post-command waiting-inbox hint probe.
+pub fn is_inbox_hint_probe(method: &str, target: &str) -> bool {
+    method == "GET" && target == INBOX_HINT_WHATS_NEW_TARGET
+}
+
+/// Write a clean 404 JSON response for an unmocked waiting-inbox hint probe.
+pub async fn write_inbox_hint_not_found(stream: &mut TcpStream) {
+    use tokio::io::AsyncWriteExt as _;
+    const BODY: &[u8] =
+        br#"{"code":"NOT_FOUND","message":"unmocked inbox hint","retryable":false,"doc_url":""}"#;
+    let resp = format!(
+        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        BODY.len()
+    );
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.write_all(BODY).await;
+    let _ = stream.shutdown().await;
+}
+
 /// One HTTP/1.1 request parsed from a mock server connection.
 #[derive(Debug, Clone)]
 pub struct HttpRequest {

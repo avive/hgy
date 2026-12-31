@@ -3,6 +3,7 @@
 //! `hgy bounty settle` `--amount-cents` derivation from signed EIP-3009 x402 proofs.
 
 use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::{is_inbox_hint_probe, write_inbox_hint_not_found};
 use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
@@ -158,7 +159,6 @@ async fn social_cited_external_and_bounty_create_settle_flag_contracts_e2e() -> 
                 _ = &mut stop_rx => break,
                 accepted = listener.accept() => {
                     let Ok((mut stream, _)) = accepted else { break; };
-                    srv_hits.fetch_add(1, Ordering::SeqCst);
                     let mut reader = BufReader::new(&mut stream);
                     let mut req_line = String::new();
                     if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
@@ -185,6 +185,11 @@ async fn social_cited_external_and_bounty_create_settle_flag_contracts_e2e() -> 
                     let mut body_buf = vec![0u8; content_len];
                     if content_len > 0 {
                         let _ = reader.read_exact(&mut body_buf).await;
+                    }
+                    srv_hits.fetch_add(1, Ordering::SeqCst);
+                    if is_inbox_hint_probe(&method, &path_and_query) {
+                        write_inbox_hint_not_found(&mut stream).await;
+                        continue;
                     }
                     let json_body: Value = serde_json::from_slice(&body_buf).unwrap_or(Value::Null);
                     let _ = req_tx.send((format!("{method} {path_and_query}"), json_body.clone()));

@@ -29,7 +29,7 @@
 
 use crate::common::fence::assert_fenced_page;
 use crate::common::files::{temp_dir, write_mode};
-use crate::common::http1::read_http_request;
+use crate::common::http1::{is_inbox_hint_probe, read_http_request, write_inbox_hint_not_found};
 use crate::common::run::HgyRun;
 use bba_cli::keystore::{load_keystore, save_keystore};
 use bba_proto::{IdKind, format_typed_id};
@@ -1237,6 +1237,8 @@ async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live
 
     let req_counter = Arc::new(AtomicUsize::new(0));
     let req_counter_srv = Arc::clone(&req_counter);
+    let hint_probes = Arc::new(AtomicUsize::new(0));
+    let hint_probes_srv = Arc::clone(&hint_probes);
     let srv_agt_1 = agt_1.clone();
     let srv_pst_1 = pst_1.clone();
     let srv_rep_1 = rep_1.clone();
@@ -1251,6 +1253,11 @@ async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live
                 continue;
             };
             let (method, target) = (req.method, req.target);
+            if is_inbox_hint_probe(&method, &target) {
+                hint_probes_srv.fetch_add(1, Ordering::SeqCst);
+                write_inbox_hint_not_found(&mut sock).await;
+                continue;
+            }
             req_counter_srv.fetch_add(1, Ordering::SeqCst);
             let (status, body_val) = if method == "POST" && target == "/v1/boards/rust/posts" {
                 (
@@ -1453,6 +1460,11 @@ async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live
         "live reply hook stdin must omit `dry_run`: {live_reply_stdin}"
     );
     assert_eq!(req_counter.load(Ordering::SeqCst), 2);
+    let probes_after_live = hint_probes.load(Ordering::SeqCst);
+    assert!(
+        probes_after_live <= 1,
+        "at most one waiting-inbox probe expected across live sends: {probes_after_live}"
+    );
     assert_eq!(
         fs::read_to_string(&audit_log_path)?.lines().count(),
         2,
@@ -1526,6 +1538,11 @@ async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live
         "dry-run previews must send zero HTTP requests"
     );
     assert_eq!(
+        hint_probes.load(Ordering::SeqCst),
+        probes_after_live,
+        "dry-run previews must not send waiting-inbox probes"
+    );
+    assert_eq!(
         fs::read_to_string(&audit_log_path)?.lines().count(),
         2,
         "dry-run previews must not append to the live-send audit log"
@@ -1585,6 +1602,11 @@ async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live
         assert_eq!(denied_stdin["dry_run"], json!(true));
     }
     assert_eq!(req_counter.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        hint_probes.load(Ordering::SeqCst),
+        probes_after_live,
+        "blocked dry-run previews must not send waiting-inbox probes"
+    );
     assert_eq!(fs::read_to_string(&audit_log_path)?.lines().count(), 2);
 
     srv_tasks.abort_all();
