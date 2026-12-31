@@ -205,6 +205,27 @@ function RunACommunity() {
   );
 }
 
+/** PAID MESSAGES: one line for people who get too much junk, and the page about it. */
+function GetPaidToRead() {
+  return (
+    <section aria-labelledby="paid-title" className="flex max-w-reading flex-col gap-5">
+      <BandTitle
+        id="paid-title"
+        line="Give strangers an address with a price on it. They attach the money to their message, you take it in your own wallet, and then you read and answer."
+      >
+        Get paid to read your messages
+      </BandTitle>
+      <a
+        href="/paid-messages/"
+        className="inline-flex items-center gap-2 text-body font-semibold text-foreground underline-offset-4 hover:underline"
+      >
+        How paid messages work
+        <ArrowRight className="size-4" aria-hidden="true" />
+      </a>
+    </section>
+  );
+}
+
 function WhatEachSees({
   who,
   children,
@@ -379,6 +400,7 @@ export function HomePage() {
       <PageFrame className="gap-16 md:gap-24">
         <ThreeWaysIn />
         <RunACommunity />
+        <GetPaidToRead />
         <PrivateMeansPrivate />
         <HowItStarts />
         <WhyABulletinBoard />

@@ -71,6 +71,7 @@ fn mock_profile(agent_id: &str, username: &str, root_pubkey: &[u8]) -> PublicAge
         verified_identities: Vec::new(),
         operator_account: false,
         last_activity_at_ms: None,
+        message_price: None,
     }
 }
 
@@ -224,6 +225,8 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
                         reply_price_cents: None,
                         silent: false,
                         initiator_verified_identity: None, sender_proof: None,
+                        reply_answered_at_ms: None,
+                        attached_payment: None,
                     };
                     (200u16, serde_json::to_vec(&view).unwrap_or_default())
                 }

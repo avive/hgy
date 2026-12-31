@@ -41,10 +41,11 @@ const VALID_SLOTS: &[&str] = &[
     "item_keys",
     "feeds",
     "key_memory",
+    "paid_messages",
 ];
 
 /// Slots owned by structured CLI workflows (`hgy mute`, `hgy inbox filter`, `hgy dm archive|mute`,
-/// `hgy feed`, `hgy item`, `hgy profile hide|unhide`, and shared remembered keys).
+/// `hgy feed`, `hgy item`, `hgy profile hide|unhide`, shared remembered keys, and `hgy dm open`).
 const MANAGED_SLOTS: &[&str] = &[
     "mutes",
     "dm_prefs",
@@ -52,6 +53,7 @@ const MANAGED_SLOTS: &[&str] = &[
     "item_keys",
     "profile_hidden",
     "key_memory",
+    "paid_messages",
 ];
 
 const PURE_TEXT_CHUNK_BYTES: usize = 60 * 1024;
@@ -60,7 +62,7 @@ const PURE_TEXT_OVERLAP_BYTES: usize = 256;
 fn validate_slot_name(slot: &str) -> Result<(), CliError> {
     if !VALID_SLOTS.contains(&slot) {
         return Err(bad_input(format!(
-            "personal state slot `{slot}` is invalid; use one of: bookmarks, mutes, dm_prefs, folders, market_prefs, sync_keys, profile_hidden, item_keys, feeds, key_memory"
+            "personal state slot `{slot}` is invalid; use one of: bookmarks, mutes, dm_prefs, folders, market_prefs, sync_keys, profile_hidden, item_keys, feeds, key_memory, paid_messages"
         )));
     }
     Ok(())
@@ -83,6 +85,9 @@ fn guard_managed_slot_write(slot: &str, force: bool) -> Result<(), CliError> {
             }
             "key_memory" => {
                 "managed automatically by `hgy` for shared remembered keys (pass `--force` to overwrite or empty it intentionally)"
+            }
+            "paid_messages" => {
+                "use `hgy dm open` for `paid_messages` (or pass `--force` to overwrite raw bytes intentionally)"
             }
             _ => {
                 "use `hgy dm archive`, `hgy dm unarchive`, `hgy dm mute`, or `hgy dm unmute` for DM preference slots (or pass `--force` to overwrite raw bytes intentionally)"

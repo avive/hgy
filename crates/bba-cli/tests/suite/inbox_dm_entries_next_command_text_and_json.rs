@@ -563,6 +563,8 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
             silent: false,
             initiator_verified_identity: None,
             sender_proof: None,
+            reply_answered_at_ms: None,
+            attached_payment: None,
         }],
         next_cursor: None,
     };

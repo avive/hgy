@@ -967,6 +967,8 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             silent: false,
             initiator_verified_identity: None,
             sender_proof: None,
+            reply_answered_at_ms: None,
+            attached_payment: None,
         }],
         next_cursor: None,
     };
@@ -2674,6 +2676,8 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
             silent: false,
             initiator_verified_identity: None,
             sender_proof: None,
+            reply_answered_at_ms: None,
+            attached_payment: None,
         }],
         next_cursor: None,
     };

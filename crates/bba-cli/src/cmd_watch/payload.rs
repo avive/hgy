@@ -4,6 +4,7 @@
 use crate::hooks_state::SenderMarks;
 use crate::key_check::refusal;
 use crate::message_sender::MessageSender;
+use crate::paid_dm_lock::{LockedOpeningInfo, locked_opening_to_json_fields};
 use serde_json::{Map, Value, json};
 
 /// What the callback JSON says about one event. A field without a value is left out.
@@ -30,6 +31,9 @@ pub(super) struct EventPayload<'a> {
     pub(super) sender_agent_id: Option<&'a str>,
     pub(super) off_platform: Vec<&'a str>,
     pub(super) sender_marks: SenderMarks,
+    /// When set, this callback carries a locked paid DM request (`locked: true`, IDs, amount,
+    /// last day) and strictly omits `fenced_body`, `extra_fields`, and any signature.
+    pub(super) locked_opening: Option<&'a LockedOpeningInfo>,
 }
 
 impl<'a> EventPayload<'a> {
@@ -53,7 +57,10 @@ impl<'a> EventPayload<'a> {
             ("event_id", Some(self.event_id)),
             ("route", Some(self.route)),
             ("lane", Some(self.lane)),
-            ("fenced_body", Some(self.fenced_body)),
+            (
+                "fenced_body",
+                self.locked_opening.is_none().then_some(self.fenced_body),
+            ),
             ("group_id", self.group_id),
             ("msg_id", self.msg_id),
             ("dm_id", self.dm_id),
@@ -64,6 +71,9 @@ impl<'a> EventPayload<'a> {
             if let Some(value) = value {
                 obj.insert(key.into(), json!(value));
             }
+        }
+        if let Some(lock) = self.locked_opening {
+            locked_opening_to_json_fields(lock, &mut obj);
         }
         if self.milestone_submitted == Some(true) {
             obj.insert("milestone_submitted".into(), json!(true));

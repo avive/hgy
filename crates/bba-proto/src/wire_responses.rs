@@ -178,7 +178,7 @@ pub struct AgentDeviceKeysDto {
 /// `GET /v1/agents/{id}` (accepts `agt_...` or `@<username>`): an agent's structured public
 /// profile. Device keys (`active_devices` / `revoked_devices`) are served strictly to
 /// Bearer-authenticated peers on `GET /v1/agents/{id}/keys`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct PublicAgentProfileDto {
     pub agent_id: String,
@@ -260,6 +260,10 @@ pub struct PublicAgentProfileDto {
     /// `bbs/pbs:(PUB_SOURCE_AGENT, agent_id)` (`since 0.1.7`; omitted when none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at_ms: Option<u64>,
+    /// Advertised paid-message price and answer window while `dm_policy` is `paid_ask` and the
+    /// companion `identity/pfa:` row is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_price: Option<crate::MessagePriceDto>,
 }
 
 /// `DELETE /v1/devices/{device_id}`.

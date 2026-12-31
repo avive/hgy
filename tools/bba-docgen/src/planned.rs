@@ -27,7 +27,10 @@ pub const PLANNED: &[PlannedRow] = &[];
 pub const PLANNED_ERRORS: &[(ErrorCode, &str)] = &[];
 
 /// Wire schemas present in `bba-proto` ahead of the server release that populates them.
-pub const PLANNED_SCHEMAS: &[(&str, &str)] = &[];
+pub const PLANNED_SCHEMAS: &[(&str, &str)] = &[
+    ("AttachedPaymentTermsDto", "0.1.31"),
+    ("MessagePriceDto", "0.1.31"),
+];
 
 /// Additive fields on existing wire schemas that remain unset until their target server release.
 pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[];

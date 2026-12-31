@@ -521,6 +521,8 @@ fn handle_mock_request(
                 silent: false,
                 initiator_verified_identity: None,
                 sender_proof: None,
+                reply_answered_at_ms: None,
+                attached_payment: None,
             };
             let list = DmListResponseDto {
                 dms: vec![dto],
@@ -565,6 +567,8 @@ fn handle_mock_request(
                 silent: false,
                 initiator_verified_identity: None,
                 sender_proof: None,
+                reply_answered_at_ms: None,
+                attached_payment: None,
             };
             (
                 StatusCode::OK,

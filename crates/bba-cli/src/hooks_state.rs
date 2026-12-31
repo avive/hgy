@@ -1135,6 +1135,48 @@ fn save_spend_ledger_unlocked(path: &Path, ledger: &SpendLedgerFile) -> Result<(
     write_atomic_private_file(path, &encoded)
 }
 
+fn spend_ledger_now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Prune expired, definitely unsent paid-message draft reservations (`command ==
+/// PAID_DM_DRAFT_PRE_PAY_COMMAND`, `!uncertain_dispatched`, `created_at_ms + PAID_DM_DRAFT_TTL_MS
+/// <= now_ms`) from `ledger` without changing `PendingSpendReservation`'s JSON schema.
+fn prune_expired_draft_reservations(ledger: &mut SpendLedgerFile, now_ms: u64) -> bool {
+    let mut mutated = false;
+    let mut empty_months: Vec<String> = Vec::new();
+    for (month, pend_map) in &mut ledger.pending {
+        let before = pend_map.len();
+        pend_map.retain(|_, res| {
+            if res.uncertain_dispatched {
+                return true;
+            }
+            if res.command == crate::paid_dm_drafts::PAID_DM_DRAFT_PRE_PAY_COMMAND
+                && res
+                    .created_at_ms
+                    .saturating_add(crate::paid_dm_drafts::PAID_DM_DRAFT_TTL_MS)
+                    <= now_ms
+            {
+                return false;
+            }
+            true
+        });
+        if pend_map.len() != before {
+            mutated = true;
+        }
+        if pend_map.is_empty() {
+            empty_months.push(month.clone());
+        }
+    }
+    for m in empty_months {
+        ledger.pending.remove(&m);
+    }
+    mutated
+}
+
 fn effective_monthly_spent_cents(
     ledger: &SpendLedgerFile,
     month_key: &str,
@@ -1214,8 +1256,12 @@ pub fn inspect_monthly_spend_locked(
     max_monthly: Option<u64>,
     command: &str,
 ) -> Result<SpendLedgerPrecheck, CliError> {
+    let now_ms = spend_ledger_now_unix_ms();
     let res = with_private_file_lock(ledger_path, || {
-        let ledger = load_spend_ledger_unlocked(ledger_path)?;
+        let mut ledger = load_spend_ledger_unlocked(ledger_path)?;
+        if prune_expired_draft_reservations(&mut ledger, now_ms) {
+            save_spend_ledger_unlocked(ledger_path, &ledger)?;
+        }
         if let Some((orig_month, _entry_key, recorded_amount)) =
             find_settled_auth_across_months(&ledger, auth_key)
         {
@@ -1306,6 +1352,7 @@ pub fn reserve_monthly_spend_locked(
 ) -> Result<PrePayLedgerReceipt, CliError> {
     let res = with_private_file_lock(ledger_path, || {
         let mut ledger = load_spend_ledger_unlocked(ledger_path)?;
+        let mut pruned = prune_expired_draft_reservations(&mut ledger, now_ms);
         let settled_orig_month = if let Some((orig_month, _entry_key, recorded_amount)) =
             find_settled_auth_across_months(&ledger, auth_key)
         {
@@ -1320,6 +1367,9 @@ pub fn reserve_monthly_spend_locked(
         };
         let attempt_id = generate_dlq_entry_id();
         let effective_month = if let Some(orig_month) = settled_orig_month {
+            if pruned {
+                save_spend_ledger_unlocked(ledger_path, &ledger)?;
+            }
             orig_month
         } else {
             let target_month = if let Some((pending_month, existing)) =
@@ -1339,6 +1389,9 @@ pub fn reserve_monthly_spend_locked(
             if let Some(cap) = max_monthly
                 && spent.saturating_add(amount_cents) > cap
             {
+                if pruned {
+                    save_spend_ledger_unlocked(ledger_path, &ledger)?;
+                }
                 return Err(format!(
                     "pre_pay blocked `{command}`: monthly spend ({spent}c + {amount_cents}c) exceeds max_monthly_usdc_cents ({cap}c) for {target_month}"
                 ));
@@ -1368,6 +1421,10 @@ pub fn reserve_monthly_spend_locked(
                     );
                 }
                 save_spend_ledger_unlocked(ledger_path, &ledger)?;
+                pruned = false;
+            }
+            if pruned {
+                save_spend_ledger_unlocked(ledger_path, &ledger)?;
             }
             target_month
         };
@@ -1380,6 +1437,132 @@ pub fn reserve_monthly_spend_locked(
         })
     });
     res.map_err(|e| CliError::local(ErrorCode::LocalPolicyBlocked, e))
+}
+
+/// Outcome of inspecting THIS host's active spend ledger for an existing paid-DM draft
+/// reservation before Mode 3 dispatch.
+pub enum PaidDraftLedgerReuse {
+    /// Matching entry is already settled in this host's active ledger; reuse it with no second
+    /// `[pre_pay]` approval or charge.
+    Settled(PrePayLedgerReceipt),
+    /// Matching pending reservation (including an uncertain hold from a prior retry) exists in
+    /// this host's active ledger and complies with the current `max_monthly_usdc_cents` cap.
+    /// Carries `monthly_spent_cents` in the current UTC month (excluding `auth_key`) in case
+    /// `[pre_pay]` approval settings changed and must be re-run before reusing this reservation.
+    Pending {
+        receipt: PrePayLedgerReceipt,
+        monthly_spent_cents: u64,
+    },
+    /// No reservation exists for `auth_key` in this host's active ledger (e.g., the owner turned
+    /// on `[pre_pay]` or configured a different spend ledger after the draft was made); run the
+    /// ordinary `[pre_pay]` step.
+    Missing,
+}
+
+/// Under the interprocess spend-ledger lock, prune expired unsent draft holds and check whether
+/// THIS host's active `ledger_path` already holds a matching settled or pending reservation for
+/// `auth_key`. Every pending entry (including an uncertain hold) is checked against the current
+/// `max_monthly` cap before dispatch; on refusal the pending hold stays untouched.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "verifies active host ledger path, authorization key, amount, monthly cap, saved attempt id, command, and wall-clock time"
+)]
+pub fn try_reuse_paid_draft_reservation_locked(
+    ledger_path: &Path,
+    auth_key: &str,
+    amount_cents: u64,
+    max_monthly: Option<u64>,
+    saved_attempt_id: Option<&str>,
+    command: &str,
+    now_ms: u64,
+) -> Result<PaidDraftLedgerReuse, CliError> {
+    let current_month_key = crate::hooks_runtime::utc_year_month_from_secs(now_ms / 1_000);
+    let res = with_private_file_lock(ledger_path, || {
+        let mut ledger = load_spend_ledger_unlocked(ledger_path)?;
+        if prune_expired_draft_reservations(&mut ledger, now_ms) {
+            save_spend_ledger_unlocked(ledger_path, &ledger)?;
+        }
+        if let Some((orig_month, _entry_key, recorded_amount)) =
+            find_settled_auth_across_months(&ledger, auth_key)
+        {
+            if recorded_amount != Some(amount_cents) {
+                return Err(format!(
+                    "payment authorization `{auth_key}` was previously settled in {orig_month} for {recorded_amount:?}c (attempted {amount_cents}c); reconcile spend-ledger.json"
+                ));
+            }
+            return Ok(PaidDraftLedgerReuse::Settled(PrePayLedgerReceipt {
+                ledger_path: ledger_path.to_path_buf(),
+                month_key: orig_month.to_string(),
+                auth_key: auth_key.to_string(),
+                amount_cents,
+                attempt_id: saved_attempt_id.unwrap_or_default().to_string(),
+            }));
+        }
+        if let Some((pending_month, existing)) = find_pending_auth_across_months(&ledger, auth_key)
+        {
+            if existing.amount_cents != amount_cents {
+                return Err(format!(
+                    "payment authorization already has a pending reservation in {pending_month} for {}c (attempted {}c)",
+                    existing.amount_cents, amount_cents
+                ));
+            }
+            if let Some(cap) = max_monthly {
+                let spent = effective_monthly_spent_cents(&ledger, pending_month, Some(auth_key));
+                if spent.saturating_add(amount_cents) > cap {
+                    return Err(format!(
+                        "pre_pay blocked `{command}`: monthly spend ({spent}c + {amount_cents}c) exceeds max_monthly_usdc_cents ({cap}c) for {pending_month}"
+                    ));
+                }
+            }
+            let monthly_spent_cents =
+                effective_monthly_spent_cents(&ledger, &current_month_key, Some(auth_key));
+            let attempt_id = saved_attempt_id
+                .filter(|id| !id.is_empty() && existing.active_attempts.contains(*id))
+                .map(str::to_string)
+                .or_else(|| existing.active_attempts.iter().next().cloned())
+                .unwrap_or_else(|| saved_attempt_id.unwrap_or_default().to_string());
+            return Ok(PaidDraftLedgerReuse::Pending {
+                receipt: PrePayLedgerReceipt {
+                    ledger_path: ledger_path.to_path_buf(),
+                    month_key: pending_month.to_string(),
+                    auth_key: auth_key.to_string(),
+                    amount_cents,
+                    attempt_id,
+                },
+                monthly_spent_cents,
+            });
+        }
+        Ok(PaidDraftLedgerReuse::Missing)
+    });
+    res.map_err(|e| CliError::local(ErrorCode::LocalPolicyBlocked, e))
+}
+
+/// Async variant of [`try_reuse_paid_draft_reservation_locked`] running on a blocking worker.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "verifies active host ledger path, authorization key, amount, monthly cap, saved attempt id, command, and wall-clock time"
+)]
+pub async fn try_reuse_paid_draft_reservation_locked_async(
+    ledger_path: PathBuf,
+    auth_key: String,
+    amount_cents: u64,
+    max_monthly: Option<u64>,
+    saved_attempt_id: Option<String>,
+    command: String,
+    now_ms: u64,
+) -> Result<PaidDraftLedgerReuse, CliError> {
+    crate::blocking_io::run_blocking("verify paid dm draft spend reservation", move || {
+        try_reuse_paid_draft_reservation_locked(
+            &ledger_path,
+            &auth_key,
+            amount_cents,
+            max_monthly,
+            saved_attempt_id.as_deref(),
+            &command,
+            now_ms,
+        )
+    })
+    .await
 }
 
 /// Async variant of [`reserve_monthly_spend_locked`] running file locking and atomic ledger write
@@ -1427,6 +1610,36 @@ pub struct PrePayLedgerReceipt {
 }
 
 impl PrePayLedgerReceipt {
+    /// Extract serializable fields so a multi-step local draft (such as `hgy dm send --pay`) can
+    /// persist its active `[pre_pay]` reservation handle across invocations without storing any
+    /// spendable wallet signature.
+    pub(crate) fn to_persisted_parts(&self) -> (String, String, String, u64, String) {
+        (
+            self.ledger_path.display().to_string(),
+            self.month_key.clone(),
+            self.auth_key.clone(),
+            self.amount_cents,
+            self.attempt_id.clone(),
+        )
+    }
+
+    /// Reconstruct a [`PrePayLedgerReceipt`] from fields persisted in an encrypted local draft.
+    pub(crate) fn from_persisted(
+        ledger_path: PathBuf,
+        month_key: String,
+        auth_key: String,
+        amount_cents: u64,
+        attempt_id: String,
+    ) -> Self {
+        Self {
+            ledger_path,
+            month_key,
+            auth_key,
+            amount_cents,
+            attempt_id,
+        }
+    }
+
     /// Atomically move this authorization's pending reservation into its confirmed UTC `YYYY-MM`
     /// bucket under the interprocess file lock, reconciling across ALL month buckets so
     /// cross-month receipt recovery clears prior-month pending holds and preserves the original
@@ -1755,6 +1968,10 @@ pub struct DlqScreenedExtras {
     pub payment_commitment_omitted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payment_commitment_error: Option<String>,
+    /// Secret-free locked paid-message metadata (`locked: true`, IDs, amount, last day) carried on
+    /// `on_dm_request` dead-letter rows for locked openings. Never holds text or signatures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_payload: Option<serde_json::Value>,
 }
 
 /// Where `hgy watch --replay-dlq` reads a dead-letter row's MLS message back from.
@@ -1852,6 +2069,34 @@ impl WatchDlqEntry {
         }
     }
 
+    /// Attach secret-free locked paid-message metadata onto a non-MLS `CallbackFailure` row so
+    /// `--replay-dlq` emits the same locked callback JSON with zero message text on disk.
+    #[must_use]
+    pub fn with_locked_opening(
+        mut self,
+        info: &crate::paid_dm_lock::LockedOpeningInfo,
+        sender_agent_id: Option<&str>,
+    ) -> Self {
+        self.fenced_body.clear();
+        self.prompt_injection_warnings.clear();
+        self.off_platform.clear();
+        let mut map = serde_json::Map::new();
+        if crate::text_fence::is_safe_typed_id(bba_proto::IdKind::Dm, &info.dm_id) {
+            map.insert("dm_id".into(), serde_json::json!(info.dm_id));
+        }
+        if let Some(sender) = sender_agent_id
+            .filter(|s| crate::text_fence::is_safe_typed_id(bba_proto::IdKind::Agent, s))
+        {
+            map.insert("sender_agent_id".into(), serde_json::json!(sender));
+        }
+        crate::paid_dm_lock::locked_opening_to_json_fields(info, &mut map);
+        self.screened_extras = DlqScreenedExtras {
+            locked_payload: Some(serde_json::Value::Object(map)),
+            ..DlqScreenedExtras::default()
+        };
+        self
+    }
+
     /// Attach signature-free [`crate::screened_message::ScreenedMessage`] metadata/commitment
     /// fields onto a non-MLS `CallbackFailure` row.
     #[must_use]
@@ -1894,6 +2139,7 @@ impl WatchDlqEntry {
             payment_commitment_error: kept
                 .payment_commitment_error
                 .map(|e| e.as_str().to_string()),
+            locked_payload: None,
         };
     }
 
@@ -1903,6 +2149,24 @@ impl WatchDlqEntry {
         let Some(obj) = payload.as_object_mut() else {
             return;
         };
+        if let Some(serde_json::Value::Object(ref locked)) = self.screened_extras.locked_payload {
+            obj.remove("fenced_body");
+            for (k, v) in locked {
+                obj.insert(k.clone(), v.clone());
+            }
+            for forbidden in [
+                "body",
+                "decrypted_body",
+                "extra_fields",
+                "payment_commitment",
+                "payment_commitment_summary",
+                "payment_commitment_error",
+                "payment_commitment_omitted",
+            ] {
+                obj.remove(forbidden);
+            }
+            return;
+        }
         if self.screened_extras.quarantined {
             crate::screened_message::sanitize_quarantined_json_map(
                 obj,

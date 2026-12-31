@@ -9,6 +9,7 @@ mod mls_app_payload_v1_conventions;
 mod mls_payload_accepts_metadata_and_checks_only_required_fields;
 mod mls_payload_writes_v3_only_with_metadata;
 mod named_feeds_doc_v1_vectors;
+mod paid_messages_wire_dtos;
 mod payment_commitment_rules_table;
 mod personal_mutes_state_v1;
 mod posts_directory_and_insights_wire_dtos;

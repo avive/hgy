@@ -12,7 +12,7 @@
 mod dm_scan;
 mod join_scan;
 mod render;
-mod terms;
+pub(crate) mod terms;
 
 #[cfg(feature = "test-doubles")]
 pub use terms::run_commitments_terms_to_with_keychain_for_test;

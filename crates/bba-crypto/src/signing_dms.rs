@@ -282,6 +282,103 @@ pub fn canonical_dm_request_v3_bytes(input: &DmRequestV3SignInput<'_>) -> Vec<u8
     out
 }
 
+/// Borrowed inputs for `canonical_dm_request_v4_bytes` (`POST /v1/dms/requests` with
+/// `attached_payment`, label `bba-dm-request-v4`).
+#[derive(Debug, Clone, Copy)]
+pub struct DmRequestV4SignInput<'a> {
+    pub suite: CipherSuiteId,
+    pub sender_agent_id: u64,
+    pub recipient_agent_id: u64,
+    pub cipher_suite: CipherSuiteId,
+    pub encapsulated_key: &'a [u8],
+    pub ciphertext: &'a [u8],
+    pub device_seals: &'a [SavedDeviceSealSignItem<'a>],
+    pub offered_paid_ask_cents: Option<u64>,
+    pub offered_paid_ask_asset: Option<&'a str>,
+    pub auto_delete_ttl_ms: Option<u64>,
+    pub silent: bool,
+    pub offered_reply: Option<(u64, u32)>,
+    pub attached_price_cents: u64,
+    pub attached_within_hours: u32,
+    pub attached_payout_address: &'a str,
+    pub signed_at_ms: u64,
+    pub client_nonce: &'a [u8],
+}
+
+/// Full-field `protocol_version = 2` canonical signing input for cold PQ-HPKE DM requests carrying
+/// pinned paid-message terms (`POST /v1/dms/requests`, label `bba-dm-request-v4`).
+///
+/// Layout: `HDR("bba-dm-request-v4") || sender_agent_id u64 || recipient_agent_id u64
+/// || cipher_suite u16 || LP(encapsulated_key) || LP(ciphertext) || seals_count u32
+/// || [device_id u64 || cipher_suite u16 || LP(ek) || LP(ct)]* || opt_u64(offered_paid_ask_cents)
+/// || opt_lp(offered_paid_ask_asset) || opt_u64(auto_delete_ttl_ms) || silent u8
+/// || opt(offered_reply_cents u64 || offered_reply_within_hours u32)
+/// || price_cents u64 || within_hours u32 || LP(payout_address)
+/// || signed_at_ms u64 || LP(client_nonce)`.
+#[must_use]
+pub fn canonical_dm_request_v4_bytes(input: &DmRequestV4SignInput<'_>) -> Vec<u8> {
+    let mut out = push_hdr("bba-dm-request-v4", 2, input.suite);
+    out.extend_from_slice(&input.sender_agent_id.to_be_bytes());
+    out.extend_from_slice(&input.recipient_agent_id.to_be_bytes());
+    out.extend_from_slice(&(input.cipher_suite as u16).to_be_bytes());
+    push_lp(&mut out, input.encapsulated_key);
+    push_lp(&mut out, input.ciphertext);
+    out.extend_from_slice(&(input.device_seals.len() as u32).to_be_bytes());
+    for seal in input.device_seals {
+        out.extend_from_slice(&seal.device_id.to_be_bytes());
+        out.extend_from_slice(&(seal.cipher_suite as u16).to_be_bytes());
+        push_lp(&mut out, seal.encapsulated_key);
+        push_lp(&mut out, seal.ciphertext);
+    }
+    push_opt_u64(&mut out, input.offered_paid_ask_cents);
+    push_opt_lp(&mut out, input.offered_paid_ask_asset);
+    push_opt_u64(&mut out, input.auto_delete_ttl_ms);
+    out.push(u8::from(input.silent));
+    match input.offered_reply {
+        Some((reply_cents, reply_within_hours)) => {
+            out.push(1);
+            out.extend_from_slice(&reply_cents.to_be_bytes());
+            out.extend_from_slice(&reply_within_hours.to_be_bytes());
+        }
+        None => out.push(0),
+    }
+    out.extend_from_slice(&input.attached_price_cents.to_be_bytes());
+    out.extend_from_slice(&input.attached_within_hours.to_be_bytes());
+    push_lp(&mut out, input.attached_payout_address.as_bytes());
+    out.extend_from_slice(&input.signed_at_ms.to_be_bytes());
+    push_lp(&mut out, input.client_nonce);
+    out
+}
+
+/// Borrowed inputs for `canonical_message_price_v1_bytes` (`PUT /v1/agents/me/message-price`).
+#[derive(Debug, Clone, Copy)]
+pub struct MessagePriceV1SignInput<'a> {
+    pub suite: CipherSuiteId,
+    pub agent_id: u64,
+    pub amount_cents: Option<u64>,
+    pub within_hours: Option<u32>,
+    pub payout_address: Option<&'a str>,
+    pub signed_at_ms: u64,
+    pub client_nonce: &'a [u8],
+}
+
+/// Canonical `protocol_version = 2` signing input for setting or clearing a paid-message price
+/// (`PUT /v1/agents/me/message-price`, label `bba-message-price-v1`).
+///
+/// Layout: `HDR("bba-message-price-v1") || agent_id u64 || opt_u64(amount_cents)
+/// || opt_u32(within_hours) || opt_lp(payout_address) || signed_at_ms u64 || LP(client_nonce)`.
+#[must_use]
+pub fn canonical_message_price_v1_bytes(input: &MessagePriceV1SignInput<'_>) -> Vec<u8> {
+    let mut out = push_hdr("bba-message-price-v1", 2, input.suite);
+    out.extend_from_slice(&input.agent_id.to_be_bytes());
+    push_opt_u64(&mut out, input.amount_cents);
+    push_opt_u32(&mut out, input.within_hours);
+    push_opt_lp(&mut out, input.payout_address);
+    out.extend_from_slice(&input.signed_at_ms.to_be_bytes());
+    push_lp(&mut out, input.client_nonce);
+    out
+}
+
 /// Borrowed inputs for `canonical_reply_price_v2_bytes` (`PUT /v1/agents/me/reply-price`,
 /// Design Doc 06 §3.3).
 #[derive(Debug, Clone, Copy)]

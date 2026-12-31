@@ -6,16 +6,17 @@ use super::{
     SigningInputProblem, base64_bytes, decode_client_nonce, required_stamp, typed_id,
 };
 use crate::{
-    DmRequestV3SignInput, DmScheduleCancelV2SignInput, DmScheduleV2SignInput,
-    ReplyPriceV2SignInput, canonical_channel_msg_v2_bytes, canonical_dm_action_v2_bytes,
-    canonical_dm_refund_v2_bytes, canonical_dm_request_v3_bytes,
-    canonical_dm_schedule_cancel_v2_bytes, canonical_dm_schedule_v2_bytes,
-    canonical_dm_settle_v2_bytes, canonical_reply_price_v2_bytes,
+    DmRequestV3SignInput, DmRequestV4SignInput, DmScheduleCancelV2SignInput, DmScheduleV2SignInput,
+    MessagePriceV1SignInput, ReplyPriceV2SignInput, canonical_channel_msg_v2_bytes,
+    canonical_dm_action_v2_bytes, canonical_dm_refund_v2_bytes, canonical_dm_request_v3_bytes,
+    canonical_dm_request_v4_bytes, canonical_dm_schedule_cancel_v2_bytes,
+    canonical_dm_schedule_v2_bytes, canonical_dm_settle_v2_bytes, canonical_message_price_v1_bytes,
+    canonical_reply_price_v2_bytes,
 };
 use bba_proto::{
     CancelScheduledDmRequestDto, CreateDmRequestDto, DmActionRequestDto, DmPaymentRequestDto,
-    DmRequestAction, IdKind, ReplyPriceRequestDto, ScheduleDmMessageRequestDto,
-    SendDmMessageRequestDto,
+    DmRequestAction, IdKind, MessagePriceRequestDto, ReplyPriceRequestDto,
+    ScheduleDmMessageRequestDto, SendDmMessageRequestDto,
 };
 
 /// The DM in the path and the decision that the route stands for.
@@ -94,6 +95,38 @@ impl SignedRequest for CreateDmRequestDto {
             }
         };
         let nonce = decode_client_nonce(&self.client_nonce_b64)?;
+        if let Some(ref attached) = self.attached_payment {
+            if self.offered_paid_ask_cents.is_some()
+                || self.offered_paid_ask_asset.is_some()
+                || offered_reply.is_some()
+            {
+                return Err(SigningInputError {
+                    field: "attached_payment",
+                    problem: SigningInputProblem::Invalid(
+                        "cannot be combined with offered_paid_ask or offered_reply fields",
+                    ),
+                });
+            }
+            return Ok(canonical_dm_request_v4_bytes(&DmRequestV4SignInput {
+                suite: self.signature_suite,
+                sender_agent_id: ctx.agent_id,
+                recipient_agent_id: recipient,
+                cipher_suite: self.cipher_suite,
+                encapsulated_key: &encapsulated_key,
+                ciphertext: &ciphertext,
+                device_seals: &seals.sign_items(),
+                offered_paid_ask_cents: None,
+                offered_paid_ask_asset: None,
+                auto_delete_ttl_ms: self.auto_delete_ttl_ms,
+                silent: self.silent,
+                offered_reply: None,
+                attached_price_cents: attached.price_cents,
+                attached_within_hours: attached.within_hours,
+                attached_payout_address: &attached.payout_address,
+                signed_at_ms: self.signed_at_ms,
+                client_nonce: &nonce,
+            }));
+        }
         Ok(canonical_dm_request_v3_bytes(&DmRequestV3SignInput {
             suite: self.signature_suite,
             sender_agent_id: ctx.agent_id,
@@ -220,6 +253,25 @@ impl SignedRequest for CancelScheduledDmRequestDto {
                 client_nonce: &nonce,
             },
         ))
+    }
+}
+
+impl SignedRequest for MessagePriceRequestDto {
+    type Context = SigningAgent;
+    const VERSIONS: EnvelopeVersions = EnvelopeVersions::V2;
+    envelope_with_time_and_nonce!();
+
+    fn signing_bytes(&self, ctx: &SigningAgent) -> Result<Vec<u8>, SigningInputError> {
+        let nonce = decode_client_nonce(&self.client_nonce_b64)?;
+        Ok(canonical_message_price_v1_bytes(&MessagePriceV1SignInput {
+            suite: self.signature_suite,
+            agent_id: ctx.agent_id,
+            amount_cents: self.amount_cents,
+            within_hours: self.within_hours,
+            payout_address: self.payout_address.as_deref(),
+            signed_at_ms: self.signed_at_ms,
+            client_nonce: &nonce,
+        }))
     }
 }
 

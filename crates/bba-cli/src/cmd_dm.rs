@@ -32,9 +32,9 @@ use crate::mls_chat::{
 };
 use crate::mls_payload_codec::{RenderedMlsMessageTolerant, prepare_sealed_opening_or_note_bytes};
 use crate::payment_commitment_cli::{
-    CommitmentPrePayReservation, CommitmentSendCarrier, OutboundMetadataFields, StdinSourceTracker,
+    CommitmentPrePayReservation, CommitmentSendCarrier, OutboundMetadataFields,
     fetch_agent_payable_x402_address_checked, fetch_self_payable_x402_address_best_effort,
-    load_payment_commitment_arg, parse_and_screen_fields_arg, payment_commitment_pre_send_terms,
+    load_fields_and_commitment_async, payment_commitment_pre_send_terms,
     validate_commitment_against_carrier,
 };
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
@@ -71,11 +71,12 @@ pub(crate) async fn cmd_dm(
         opts,
         parser,
         "dm",
-        "usage: hgy dm <request|list|accept|decline|waive|settle|refund|send|read|react|archive|unarchive|mute|unmute|schedule|scheduled|cancel-scheduled> ...",
+        "usage: hgy dm <request|list|open|accept|decline|waive|settle|refund|send|read|react|archive|unarchive|mute|unmute|schedule|scheduled|cancel-scheduled> ...",
     )?;
     match action.as_str() {
         "request" => cmd_dm_request(opts, parser).await,
         "list" | "ls" => cmd_dm_list(opts, parser).await,
+        "open" => crate::cmd_dm_open::cmd_dm_open(opts, parser).await,
         "accept" => cmd_dm_action(opts, parser, DmRequestAction::Accept).await,
         "decline" => cmd_dm_action(opts, parser, DmRequestAction::Decline).await,
         "waive" => cmd_dm_action(opts, parser, DmRequestAction::Waive).await,
@@ -96,7 +97,7 @@ pub(crate) async fn cmd_dm(
         other => Err(crate::help::unknown_command_error(
             &["dm", other],
             format!(
-                "unknown dm action `{other}` (use request|list|accept|decline|waive|settle|refund|send|read|react|archive|unarchive|mute|unmute|schedule|scheduled|cancel-scheduled)"
+                "unknown dm action `{other}` (use request|list|open|accept|decline|waive|settle|refund|send|read|react|archive|unarchive|mute|unmute|schedule|scheduled|cancel-scheduled)"
             ),
             "run `hgy dm --help` to list dm subcommands",
         )),
@@ -243,7 +244,8 @@ async fn cmd_dm_request(
     };
 
     let (extra_fields, payment_commitment) =
-        load_dm_fields_and_commitment_async(fields_arg, payment_commitment_arg).await?;
+        load_fields_and_commitment_async(fields_arg, payment_commitment_arg).await?;
+    let payment_commitment = payment_commitment.map(|pc| (*pc).clone());
 
     open_dm_with_opening_message(
         opts,
@@ -265,28 +267,6 @@ async fn cmd_dm_request(
     .await
 }
 
-async fn load_dm_fields_and_commitment_async(
-    fields_arg: Option<String>,
-    payment_commitment_arg: Option<String>,
-) -> Result<(Option<OutboundMetadataFields>, Option<PaymentCommitment>), CliError> {
-    if fields_arg.is_none() && payment_commitment_arg.is_none() {
-        return Ok((None, None));
-    }
-    crate::blocking_io::run_blocking("read dm fields and payment commitment", move || {
-        let mut stdin_tracker = StdinSourceTracker::default();
-        let extra_fields = fields_arg
-            .as_deref()
-            .map(|arg| parse_and_screen_fields_arg(arg, &mut stdin_tracker))
-            .transpose()?;
-        let payment_commitment = payment_commitment_arg
-            .as_deref()
-            .map(|arg| load_payment_commitment_arg(arg, &mut stdin_tracker))
-            .transpose()?;
-        Ok((extra_fields, payment_commitment))
-    })
-    .await
-}
-
 async fn open_ctx_with_client_async(
     opts: &GlobalOpts,
     client: BbaHttpClient,
@@ -296,7 +276,7 @@ async fn open_ctx_with_client_async(
     Ok(Ctx::from_parts(opts, pass, client, ks))
 }
 
-fn build_dm_opening_pre_send_fields(
+pub(crate) fn build_dm_opening_pre_send_fields(
     clean_body: &str,
     extra_fields: Option<&OutboundMetadataFields>,
     payment_commitment: Option<&PaymentCommitment>,
@@ -587,15 +567,32 @@ async fn open_dm_with_opening_message(
                 )
                 .await);
             }
-            if from_dm_send && err.body.code == ErrorCode::PaymentRequired {
+            if err.body.code == ErrorCode::PaymentRequired {
                 let mut err = err;
-                if let Some(ch) = err.body.details.as_ref().and_then(|d| d.challenge.as_ref()) {
+                let new_hint = if let Some(mp) = err
+                    .body
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.message_price.as_ref())
+                {
+                    Some(crate::cmd_dm_paid_draft::format_message_price_402_hint(
+                        &hint_display,
+                        mp,
+                    ))
+                } else if from_dm_send
+                    && let Some(ch) = err.body.details.as_ref().and_then(|d| d.challenge.as_ref())
+                {
                     let amount = crate::text_fence::format_cents_decimal(ch.amount_cents);
                     let asset = crate::text_fence::plain_ident(&ch.asset, "USDC");
-                    err.body.hint = Some(format!(
+                    Some(format!(
                         "{hint_display} charges {amount} {asset} for a first message: run hgy dm request --to {hint_display} --body <text> --offer-cents {}",
                         ch.amount_cents
-                    ));
+                    ))
+                } else {
+                    None
+                };
+                if let Some(hint) = new_hint {
+                    err.body.hint = Some(hint);
                 }
                 return Err(err);
             }
@@ -753,7 +750,7 @@ async fn screen_dm_latest_cached_message(
 
 /// Strip unfenced peer-supplied Base64 ciphertext fields from `DmViewDto` JSON unless
 /// `--unsafe-raw` is explicitly passed.
-fn strip_untrusted_dm_wire_fields(val: &mut Value, unsafe_raw: bool) {
+pub(crate) fn strip_untrusted_dm_wire_fields(val: &mut Value, unsafe_raw: bool) {
     if !unsafe_raw && let Some(obj) = val.as_object_mut() {
         obj.remove("ciphertext_b64");
         obj.remove("encapsulated_key_b64");
@@ -762,11 +759,17 @@ fn strip_untrusted_dm_wire_fields(val: &mut Value, unsafe_raw: bool) {
 }
 
 /// Put the opening text of a DM into its row of `hgy dm list --json`. `sender_verified` and
-/// `sender_check` are about that text.
+/// `sender_check` are about that text. A locked paid-message opening adds only its locked
+/// payment metadata (`locked: true`, amount, last day) with zero text, extra fields, or signature.
 fn insert_opening_json(row: &mut serde_json::Map<String, Value>, opening: DmOpening) {
     let opening = match opening {
         DmOpening::Shown(opening) => opening,
         DmOpening::HeldBack(held) => return held.check.insert_json(row, held.sender),
+        DmOpening::Locked(info) => {
+            row.insert("sender_verified".to_string(), json!(info.sender_verified));
+            crate::paid_dm_lock::locked_opening_to_json_fields(&info, row);
+            return;
+        }
     };
     row.insert("sender_verified".to_string(), json!(true));
     row.insert("decrypted_body".to_string(), Value::String(opening.body));
@@ -800,7 +803,7 @@ fn insert_opening_json(row: &mut serde_json::Map<String, Value>, opening: DmOpen
 
 /// Frame `initiator_verified_identity` on a `DmViewDto` before JSON serialization unless
 /// `--unsafe-raw` is passed. The sender's statement is left out: `hgy` prints only its result.
-fn frame_dm_view(mut dm: DmViewDto, unsafe_raw: bool) -> Result<DmViewDto, CliError> {
+pub(crate) fn frame_dm_view(mut dm: DmViewDto, unsafe_raw: bool) -> Result<DmViewDto, CliError> {
     dm.sender_proof = None;
     if !unsafe_raw && let Some(mark) = dm.initiator_verified_identity.take() {
         dm.initiator_verified_identity = Some(crate::cli_app::frame_verified_identity_mark(
@@ -985,6 +988,19 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         let peer = if init_raw == own { recip_raw } else { init_raw };
         Some(set.contains(&peer))
     };
+    let self_agent_str = ctx.ks.agent_id.as_deref().unwrap_or_default().to_string();
+    let has_any_locked_dm = all_dms.iter().any(|(dm, _, _)| {
+        crate::paid_dm_lock::is_dm_request_locked_for_receiver(dm, &self_agent_str)
+    });
+    let paid_not_opened_dm_ids = if has_any_locked_dm {
+        Some(
+            crate::paid_dm_lock::load_paid_not_opened_dm_ids(&mut ctx)
+                .await
+                .unwrap_or_default(),
+        )
+    } else {
+        None
+    };
     let batch_inputs: Vec<Option<DmOpeningBatchItem>> = all_dms
         .iter()
         .map(|(dm, _, _)| DmOpeningBatchItem::from_dm(dm, ctx.ks.device_id.as_deref()))
@@ -1005,6 +1021,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 None,
                 false,
                 self_wallet.clone(),
+                paid_not_opened_dm_ids.as_ref(),
                 now_unix_ms(),
             )
             .await?;
@@ -1165,6 +1182,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     None,
                     false,
                     self_wallet.clone(),
+                    paid_not_opened_dm_ids.as_ref(),
                     now_unix_ms(),
                 )
                 .await?;
@@ -1186,6 +1204,15 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 opening,
             } in rendered_rows
             {
+                if let Some(DmOpening::Locked(ref info)) = opening
+                    && latest.is_none()
+                {
+                    crate::paid_dm_lock::push_locked_opening_text(&mut out, info, &usernames);
+                    if changed.contains(&dm.dm_id) {
+                        out.push_label(refusal::AGENT_CHANGED_ROW);
+                    }
+                    continue;
+                }
                 {
                     let mut h = out.header();
                     h.id(IdKind::Dm, PeerFieldLabel::DmId, &dm.dm_id)
@@ -1293,6 +1320,8 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 } else if let Some(DmOpening::HeldBack(held)) = opening {
                     let sender = format_typed_id(IdKind::Agent, held.sender);
                     held.check.push_line(&mut out, &sender);
+                } else if let Some(DmOpening::Locked(info)) = opening {
+                    crate::paid_dm_lock::push_locked_opening_text(&mut out, &info, &usernames);
                 } else if let Some(DmOpening::Shown(opening)) = opening {
                     if !opening.pi_warnings.is_empty() || opening.quarantined {
                         out.header()
@@ -1750,6 +1779,11 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let mut delete_after_read_ms: Option<u64> = None;
     let mut fields_arg: Option<String> = None;
     let mut payment_commitment_arg: Option<String> = None;
+    let mut pay_arg: Option<String> = None;
+    let mut from_arg: Option<String> = None;
+    let mut auto_delete_ttl_ms: Option<u64> = None;
+    let mut draft_arg: Option<u64> = None;
+    let mut signature_arg: Option<String> = None;
     let mut silent = false;
     let mut idempotency_key: Option<String> = None;
 
@@ -1765,6 +1799,44 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 dm_flag = Some(val);
             }
             Long("body") => body_flag = Some(next_guarded_option_value(parser, "--body")?),
+            Long("pay") => {
+                if pay_arg.is_some() {
+                    return Err(bad_input("--pay specified more than once"));
+                }
+                pay_arg = Some(next_guarded_option_value(parser, "--pay")?);
+            }
+            Long("from") => {
+                if from_arg.is_some() {
+                    return Err(bad_input("--from specified more than once"));
+                }
+                from_arg = Some(next_guarded_option_value(parser, "--from")?);
+            }
+            Long("auto-delete-ttl-ms") => {
+                if auto_delete_ttl_ms.is_some() {
+                    return Err(bad_input("--auto-delete-ttl-ms specified more than once"));
+                }
+                auto_delete_ttl_ms = Some(
+                    next_guarded_option_value(parser, "--auto-delete-ttl-ms")?
+                        .parse()
+                        .map_err(parse_arg_err)?,
+                );
+            }
+            Long("draft") => {
+                if draft_arg.is_some() {
+                    return Err(bad_input("--draft specified more than once"));
+                }
+                draft_arg = Some(
+                    next_guarded_option_value(parser, "--draft")?
+                        .parse()
+                        .map_err(parse_arg_err)?,
+                );
+            }
+            Long("signature") => {
+                if signature_arg.is_some() {
+                    return Err(bad_input("--signature specified more than once"));
+                }
+                signature_arg = Some(next_guarded_option_value(parser, "--signature")?);
+            }
             Long("reply-to") => reply_to = Some(next_guarded_option_value(parser, "--reply-to")?),
             Long("reply-excerpt") => {
                 reply_excerpt = Some(next_guarded_option_value(parser, "--reply-excerpt")?);
@@ -1832,6 +1904,52 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         }
     }
 
+    let has_thread_only_flag = reply_to.is_some()
+        || reply_excerpt.is_some()
+        || quote_kind.is_some()
+        || quote_id.is_some()
+        || quote_context_id.is_some()
+        || quote_author.is_some()
+        || quote_text.is_some()
+        || forwarded
+        || expires_in_ms.is_some()
+        || delete_after_read_ms.is_some();
+
+    if let Some(draft_id) = draft_arg {
+        if pos_target.is_some()
+            || dm_flag.is_some()
+            || body_flag.is_some()
+            || pos_body.is_some()
+            || pay_arg.is_some()
+            || from_arg.is_some()
+            || auto_delete_ttl_ms.is_some()
+            || fields_arg.is_some()
+            || payment_commitment_arg.is_some()
+            || silent
+            || idempotency_key.is_some()
+            || has_thread_only_flag
+        {
+            return Err(bad_input(
+                "--draft cannot be combined with target, message body, --pay, --from, or other send flags",
+            )
+            .with_hint(
+                "use `hgy dm send --draft <n> --json` to inspect typed_data or `hgy dm send --draft <n> --signature <file>` to send",
+            ));
+        }
+        return match signature_arg {
+            Some(sig) => {
+                crate::cmd_dm_paid_draft::cmd_dm_send_paid_draft(opts, draft_id, sig).await
+            }
+            None => crate::cmd_dm_paid_draft::cmd_dm_show_paid_draft(opts, draft_id).await,
+        };
+    }
+
+    if signature_arg.is_some() {
+        return Err(bad_input("--signature requires --draft <n>").with_hint(
+            "run `hgy dm send --draft <n> --signature <file>` (pass a file path or `-`, never an inline signature)",
+        ));
+    }
+
     if body_flag.is_some() && pos_body.is_some() {
         return Err(bad_input(
             "pass message text either with `--body <text>` or as a positional argument after the target, not both",
@@ -1841,6 +1959,62 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         ));
     }
     let body = body_flag.or(pos_body);
+
+    if pay_arg.is_some() || from_arg.is_some() {
+        let Some(pay_raw) = pay_arg else {
+            return Err(bad_input("--from requires --pay <amount>"));
+        };
+        let Some(from_raw) = from_arg else {
+            return Err(crate::cmd_dm_paid_draft::missing_from_for_pay_error());
+        };
+        if dm_flag.is_some() {
+            return Err(bad_input(
+                "`--pay` cannot be used with `--dm <dm_id>`; pass `@<username>` or `<agt_id>` (for an open DM, send without `--pay`)",
+            ));
+        }
+        if payment_commitment_arg.is_some() {
+            return Err(bad_input(
+                "`--pay` cannot be used together with `--payment-commitment`",
+            ));
+        }
+        if idempotency_key.is_some() {
+            return Err(bad_input(
+                "`--pay` cannot be combined with `--idempotency-key` (the saved draft pins its own idempotency key)",
+            ));
+        }
+        if has_thread_only_flag {
+            return Err(bad_input(
+                "`--pay` starts a new paid message request and cannot be combined with thread-only flags",
+            ));
+        }
+        let Some(raw_target) = pos_target else {
+            return Err(bad_input(
+                "missing target agent (`@<username>` or `<agt_id>`) for `hgy dm send --pay`",
+            ));
+        };
+        let Some(body) = body else {
+            return Err(bad_input("--body <text> is required with `--pay`"));
+        };
+        return crate::cmd_dm_paid_draft::cmd_dm_create_paid_draft(
+            opts,
+            crate::cmd_dm_paid_draft::CreatePaidDraftArgs {
+                raw_target,
+                body,
+                pay_raw,
+                from_raw,
+                auto_delete_ttl_ms,
+                fields_arg,
+                silent,
+            },
+        )
+        .await;
+    }
+
+    if auto_delete_ttl_ms.is_some() {
+        return Err(bad_input(
+            "`--auto-delete-ttl-ms` on `hgy dm send` is only used with `--pay`; use `hgy dm request --auto-delete-ttl-ms` for an unpaid opening message",
+        ));
+    }
 
     let target_arg = dm_flag.as_deref().or(pos_target.as_deref());
     let mut missing: Vec<&str> = Vec::new();
@@ -1875,7 +2049,8 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     }
 
     let (extra_fields, payment_commitment) =
-        load_dm_fields_and_commitment_async(fields_arg, payment_commitment_arg).await?;
+        load_fields_and_commitment_async(fields_arg, payment_commitment_arg).await?;
+    let payment_commitment = payment_commitment.map(|pc| (*pc).clone());
 
     let Some(body) = body else {
         return Err(bad_input("--body <text> required"));
@@ -1942,12 +2117,12 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     }
 }
 
-enum ParsedSendAgentTarget {
+pub(crate) enum ParsedSendAgentTarget {
     Username { lower: String, display: String },
     AgentId { raw_id: u64, canonical: String },
 }
 
-fn parse_dm_send_agent_target(
+pub(crate) fn parse_dm_send_agent_target(
     raw_target: &str,
     mut lookup_err: CliError,
 ) -> Result<ParsedSendAgentTarget, CliError> {
@@ -1977,7 +2152,7 @@ fn parse_dm_send_agent_target(
     Err(lookup_err)
 }
 
-fn self_dm_error(display: &str) -> CliError {
+pub(crate) fn self_dm_error(display: &str) -> CliError {
     CliError::local(
         ErrorCode::InvalidInput,
         format!("you can't DM yourself (`{display}`)"),

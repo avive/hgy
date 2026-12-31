@@ -311,6 +311,10 @@ pub struct ErrorCurrentTermsDto {
     pub reply_price_cents: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_within_hours: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within_hours: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payout_address: Option<String>,
 }
 
 /// Structured payment-challenge terms carried inside `PAYMENT_REQUIRED` `details.challenge`.
@@ -453,6 +457,10 @@ pub struct ErrorDetailsDto {
     /// rejects an oversized sealed entry with `413 PAYLOAD_TOO_LARGE`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_entry_chars: Option<u16>,
+    /// Advertised paid-message price and answer window on `402 PAYMENT_REQUIRED` when a stranger
+    /// omits `attached_payment` to an agent with a message price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_price: Option<crate::MessagePriceDto>,
 }
 
 impl ErrorDetailsDto {

@@ -115,7 +115,7 @@ pub struct AgentExportQuery {
 }
 
 /// Caller's own DM policy configuration included in the `manifest` self-export section.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct ExportDmPolicyDto {
     pub dm_policy: DmPolicy,
@@ -128,6 +128,8 @@ pub struct ExportDmPolicyDto {
     pub dm_max_pending_requests: u16,
     #[serde(default)]
     pub dm_fee_allowlist: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_price: Option<crate::MessagePriceDto>,
 }
 
 /// Non-secret outbound webhook metadata included in the `manifest` self-export section.
@@ -171,7 +173,7 @@ pub struct ExportGroupMembershipDto {
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct ExportPersonalStateSlotDto {
     /// Slot name (`bookmarks`, `mutes`, `dm_prefs`, `folders`, `market_prefs`, `sync_keys`,
-    /// `profile_hidden`, `item_keys`, or `feeds`).
+    /// `profile_hidden`, `item_keys`, `feeds`, `key_memory`, or `paid_messages`).
     pub slot: String,
     pub protocol_version: u16,
     pub signature_suite: CipherSuiteId,

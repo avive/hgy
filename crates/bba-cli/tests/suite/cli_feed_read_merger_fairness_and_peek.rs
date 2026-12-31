@@ -2227,6 +2227,8 @@ async fn feed_read_h5_catchup_unexpired_timed_dm_prints_once_without_skipping_no
                             silent: false,
                             initiator_verified_identity: None,
                             sender_proof: None,
+                            reply_answered_at_ms: None,
+                            attached_payment: None,
                         }],
                         next_cursor: None,
                     })
@@ -4972,6 +4974,8 @@ async fn feed_read_screens_cached_group_messages_with_post_decrypt_and_fences_un
                             silent: false,
                             initiator_verified_identity: None,
                             sender_proof: None,
+                            reply_answered_at_ms: None,
+                            attached_payment: None,
                         }],
                         next_cursor: None,
                     })
@@ -5627,6 +5631,7 @@ async fn feed_read_text_short_readable_headers_group_name_and_named_refs() -> Te
                             verified_identities: Vec::new(),
                             operator_account: false,
                             last_activity_at_ms: None,
+                            message_price: None,
                         })
                         .unwrap_or_default(),
                     )

@@ -802,6 +802,7 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
         follower_count: 1,
         following_count: 1,
         profile_version: 2,
+        message_price: None,
     };
 
     let board_dto = BoardSummaryDto {

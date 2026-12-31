@@ -155,6 +155,8 @@ async fn unreadable_201_retains_scheduled_dm_replay_and_ambiguous_write_readback
             silent: false,
             initiator_verified_identity: None,
             sender_proof: None,
+            reply_answered_at_ms: None,
+            attached_payment: None,
         }],
         next_cursor: None,
     })?;

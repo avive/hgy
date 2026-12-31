@@ -5,12 +5,14 @@
 use bba_proto::{
     BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_CHAIN_ID, BASE_MAINNET_USDC_ADDRESS,
     BASE_MAINNET_USDC_EIP712_NAME, BASE_MAINNET_USDC_EIP712_VERSION, DecodedMlsPayloadOutcome,
-    DecodedSealedOpeningOrNote, MAX_MLS_METADATA_DEPTH, MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC,
-    MIN_PAYMENT_COMMITMENT_VALUE_ATOMIC, MLS_APP_PAYLOAD_SCHEMA_V2, MLS_APP_PAYLOAD_SCHEMA_V3,
-    MlsDecodedKind, MlsMetadataValue, PAYMENT_COMMITMENT_TYPE, PaymentCommitment,
-    PaymentCommitmentReason, PaymentCommitmentSummary, decode_mls_application_payload_tolerant,
-    decode_sealed_opening_or_note, eip712_domain_for_payment_network, encode_sealed_message_v3,
-    format_usdc_amount, parse_usdc_amount_atomic,
+    DecodedSealedOpeningOrNote, ERC6492_MAGIC_SUFFIX_HEX, MAX_MLS_METADATA_DEPTH,
+    MAX_PAYMENT_COMMITMENT_SIGNATURE_BYTES, MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC,
+    MIN_PAYMENT_COMMITMENT_SIGNATURE_BYTES, MIN_PAYMENT_COMMITMENT_VALUE_ATOMIC,
+    MLS_APP_PAYLOAD_SCHEMA_V2, MLS_APP_PAYLOAD_SCHEMA_V3, MlsDecodedKind, MlsMetadataValue,
+    PAYMENT_COMMITMENT_TYPE, PaymentCommitment, PaymentCommitmentReason, PaymentCommitmentSummary,
+    decode_mls_application_payload_tolerant, decode_sealed_opening_or_note,
+    eip712_domain_for_payment_network, encode_sealed_message_v3, format_usdc_amount,
+    parse_usdc_amount_atomic, validate_payment_commitment_signature,
 };
 
 fn valid_base_mainnet() -> PaymentCommitment {
@@ -175,29 +177,76 @@ fn validates_all_rules_boundaries_normalization_and_network_feature_gate() {
             PaymentCommitmentReason::BadNonce,
         ),
         (
-            "signature wrong length",
+            "signature too short (64 bytes)",
             |c| c.signature = format!("0x{}1b", "bb".repeat(63)),
             PaymentCommitmentReason::BadSignatureFormat,
         ),
         (
-            "signature v=0 refused",
+            "signature odd hex length (65.5 bytes)",
+            |c| c.signature = format!("0x{}1b0", "bb".repeat(64)),
+            PaymentCommitmentReason::BadSignatureFormat,
+        ),
+        (
+            "signature too long (4097 bytes)",
+            |c| {
+                c.signature = format!(
+                    "0x{}",
+                    "bb".repeat(MAX_PAYMENT_COMMITMENT_SIGNATURE_BYTES + 1)
+                )
+            },
+            PaymentCommitmentReason::BadSignatureFormat,
+        ),
+        (
+            "signature 0X uppercase prefix refused",
+            |c| c.signature = format!("0X{}1b", "bb".repeat(64)),
+            PaymentCommitmentReason::BadSignatureFormat,
+        ),
+        (
+            "signature v=0 refused at 65 bytes",
             |c| c.signature = format!("0x{}00", "bb".repeat(64)),
             PaymentCommitmentReason::BadSignatureFormat,
         ),
         (
-            "signature v=1 refused",
+            "signature v=1 refused at 65 bytes",
             |c| c.signature = format!("0x{}01", "bb".repeat(64)),
             PaymentCommitmentReason::BadSignatureFormat,
         ),
         (
-            "signature v=26 refused",
+            "signature v=26 refused at 65 bytes",
             |c| c.signature = format!("0x{}1a", "bb".repeat(64)),
             PaymentCommitmentReason::BadSignatureFormat,
         ),
         (
-            "signature v=29 refused",
+            "signature v=29 refused at 65 bytes",
             |c| c.signature = format!("0x{}1d", "bb".repeat(64)),
             PaymentCommitmentReason::BadSignatureFormat,
+        ),
+        (
+            "ERC-6492 counterfactual signature refused (224 bytes)",
+            |c| {
+                c.signature = format!("0x{}{ERC6492_MAGIC_SUFFIX_HEX}", "ab".repeat(224 - 32));
+            },
+            PaymentCommitmentReason::WalletNotCreated,
+        ),
+        (
+            "ERC-6492 counterfactual signature refused (65 bytes)",
+            |c| {
+                c.signature = format!(
+                    "0x{}{ERC6492_MAGIC_SUFFIX_HEX}",
+                    "ab".repeat(MIN_PAYMENT_COMMITMENT_SIGNATURE_BYTES - 32)
+                );
+            },
+            PaymentCommitmentReason::WalletNotCreated,
+        ),
+        (
+            "ERC-6492 counterfactual signature refused (4096 bytes)",
+            |c| {
+                c.signature = format!(
+                    "0x{}{ERC6492_MAGIC_SUFFIX_HEX}",
+                    "ab".repeat(MAX_PAYMENT_COMMITMENT_SIGNATURE_BYTES - 32)
+                );
+            },
+            PaymentCommitmentReason::WalletNotCreated,
         ),
     ];
 
@@ -506,4 +555,121 @@ fn parses_and_rejects_usdc_amounts_at_all_boundaries() {
             "expected invalid input `{raw}` to be refused"
         );
     }
+}
+
+#[test]
+fn accepts_smart_wallet_signatures_65_to_4096_bytes_and_refuses_erc6492() {
+    assert_eq!(MIN_PAYMENT_COMMITMENT_SIGNATURE_BYTES, 65);
+    assert_eq!(MAX_PAYMENT_COMMITMENT_SIGNATURE_BYTES, 4_096);
+    assert_eq!(ERC6492_MAGIC_SUFFIX_HEX.len(), 64);
+
+    // Smart wallet signatures > 65 bytes accept any final byte (`v` is checked only at 65 B) and
+    // normalize uppercase hex to lowercase across validate(), from_metadata_value(), and raw JSON.
+    for byte_len in [66usize, 224, 640, MAX_PAYMENT_COMMITMENT_SIGNATURE_BYTES] {
+        let upper_sig = format!("0x{}00", "AB".repeat(byte_len - 1));
+        let expected_lower = format!("0x{}00", "ab".repeat(byte_len - 1));
+        assert_eq!(
+            validate_payment_commitment_signature(&upper_sig),
+            Ok(expected_lower.clone()),
+            "direct signature check for {byte_len} bytes"
+        );
+
+        let mut pc = valid_base_mainnet();
+        pc.signature = upper_sig.clone();
+        let validated = pc
+            .validate()
+            .unwrap_or_else(|e| panic!("expected {byte_len}-byte smart wallet sig valid: {e}"));
+        assert_eq!(validated.signature, expected_lower);
+
+        let MlsMetadataValue::Object(mut entries) = validated.to_metadata_without_signature()
+        else {
+            unreachable!();
+        };
+        entries.push(("signature".into(), MlsMetadataValue::String(upper_sig)));
+        let from_meta = PaymentCommitment::from_metadata_value(&MlsMetadataValue::Object(entries))
+            .unwrap_or_else(|e| panic!("from_metadata_value failed for {byte_len} B: {e}"));
+        assert_eq!(from_meta.signature, expected_lower);
+
+        let raw_v3 = format!(
+            concat!(
+                r#"{{"schema":"{schema}","kind":"message","body":"smart wallet","#,
+                r#""payment_commitment":{{"type":"eip3009_transfer","network":"{net}","asset":"{asset}","#,
+                r#""from":"{from}","to":"{to}","value":"10000000","valid_after":0,"valid_before":1798000000,"#,
+                r#""nonce":"{nonce}","signature":"{sig}"}}}}"#,
+            ),
+            schema = MLS_APP_PAYLOAD_SCHEMA_V3,
+            net = validated.network,
+            asset = validated.asset,
+            from = validated.from,
+            to = validated.to,
+            nonce = validated.nonce,
+            sig = expected_lower,
+        );
+        let DecodedMlsPayloadOutcome::Supported(dec) =
+            decode_mls_application_payload_tolerant(raw_v3.as_bytes())
+                .unwrap_or_else(|e| panic!("tolerant v3 decode failed for {byte_len} B: {e}"))
+        else {
+            panic!("expected Supported for {byte_len} B");
+        };
+        let MlsDecodedKind::Message(msg) = dec.payload else {
+            panic!("expected Message");
+        };
+        assert_eq!(msg.payment_commitment, Some(Ok(validated)));
+    }
+
+    // ERC-6492 counterfactual signature returns `wallet_not_created` across every entry point.
+    let erc6492_sig = format!("0x{}{ERC6492_MAGIC_SUFFIX_HEX}", "CD".repeat(256));
+    assert_eq!(
+        validate_payment_commitment_signature(&erc6492_sig),
+        Err(PaymentCommitmentReason::WalletNotCreated)
+    );
+    assert_eq!(
+        PaymentCommitmentReason::WalletNotCreated.as_str(),
+        "wallet_not_created"
+    );
+    let mut pc_6492 = valid_base_mainnet();
+    pc_6492.signature = erc6492_sig.clone();
+    assert_eq!(
+        pc_6492.validate(),
+        Err(PaymentCommitmentReason::WalletNotCreated)
+    );
+    let MlsMetadataValue::Object(mut entries) = pc_6492.to_metadata_without_signature() else {
+        unreachable!();
+    };
+    entries.push((
+        "signature".into(),
+        MlsMetadataValue::String(erc6492_sig.clone()),
+    ));
+    assert_eq!(
+        PaymentCommitment::from_metadata_value(&MlsMetadataValue::Object(entries)),
+        Err(PaymentCommitmentReason::WalletNotCreated)
+    );
+    let raw_6492 = format!(
+        concat!(
+            r#"{{"schema":"{schema}","kind":"message","body":"undeployed wallet","#,
+            r#""payment_commitment":{{"type":"eip3009_transfer","network":"{net}","asset":"{asset}","#,
+            r#""from":"{from}","to":"{to}","value":"10000000","valid_after":0,"valid_before":1798000000,"#,
+            r#""nonce":"{nonce}","signature":"{sig}"}}}}"#,
+        ),
+        schema = MLS_APP_PAYLOAD_SCHEMA_V3,
+        net = pc_6492.network,
+        asset = pc_6492.asset,
+        from = pc_6492.from,
+        to = pc_6492.to,
+        nonce = pc_6492.nonce,
+        sig = erc6492_sig,
+    );
+    let DecodedMlsPayloadOutcome::Supported(dec_6492) =
+        decode_mls_application_payload_tolerant(raw_6492.as_bytes())
+            .expect("erc6492 commitment keeps body")
+    else {
+        panic!("expected Supported for erc6492");
+    };
+    let MlsDecodedKind::Message(msg_6492) = dec_6492.payload else {
+        panic!("expected Message");
+    };
+    assert_eq!(
+        msg_6492.payment_commitment,
+        Some(Err(PaymentCommitmentReason::WalletNotCreated))
+    );
 }

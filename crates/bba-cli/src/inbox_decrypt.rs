@@ -23,6 +23,12 @@ use crate::mls_payload_codec::{
     render_decoded_mls_payload_tolerant, render_inbound_sealed_opening_or_note,
 };
 use crate::mls_sync::ReadOnlyMlsSnapshot;
+use crate::paid_dm_lock::{
+    LockedOpeningInfo, LockedOpeningPaymentStatus, LockedPaymentIssue,
+    format_locked_opening_text_line, inspect_verified_locked_opening_bytes,
+    is_dm_request_envelope_kind, is_locked_dm_request_envelope_kind, load_paid_not_opened_dm_ids,
+    locked_opening_info_unavailable, locked_opening_to_json_fields,
+};
 use crate::screened_message::{
     ScreenedBodyTarget, ScreenedMessage, ScreenedOutcome, screen_mls_message,
 };
@@ -36,7 +42,7 @@ use bba_crypto::{
 };
 use bba_proto::{
     CipherSuiteId, DecodedMlsPayloadOutcome, DecodedSealedOpeningOrNote, DmListResponseDto,
-    ErrorCode, IdKind, MlsDecodedKind, RfqViewDto, SealedInboxItemDto, b64_decode,
+    DmViewDto, ErrorCode, IdKind, MlsDecodedKind, RfqViewDto, SealedInboxItemDto, b64_decode,
     decode_mls_application_payload_tolerant, decode_sealed_opening_or_note, format_typed_id,
     parse_typed_id,
 };
@@ -293,6 +299,13 @@ pub struct InboxDecryptContext {
     /// When `true` (`hgy export --decrypt`), downgrade any payment commitments in decrypted
     /// openings/DMs to signature-stripped `extra_fields` metadata.
     export_strip_commitments: bool,
+    /// Bounded per-run cache of `DmViewDto` lookups for `dm_request_locked` inbox items
+    /// (populated only when `cache_sender_keys == true`, so long-running `hgy watch` always
+    /// checks live DM open status).
+    locked_dm_cache: HashMap<String, Option<DmViewDto>>,
+    /// Per-run cache of `paid_messages` slot `paid_not_opened` DM IDs (populated only when
+    /// `cache_sender_keys == true`).
+    paid_not_opened_cache: Option<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -369,6 +382,10 @@ pub struct DecryptedInboxItem {
     pub off_platform: Vec<bba_safety::OffPlatformSignal>,
     /// A DM request that names another agent than this device remembers for that DM.
     pub agent_changed: bool,
+    /// Secret-free locked metadata for a waiting `dm_request_locked` opening (`design doc 43` §3).
+    /// When `Some`, `sanitized_body` is `None`, `fenced_body` is empty, `screened` is `None`, and
+    /// `[post_decrypt]` never ran.
+    pub locked_opening: Option<LockedOpeningInfo>,
 }
 
 impl DecryptedInboxItem {
@@ -800,7 +817,49 @@ impl InboxDecryptContext {
             listing_open_cache: HashMap::new(),
             self_payable_x402_address: None,
             export_strip_commitments: false,
+            locked_dm_cache: HashMap::new(),
+            paid_not_opened_cache: None,
         }
+    }
+
+    /// Look up the DM row for a `dm_request_locked` inbox item so the client can check whether it
+    /// has already been opened or still carries pinned payment terms. Caches only on short-lived
+    /// runs (`cache_sender_keys == true`) and stays bounded at 256 entries.
+    async fn lookup_dm_for_locked_inbox(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        dm_id: &str,
+    ) -> Result<Option<DmViewDto>, CliError> {
+        if self.cache_sender_keys
+            && let Some(cached) = self.locked_dm_cache.get(dm_id)
+        {
+            return Ok(cached.clone());
+        }
+        let dm_raw = parse_typed_id(IdKind::Dm, dm_id)?;
+        let fetched = crate::cmd_dm_opening::fetch_dm(ctx, dm_raw).await?;
+        if self.cache_sender_keys && self.locked_dm_cache.len() < 256 {
+            self.locked_dm_cache
+                .insert(dm_id.to_string(), fetched.clone());
+        }
+        Ok(fetched)
+    }
+
+    /// Check whether `dm_id` already has a saved wallet receipt in the encrypted `paid_messages`
+    /// personal-state slot. Fails closed (`false`) if the slot cannot be verified.
+    async fn is_dm_paid_not_opened(&mut self, ctx: &mut Ctx<'_>, dm_id: &str) -> bool {
+        if self.cache_sender_keys {
+            if self.paid_not_opened_cache.is_none() {
+                let loaded = load_paid_not_opened_dm_ids(ctx).await.unwrap_or_default();
+                self.paid_not_opened_cache = Some(loaded);
+            }
+            return self
+                .paid_not_opened_cache
+                .as_ref()
+                .is_some_and(|set| set.contains(dm_id));
+        }
+        load_paid_not_opened_dm_ids(ctx)
+            .await
+            .is_ok_and(|set| set.contains(dm_id))
     }
 
     /// Enable `hgy export --decrypt` mode, converting payment commitments in all
@@ -991,6 +1050,7 @@ impl InboxDecryptContext {
         let mut decryption_failed = false;
         let mut decryption_error: Option<&'static str> = None;
         let mut decryption_hint: Option<String> = None;
+        let mut locked_opening: Option<LockedOpeningInfo> = None;
         let is_opaque = item.envelope_kind.as_deref() == Some("mls_group")
             || suite == CipherSuiteId::MlsPqCnsa2Level5
             || enc.is_empty();
@@ -1010,10 +1070,10 @@ impl InboxDecryptContext {
             // Dispatch RFC 9180 PQ-HPKE `info` and `AAD` by envelope_kind so masked RFQ quotes,
             // marketplace relays, and server-sealed public alerts all decrypt cleanly.
             let mut recipient_pk_for_verify: Vec<u8> = Vec::new();
-            let is_dm_request = matches!(
-                (item.envelope_kind.as_deref(), item.context_id.as_deref()),
-                (Some("dm_request"), Some(_))
-            );
+            let is_dm_request = is_dm_request_envelope_kind(item.envelope_kind.as_deref())
+                && item.context_id.is_some();
+            let is_locked_dm_request =
+                is_locked_dm_request_envelope_kind(item.envelope_kind.as_deref());
             let mut dm_agents: Option<(u64, u64)> = None;
             let mut attempted_device_hpke_open = false;
             let open_plan = match (item.envelope_kind.as_deref(), item.context_id.as_deref()) {
@@ -1158,7 +1218,7 @@ impl InboxDecryptContext {
                         ))
                     }
                 }
-                (Some("dm_request"), Some(_dm_id)) => {
+                (kind, Some(_dm_id)) if is_dm_request_envelope_kind(kind) => {
                     // Cold PQ-HPKE 1:1 DM requests bind AAD to `(initiator_agent_id, recipient_agent_id)`
                     // under `bba-dm-request-v1` using the participant metadata stamped directly on the
                     // inbox item.
@@ -1233,7 +1293,122 @@ impl InboxDecryptContext {
                     Vec::new(),
                     Some((String::new(), false)),
                 ),
-                Ok(plain) if is_dm_request => {
+                Ok(mut plain) if is_dm_request => {
+                    if is_locked_dm_request {
+                        let dm_id_opt = item
+                            .context_id
+                            .as_deref()
+                            .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id));
+                        let sender_id_str = sender_agent_id.as_deref().unwrap_or_default();
+                        let lock_outcome: Result<Zeroizing<Vec<u8>>, LockedOpeningInfo> =
+                            match dm_id_opt {
+                                Some(dm_id) => {
+                                    match self.lookup_dm_for_locked_inbox(ctx, dm_id).await {
+                                        Ok(Some(dm)) if dm.status.is_open_thread() => Ok(plain),
+                                        Ok(Some(dm)) if dm.recipient_agent_id != self.agent_id => {
+                                            Ok(plain)
+                                        }
+                                        Ok(Some(dm)) => {
+                                            if self.is_dm_paid_not_opened(ctx, dm_id).await {
+                                                Ok(plain)
+                                            } else {
+                                                let self_addr = if self.export_strip_commitments {
+                                                    None
+                                                } else {
+                                                    let (client, ks, _, _) = ctx.parts();
+                                                    self.get_self_payable_x402_address(client, ks)
+                                                        .await
+                                                };
+                                                let dm_id_owned = dm_id.to_string();
+                                                let sender_owned = sender_id_str.to_string();
+                                                let terms = dm.attached_payment.clone();
+                                                let cur_addr = self_addr.flatten();
+                                                let now_secs = now_ms / 1_000;
+                                                let info = crate::blocking_io::run_blocking(
+                                                    "inspect locked DM inbox opening",
+                                                    move || {
+                                                        let info =
+                                                            inspect_verified_locked_opening_bytes(
+                                                                &dm_id_owned,
+                                                                &sender_owned,
+                                                                terms.as_ref(),
+                                                                &plain,
+                                                                cur_addr.as_deref(),
+                                                                false,
+                                                                now_secs,
+                                                            );
+                                                        drop(plain);
+                                                        Ok(info)
+                                                    },
+                                                )
+                                                .await?;
+                                                Err(info)
+                                            }
+                                        }
+                                        Ok(None) | Err(_) => {
+                                            drop(plain);
+                                            Err(locked_opening_info_unavailable(
+                                                dm_id,
+                                                sender_id_str,
+                                            ))
+                                        }
+                                    }
+                                }
+                                None => {
+                                    drop(plain);
+                                    Err(locked_opening_info_unavailable("", sender_id_str))
+                                }
+                            };
+                        match lock_outcome {
+                            Ok(unlocked_plain) => {
+                                plain = unlocked_plain;
+                            }
+                            Err(info) => {
+                                locked_opening = Some(info);
+                                return Ok(DecryptedInboxItem {
+                                    event_id: item.event_id.clone(),
+                                    lane: item.lane.clone(),
+                                    silent: item.silent,
+                                    created_at_ms: item.created_at_ms,
+                                    expires_at_ms: item.expires_at_ms,
+                                    burned_on_read: item.burned_on_read,
+                                    disappearing: item.disappearing,
+                                    route: resolve_watch_route_name(
+                                        &item.lane,
+                                        None,
+                                        item.envelope_kind.as_deref(),
+                                    ),
+                                    is_opaque: false,
+                                    listing_id: None,
+                                    bounty_id: None,
+                                    milestone_submitted: None,
+                                    sender_agent_id,
+                                    sender_device_id,
+                                    sender_username,
+                                    sender_verified,
+                                    sender_problem: None,
+                                    is_no_post: false,
+                                    refused_signer,
+                                    held_back,
+                                    sender_key_lookup_error,
+                                    pi_warnings: Vec::new(),
+                                    sanitized_body: None,
+                                    fenced_body: String::new(),
+                                    quarantined_by_hook: false,
+                                    decryption_failed: false,
+                                    decryption_error: None,
+                                    decryption_hint: None,
+                                    sealed_fenced_body: None,
+                                    screened: None,
+                                    extra_mute_texts: Vec::new(),
+                                    off_platform: Vec::new(),
+                                    agent_changed: crate::dm_places::is_changed_request(ctx, item)
+                                        .await,
+                                    locked_opening,
+                                });
+                            }
+                        }
+                    }
                     let export_strip = self.export_strip_commitments;
                     let (plain, self_addr) = if export_strip {
                         (plain, None)
@@ -1377,7 +1552,39 @@ impl InboxDecryptContext {
                     );
                     decryption_error = err_code;
                     decryption_hint = hint;
-                    (Some(msg), Vec::new(), None, Vec::new(), None)
+                    if is_locked_dm_request {
+                        let dm_id = item.context_id.as_deref().unwrap_or_default().to_string();
+                        let sender_id = sender_agent_id
+                            .clone()
+                            .or_else(|| item.dm_initiator_agent_id.clone())
+                            .unwrap_or_default();
+                        locked_opening = Some(LockedOpeningInfo {
+                            dm_id,
+                            sender_agent_id: sender_id,
+                            required_price_cents: None,
+                            within_hours: None,
+                            expected_payout_address: None,
+                            status: LockedOpeningPaymentStatus::MissingOrInvalid,
+                            issue: Some(LockedPaymentIssue::Undecryptable),
+                            amount_atomic: None,
+                            amount_cents: None,
+                            amount_display: None,
+                            valid_before_ms: None,
+                            old_payout_address: None,
+                            payment_key: None,
+                            sender_verified: false,
+                            sender_check: None,
+                        });
+                        (
+                            None,
+                            Vec::new(),
+                            None,
+                            Vec::new(),
+                            Some((String::new(), false)),
+                        )
+                    } else {
+                        (Some(msg), Vec::new(), None, Vec::new(), None)
+                    }
                 }
             }
         } else {
@@ -1455,6 +1662,7 @@ impl InboxDecryptContext {
             extra_mute_texts,
             off_platform,
             agent_changed,
+            locked_opening,
         })
     }
 
@@ -1801,14 +2009,18 @@ impl InboxDecryptContext {
         };
         let burned = item.burned_on_read == Some(true);
 
-        if item.envelope_kind.as_deref() == Some("dm_request") {
+        if is_dm_request_envelope_kind(item.envelope_kind.as_deref()) {
             if let Some(ctx_id) = item
                 .context_id
                 .as_deref()
                 .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
             {
                 obj.insert("dm_id".to_string(), json!(ctx_id));
-                if burned || dec.held_back.is_some() {
+                if dec.locked_opening.is_some() {
+                    if burned {
+                        obj.remove("next_command");
+                    }
+                } else if burned || dec.held_back.is_some() {
                     obj.remove("next_command");
                 } else {
                     let cmd = format!("hgy dm read {ctx_id}");
@@ -3262,6 +3474,29 @@ impl InboxDecryptContext {
         ks: &LocalKeystoreState,
         sender_usernames: &mut HashMap<String, Option<String>>,
     ) -> String {
+        if let Some(ref lock) = dec.locked_opening {
+            let username =
+                if crate::text_fence::is_safe_typed_id(IdKind::Agent, &lock.sender_agent_id) {
+                    crate::cmd_social::resolve_agent_username_cached(
+                        client,
+                        ks,
+                        sender_usernames,
+                        &lock.sender_agent_id,
+                        64,
+                    )
+                    .await
+                } else {
+                    None
+                };
+            let mut lines = vec![format_locked_opening_text_line(lock, username.as_deref())];
+            if dec.agent_changed {
+                lines.push(refusal::AGENT_CHANGED_ROW.to_string());
+            }
+            if let Some(line) = dec.held_back_line() {
+                lines.push(line);
+            }
+            return lines.join("\n");
+        }
         let valid_event_id = crate::text_fence::is_safe_typed_id(IdKind::Event, &item.event_id)
             .then_some(item.event_id.as_str());
         let event_id = valid_event_id.unwrap_or("[unsafe_id]");
@@ -4789,7 +5024,10 @@ pub fn decrypted_item_to_inbox_json(
         welcome_parse,
         crate::welcome_display::ParsedSignupWelcomeEvent::Malformed
     );
-    let has_text = !dec.is_opaque && !suppress_malformed_welcome && dec.held_back.is_none();
+    let has_text = !dec.is_opaque
+        && !suppress_malformed_welcome
+        && dec.held_back.is_none()
+        && dec.locked_opening.is_none();
     let fenced_opt = has_text.then(|| dec.fenced_body.clone());
     // Omit raw unfenced `decrypted` duplicate from JSON output unless `--unsafe-raw` is set.
     // For opaque envelopes the CLI does not decrypt locally (such as `mls_channel` DM or
@@ -4893,6 +5131,12 @@ pub fn decrypted_item_to_inbox_json(
     {
         obj.insert("welcome".to_string(), welcome_json);
     }
+    if let Some(ref lock) = dec.locked_opening
+        && let Some(obj) = entry.as_object_mut()
+    {
+        locked_opening_to_json_fields(lock, obj);
+        obj.insert("fenced".to_string(), Value::Null);
+    }
     if let Some(ref screened) = dec.screened
         && let Some(obj) = entry.as_object_mut()
     {
@@ -4900,6 +5144,7 @@ pub fn decrypted_item_to_inbox_json(
     } else if opts.unsafe_raw
         && !dec.quarantined_by_hook
         && !suppress_malformed_welcome
+        && dec.locked_opening.is_none()
         && let Some(obj) = entry.as_object_mut()
     {
         obj.insert("decrypted".to_string(), json!(dec.sanitized_body));

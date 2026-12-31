@@ -11,6 +11,11 @@ use crate::inbox_filter::InboxFilterEngine;
 use crate::key_check::signers::Signers;
 use crate::keystore::LocalKeystoreState;
 use crate::mls_chat::MlsChatTarget;
+use crate::paid_dm_lock::{
+    LockedOpeningInfo, LockedOpeningPaymentStatus, LockedPaymentIssue,
+    inspect_verified_locked_opening_bytes, is_dm_request_locked_for_receiver,
+    load_paid_not_opened_dm_ids, locked_opening_to_json_fields, push_locked_opening_text,
+};
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
 use crate::sender_statement::{
@@ -58,13 +63,23 @@ pub(crate) enum DmOpening {
     /// The sender's statement doesn't verify, or couldn't be checked now. Nothing of the text is
     /// shown.
     HeldBack(HeldBackDmOpening),
+    /// A paid-message opening that stays locked until its DM is opened or its wallet receipt is
+    /// saved (`design doc 43` §3). Never holds message text, `extra_fields`, or signatures.
+    Locked(Box<LockedOpeningInfo>),
 }
 
 impl DmOpening {
     pub(crate) fn as_shown(&self) -> Option<&RenderedDmOpening> {
         match self {
             Self::Shown(opening) => Some(opening),
-            Self::HeldBack(_) => None,
+            Self::HeldBack(_) | Self::Locked(_) => None,
+        }
+    }
+
+    pub(crate) fn as_locked(&self) -> Option<&LockedOpeningInfo> {
+        match self {
+            Self::Locked(info) => Some(info),
+            Self::Shown(_) | Self::HeldBack(_) => None,
         }
     }
 }
@@ -180,14 +195,17 @@ pub async fn open_dm_openings_batch_in_worker(
     .await
 }
 
-/// Verify the sender's statement, render off the Tokio async thread, apply discreet mutes, run
-/// `[post_decrypt]`, and frame an already-decrypted DM request opening.
+/// Verify the sender's statement, enforce any paid-message lock (`design doc 43` §3), render off
+/// the Tokio async thread, apply discreet mutes, run `[post_decrypt]`, and frame an
+/// already-decrypted DM request opening.
 ///
 /// The sender's statement is checked right after decryption. A text without a good one is held
-/// back before anything reads it, the filter and the owner's hook included.
+/// back before anything reads it, the filter and the owner's hook included. A locked paid message
+/// stops right after the sender check — returning strictly [`DmOpening::Locked`] with zero text,
+/// zero `extra_fields`, zero signature, and zero `[post_decrypt]` hook execution.
 #[allow(
     clippy::too_many_arguments,
-    reason = "finishes an opened DM request with keystore, hooks, mute engine, filter flags, self wallet address, and timestamp"
+    reason = "finishes an opened DM request with keystore, hooks, mute engine, filter flags, self wallet address, saved receipts, and timestamp"
 )]
 pub(crate) async fn finish_opened_dm_opening_with_wallet(
     ctx: &mut Ctx<'_>,
@@ -198,14 +216,42 @@ pub(crate) async fn finish_opened_dm_opening_with_wallet(
     filter_engine: Option<&InboxFilterEngine>,
     include_filtered: bool,
     self_payable_x402_address: Option<Option<String>>,
+    paid_not_opened_dm_ids: Option<&std::collections::BTreeSet<String>>,
     now_ms: u64,
 ) -> Result<Option<DmOpening>, CliError> {
+    let self_agent_id = ctx.ks.agent_id.as_deref().unwrap_or_default();
+    let has_saved_receipt = paid_not_opened_dm_ids.is_some_and(|set| set.contains(&dm.dm_id));
+    let locked_for_receiver =
+        is_dm_request_locked_for_receiver(dm, self_agent_id) && !has_saved_receipt;
+
     let Some(opened) = opened else {
+        if locked_for_receiver {
+            let terms = dm.attached_payment.as_ref();
+            return Ok(Some(DmOpening::Locked(Box::new(LockedOpeningInfo {
+                dm_id: dm.dm_id.clone(),
+                sender_agent_id: dm.initiator_agent_id.clone(),
+                required_price_cents: terms.map(|t| t.price_cents),
+                within_hours: terms.map(|t| t.within_hours),
+                expected_payout_address: terms
+                    .map(|t| t.payout_address.trim().to_ascii_lowercase()),
+                status: LockedOpeningPaymentStatus::MissingOrInvalid,
+                issue: Some(LockedPaymentIssue::Undecryptable),
+                amount_atomic: None,
+                amount_cents: None,
+                amount_display: None,
+                valid_before_ms: None,
+                old_payout_address: None,
+                payment_key: None,
+                sender_verified: false,
+                sender_check: None,
+            }))));
+        }
         return Ok(None);
     };
     let agents = (opened.initiator_agent_id, opened.recipient_agent_id);
     let check = opened.copy.check_sender(ctx, signers, dm, agents).await?;
     if !check.is_verified() {
+        drop(opened.plain);
         return Ok(Some(DmOpening::HeldBack(HeldBackDmOpening {
             dm_id: dm.dm_id.clone(),
             sender: agents.0,
@@ -213,6 +259,29 @@ pub(crate) async fn finish_opened_dm_opening_with_wallet(
             expires_at_ms: dm.expires_at_ms,
             check,
         })));
+    }
+    if locked_for_receiver {
+        let dm_id = dm.dm_id.clone();
+        let sender_agent_id = dm.initiator_agent_id.clone();
+        let terms = dm.attached_payment.clone();
+        let cur_addr = self_payable_x402_address.flatten();
+        let plain = opened.plain;
+        let now_secs = now_ms / 1_000;
+        let info = crate::blocking_io::run_blocking("inspect locked DM opening", move || {
+            let info = inspect_verified_locked_opening_bytes(
+                &dm_id,
+                &sender_agent_id,
+                terms.as_ref(),
+                &plain,
+                cur_addr.as_deref(),
+                false,
+                now_secs,
+            );
+            drop(plain);
+            Ok(info)
+        })
+        .await?;
+        return Ok(Some(DmOpening::Locked(Box::new(info))));
     }
     let fence_source = format!("{}:request", dm.dm_id);
     let rendered = render_dm_opening_in_worker(
@@ -283,15 +352,22 @@ pub(crate) async fn decrypt_and_render_dm_opening_with_wallet(
     self_payable_x402_address: Option<Option<&str>>,
     now_ms: u64,
 ) -> Result<Option<DmOpening>, CliError> {
-    let Some(item) = DmOpeningBatchItem::from_dm(dm, ctx.ks.device_id.as_deref()) else {
-        return Ok(None);
+    let self_agent_id = ctx.ks.agent_id.as_deref().unwrap_or_default();
+    let paid_not_opened_dm_ids = if is_dm_request_locked_for_receiver(dm, self_agent_id) {
+        Some(load_paid_not_opened_dm_ids(ctx).await.unwrap_or_default())
+    } else {
+        None
     };
-    let opened =
-        open_dm_openings_batch_in_worker(vec![Some(item)], &ctx.ks.device.hpke_private_key)
-            .await?
-            .into_iter()
-            .next()
-            .flatten();
+    let opened = match DmOpeningBatchItem::from_dm(dm, ctx.ks.device_id.as_deref()) {
+        Some(item) => {
+            open_dm_openings_batch_in_worker(vec![Some(item)], &ctx.ks.device.hpke_private_key)
+                .await?
+                .into_iter()
+                .next()
+                .flatten()
+        }
+        None => None,
+    };
     finish_opened_dm_opening_with_wallet(
         ctx,
         signers,
@@ -301,6 +377,7 @@ pub(crate) async fn decrypt_and_render_dm_opening_with_wallet(
         filter_engine,
         include_filtered,
         self_payable_x402_address.map(|opt| opt.map(str::to_string)),
+        paid_not_opened_dm_ids.as_ref(),
         now_ms,
     )
     .await
@@ -368,10 +445,11 @@ impl OwnDmCopy {
     }
 }
 
-/// Whether a shown opening text counts as read. One that a hook or a filter took out doesn't, and
-/// one whose sender has to be checked again.
+/// Whether a shown opening text counts as read. One that is locked, that a hook or a filter took
+/// out, or whose sender has to be checked again doesn't.
 pub(crate) fn opening_counts_as_read(opening: &Value) -> bool {
-    opening["quarantined"].as_bool() != Some(true)
+    opening["locked"].as_bool() != Some(true)
+        && opening["quarantined"].as_bool() != Some(true)
         && opening["filtered"].as_bool() != Some(true)
         && !json_stays_unread(opening)
 }
@@ -382,6 +460,7 @@ pub(crate) fn dm_opening_to_json(opening: &DmOpening) -> Value {
     let opening = match opening {
         DmOpening::Shown(opening) => opening,
         DmOpening::HeldBack(held) => return held_back_to_json(held),
+        DmOpening::Locked(info) => return locked_opening_to_dm_json(info),
     };
     let mut obj = serde_json::Map::new();
     obj.insert("kind".into(), json!("dm_request"));
@@ -401,6 +480,16 @@ pub(crate) fn dm_opening_to_json(opening: &DmOpening) -> Value {
         obj.insert("filtered".into(), json!(true));
         obj.insert("filter_reason".into(), json!(reason));
     }
+    Value::Object(obj)
+}
+
+fn locked_opening_to_dm_json(info: &LockedOpeningInfo) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("kind".into(), json!("dm_request"));
+    obj.insert("dm_id".into(), json!(info.dm_id));
+    obj.insert("sender_agent_id".into(), json!(info.sender_agent_id));
+    obj.insert("sender_verified".into(), json!(info.sender_verified));
+    locked_opening_to_json_fields(info, &mut obj);
     Value::Object(obj)
 }
 
@@ -476,6 +565,10 @@ pub(crate) fn push_dm_opening_text(
             h.lit("]");
         }
         h.finish();
+    }
+    if opening["locked"].as_bool() == Some(true) {
+        crate::paid_dm_lock::push_locked_opening_json_text(out, opening, usernames);
+        return;
     }
     push_held_back_line(
         out,
@@ -809,7 +902,10 @@ pub(crate) async fn render_pending_dm_read(
         } else {
             let mut text_out = TextOutputBuilder::new(opts.unsafe_raw);
             let shown = rendered_opening.as_ref().and_then(DmOpening::as_shown);
-            if let (Some(op), Some(shown)) = (opening.as_ref(), shown) {
+            let locked = rendered_opening.as_ref().and_then(DmOpening::as_locked);
+            if let Some(info) = locked {
+                push_locked_opening_text(&mut text_out, info, &usernames);
+            } else if let (Some(op), Some(shown)) = (opening.as_ref(), shown) {
                 push_dm_opening_screened_text(
                     &mut text_out,
                     op,

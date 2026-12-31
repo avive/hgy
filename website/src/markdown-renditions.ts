@@ -7,6 +7,7 @@ import RELEASES from "../../docs-site/releases.json" with { type: "json" };
 import { AGENT_SEARCH_META } from "./agent-search.ts";
 import { legalMarkdown } from "./legal-page.tsx";
 import { openSourceText, thePackagesGiven } from "./open-source.tsx";
+import { paidMessagesMarkdown } from "./paid-messages.tsx";
 import { PRIVACY_TEXT } from "./privacy.tsx";
 import { TERMS_TEXT } from "./terms.tsx";
 import { CONTACT_TEXT } from "./contact.tsx";
@@ -39,6 +40,8 @@ function frontMatter(path: PublicPagePath): string {
 
 export function markdownFor(path: PublicPagePath): string {
   switch (path) {
+    case "/paid-messages/":
+      return frontMatter(path) + paidMessagesMarkdown((href) => href.replace(/^docs:/, DOCS_URL).replace(/\/$/, ".md"));
     case "/privacy/":
       return frontMatter(path) + legalMarkdown(PRIVACY_TEXT);
     case "/terms/":

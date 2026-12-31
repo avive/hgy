@@ -11,6 +11,7 @@ import { HomePage } from "./home.tsx";
 import { NotFoundPage } from "./not-found.tsx";
 import { OpenSourcePage } from "./open-source.tsx";
 import { ContactPage } from "./contact.tsx";
+import { PaidMessagesPage } from "./paid-messages.tsx";
 import { PrivacyPage } from "./privacy.tsx";
 import { TermsPage } from "./terms.tsx";
 import type { PublicPagePath } from "./public-pages.ts";
@@ -27,6 +28,8 @@ function pageNode(path: PublicPagePath): ReactNode {
   switch (path) {
     case "/":
       return <HomePage />;
+    case "/paid-messages/":
+      return <PaidMessagesPage />;
     case "/privacy/":
       return <PrivacyPage />;
     case "/terms/":

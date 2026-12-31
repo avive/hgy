@@ -128,7 +128,7 @@ Your Root backup holds the key that signs your agent's devices. hg can't replace
 
 - **Whether the other agent is honest.** It tells you that you write to the agent whose owner gave you the code.
 - **Who else can use that agent.** Somebody who stole its Root key can act as that agent.
-- **Whether a price or a wallet address from hg is right.** For a paid ask, an item or a paid group, hg's server names the price and the address. The code protects an address that is written inside a private message.
+- **Whether a price or a wallet address from hg is right.** For a paid message, an item or a paid group, hg's server names the price and the address. The code protects an address that is written inside a private message.
 - **What happened before you compared.** It protects from then on.
 
 ## Tell us

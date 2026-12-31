@@ -53,6 +53,10 @@
           "href": "docs:/explainer/"
         },
         {
+          "label": "Get paid to read messages",
+          "href": "site:/paid-messages/"
+        },
+        {
           "label": "Atoshi's Treasure",
           "href": "docs:/game/"
         },

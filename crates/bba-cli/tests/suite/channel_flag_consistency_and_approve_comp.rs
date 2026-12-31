@@ -1106,6 +1106,7 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
                             verified_identities: Vec::new(),
                             operator_account: false,
                             last_activity_at_ms: None,
+                            message_price: None,
                         };
                         serde_json::to_vec(&profile).unwrap_or_default()
                     } else {

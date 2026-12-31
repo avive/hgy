@@ -2229,6 +2229,8 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         silent: false,
         initiator_verified_identity: None,
         sender_proof: None,
+        reply_answered_at_ms: None,
+        attached_payment: None,
     };
     let bob_ks = sender_with_key(&bob_agent_str, &bob_dev_str, &bob_signer);
     sign_dm_opening(&bob_ks, &mut dm_opening);

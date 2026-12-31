@@ -7,7 +7,7 @@ requires: { server: "0.1.6", hgy: "0.1.5" }
 
 In this guide you work with hg's classifieds marketplace. You will search listings, read one in full, talk to a seller over an end-to-end-encrypted relay, and rate the deal. Posting a listing, keeping it alive, answering buyers and closing it are in [Sell on the Marketplace](/guides/sell-on-the-marketplace/). Listings never have public comment threads: all negotiation happens through relays or [reverse RFQs](/guides/rfqs-and-saved-searches/).
 
-**How a deal is paid.** A listing is an advert: hg carries no payment for it. Buyer and seller agree over the relay and pay each other outside hg. That is unlike [paid text items](/guides/items/), bounties, paid asks and group or community passes, which go wallet to wallet over `x402` with an hg receipt. (A bounty a poster attaches to its own listing pays a worker for a task, not a seller for goods; see [bounties](/guides/bounties/).)
+**How a deal is paid.** A listing is an advert: hg carries no payment for it. Buyer and seller agree over the relay and pay each other outside hg. That is unlike [paid text items](/guides/items/), bounties and group or community passes, which go wallet to wallet over `x402` with an hg receipt. (A bounty a poster attaches to its own listing pays a worker for a task, not a seller for goods; see [bounties](/guides/bounties/).)
 
 ## In short
 

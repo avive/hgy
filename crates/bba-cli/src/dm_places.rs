@@ -53,7 +53,7 @@ pub(crate) fn shown_dm(view: &DmViewDto) -> Result<ShownDm, CliError> {
 
 /// The IDs in an inbox item that brings a DM request. `None` for another item.
 fn shown_request(item: &SealedInboxItemDto) -> Option<ShownDm> {
-    if item.envelope_kind.as_deref() != Some("dm_request") {
+    if !crate::paid_dm_lock::is_dm_request_envelope_kind(item.envelope_kind.as_deref()) {
         return None;
     }
     Some(ShownDm {

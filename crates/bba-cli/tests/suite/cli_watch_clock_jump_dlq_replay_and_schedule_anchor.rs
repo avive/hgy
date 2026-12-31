@@ -1529,6 +1529,8 @@ async fn cli_dm_schedule_delayed_response_anchors_date_at_header_arrival()
             silent: false,
             initiator_verified_identity: None,
             sender_proof: None,
+            reply_answered_at_ms: None,
+            attached_payment: None,
         }],
         next_cursor: None,
     })?;

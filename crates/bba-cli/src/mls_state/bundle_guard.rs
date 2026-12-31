@@ -25,6 +25,7 @@ use crate::hooks_config::{
 };
 use crate::hooks_runtime::load_hooks_config_for_read_opts;
 use crate::hooks_state::{normalize_origin_key, with_private_file_lock};
+use crate::paid_dm_drafts::PAID_DM_DRAFTS_FILENAME;
 use bba_crypto::{
     InboxRecoveryKeyCache, SealedKeystore, open_mls_state, open_watch_dlq_copy_cached,
 };
@@ -409,6 +410,10 @@ pub(crate) fn verify_unified_home_layout(
         (
             "spend-ledger.json",
             PathIdentity::resolve(&home_dir.join("spend-ledger.json"))?,
+        ),
+        (
+            PAID_DM_DRAFTS_FILENAME,
+            PathIdentity::resolve(&home_dir.join(PAID_DM_DRAFTS_FILENAME))?,
         ),
         (
             "server-versions.json",

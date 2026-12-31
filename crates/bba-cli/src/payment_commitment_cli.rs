@@ -8,9 +8,10 @@ use crate::hooks_state::{PrePayDispatchGuard, PrePayLedgerReceipt};
 use crate::keystore::LocalKeystoreState;
 use crate::{GlobalOpts, bad_input};
 use bba_proto::{
-    BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_CHAIN_ID, ErrorCode, MAX_MLS_METADATA_INPUT_BYTES,
-    MlsMetadataValue, MlsPayloadError, PAYMENT_COMMITMENT_ATOMIC_PER_CENT, PAYMENT_COMMITMENT_TYPE,
-    PaymentCommitment, PublicAgentProfileDto, eip712_domain_for_payment_network,
+    BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_CHAIN_ID, ErrorCode, ErrorDetailsDto,
+    MAX_MLS_METADATA_INPUT_BYTES, MlsMetadataValue, MlsPayloadError,
+    PAYMENT_COMMITMENT_ATOMIC_PER_CENT, PAYMENT_COMMITMENT_TYPE, PaymentCommitment,
+    PaymentCommitmentReason, PublicAgentProfileDto, eip712_domain_for_payment_network,
     encode_metadata_entries_compact_json, parse_mls_metadata_object_for_send,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
@@ -104,32 +105,72 @@ fn read_bounded_stdin_utf8(
         .map_err(|_| bad_input(format!("{flag_label} stdin input must be valid UTF-8")))
 }
 
-fn read_bounded_regular_utf8(
+fn looks_like_inline_signature_or_json(raw_arg: &str) -> bool {
+    let trimmed = raw_arg.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with('{')
+        || trimmed.starts_with('"')
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+    {
+        return true;
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') {
+        return false;
+    }
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        && hex.len() >= 2
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return true;
+    }
+    trimmed.len() >= 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn read_bounded_regular_utf8_inner(
     path: &Path,
     flag_label: &str,
     max_bytes: usize,
+    redact_path: bool,
 ) -> Result<Zeroizing<String>, CliError> {
+    let subject = if redact_path {
+        format!("{flag_label} file")
+    } else {
+        format!("{flag_label} `{}`", path.display())
+    };
+    let with_redacted_hint = |err: CliError| {
+        if redact_path {
+            err.with_hint(format!(
+                "{flag_label} takes a regular file path or `-` (stdin), never an inline signature or JSON value"
+            ))
+        } else {
+            err
+        }
+    };
+
     let lmeta = std::fs::symlink_metadata(path).map_err(|e| {
-        CliError::local(
+        with_redacted_hint(CliError::local(
             ErrorCode::InvalidInput,
-            format!("stat {flag_label} `{}`: {e}", path.display()),
-        )
+            format!("stat {subject}: {e}"),
+        ))
     })?;
     if lmeta.file_type().is_symlink() || !lmeta.file_type().is_file() {
-        return Err(bad_input(format!(
-            "{flag_label} `{}` must be a regular non-symlink file",
-            path.display()
-        )));
+        return Err(with_redacted_hint(bad_input(format!(
+            "{subject} must be a regular non-symlink file"
+        ))));
     }
     if lmeta.len() > max_bytes as u64 {
-        return Err(CliError::local(
+        return Err(with_redacted_hint(CliError::local(
             ErrorCode::PayloadTooLarge,
             format!(
-                "{flag_label} `{}` size {} bytes exceeds maximum of {max_bytes} bytes",
-                path.display(),
+                "{subject} size {} bytes exceeds maximum of {max_bytes} bytes",
                 lmeta.len()
             ),
-        ));
+        )));
     }
 
     let mut open_opts = std::fs::OpenOptions::new();
@@ -140,74 +181,64 @@ fn read_bounded_regular_utf8(
         open_opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let file = open_opts.open(path).map_err(|e| {
-        CliError::local(
+        with_redacted_hint(CliError::local(
             ErrorCode::InvalidInput,
-            format!("open {flag_label} `{}`: {e}", path.display()),
-        )
+            format!("open {subject}: {e}"),
+        ))
     })?;
     let fmeta = file.metadata().map_err(|e| {
-        CliError::local(
+        with_redacted_hint(CliError::local(
             ErrorCode::InvalidInput,
-            format!("fstat {flag_label} `{}`: {e}", path.display()),
-        )
+            format!("fstat {subject}: {e}"),
+        ))
     })?;
     if !fmeta.is_file() {
-        return Err(bad_input(format!(
-            "{flag_label} `{}` must be a regular non-symlink file",
-            path.display()
-        )));
+        return Err(with_redacted_hint(bad_input(format!(
+            "{subject} must be a regular non-symlink file"
+        ))));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
         if lmeta.dev() != fmeta.dev() || lmeta.ino() != fmeta.ino() {
-            return Err(bad_input(format!(
-                "{flag_label} `{}` changed while opening",
-                path.display()
-            )));
+            return Err(with_redacted_hint(bad_input(format!(
+                "{subject} changed while opening"
+            ))));
         }
     }
     if fmeta.len() > max_bytes as u64 {
-        return Err(CliError::local(
+        return Err(with_redacted_hint(CliError::local(
             ErrorCode::PayloadTooLarge,
             format!(
-                "{flag_label} `{}` size {} bytes exceeds maximum of {max_bytes} bytes",
-                path.display(),
+                "{subject} size {} bytes exceeds maximum of {max_bytes} bytes",
                 fmeta.len()
             ),
-        ));
+        )));
     }
 
     let mut buf = Zeroizing::new(Vec::new());
     let limit = (max_bytes as u64).saturating_add(1);
     file.take(limit).read_to_end(&mut buf).map_err(|e| {
-        CliError::local(
+        with_redacted_hint(CliError::local(
             ErrorCode::InvalidInput,
-            format!("read {flag_label} `{}`: {e}", path.display()),
-        )
+            format!("read {subject}: {e}"),
+        ))
     })?;
     if buf.len() > max_bytes {
-        return Err(CliError::local(
+        return Err(with_redacted_hint(CliError::local(
             ErrorCode::PayloadTooLarge,
-            format!(
-                "{flag_label} `{}` exceeds maximum of {max_bytes} bytes",
-                path.display()
-            ),
-        ));
-    }
-    if buf.iter().all(|b| b.is_ascii_whitespace()) {
-        return Err(bad_input(format!(
-            "{flag_label} `{}` must not be empty",
-            path.display()
+            format!("{subject} exceeds maximum of {max_bytes} bytes"),
         )));
     }
+    if buf.iter().all(|b| b.is_ascii_whitespace()) {
+        return Err(with_redacted_hint(bad_input(format!(
+            "{subject} must not be empty"
+        ))));
+    }
     let bytes = std::mem::take(&mut *buf);
-    String::from_utf8(bytes).map(Zeroizing::new).map_err(|_| {
-        bad_input(format!(
-            "{flag_label} `{}` must be valid UTF-8",
-            path.display()
-        ))
-    })
+    String::from_utf8(bytes)
+        .map(Zeroizing::new)
+        .map_err(|_| with_redacted_hint(bad_input(format!("{subject} must be valid UTF-8"))))
 }
 
 /// Read an explicit `<file|->` argument enforcing `<= max_bytes`, single-stdin `-` tracking, and
@@ -222,7 +253,33 @@ pub fn read_bounded_arg_file_or_stdin(
         read_bounded_stdin_utf8(flag_label, max_bytes)
     } else {
         let expanded = crate::expand_user_path(raw_arg);
-        read_bounded_regular_utf8(&expanded, flag_label, max_bytes)
+        read_bounded_regular_utf8_inner(&expanded, flag_label, max_bytes, false)
+    }
+}
+
+/// Read a signature-bearing `<file|->` argument (`--payment-commitment`, `--signature`) while
+/// refusing inline signatures/JSON before any filesystem syscall and omitting the raw argument
+/// from every error message so a pasted spendable signature never appears in stdout, stderr, or
+/// saved error sidecars.
+pub fn read_bounded_secret_arg_file_or_stdin(
+    flag_label: &'static str,
+    raw_arg: &str,
+    stdin_tracker: &mut StdinSourceTracker,
+    max_bytes: usize,
+) -> Result<Zeroizing<String>, CliError> {
+    if raw_arg != "-" && looks_like_inline_signature_or_json(raw_arg) {
+        return Err(bad_input(format!(
+            "{flag_label} takes a file path or `-` (stdin), never an inline signature or JSON value"
+        ))
+        .with_hint(format!(
+            "save the value to a file and pass `{flag_label} <file>`, or pipe it via `{flag_label} -`"
+        )));
+    }
+    if stdin_tracker.claim_if_stdin(flag_label, raw_arg)? {
+        read_bounded_stdin_utf8(flag_label, max_bytes)
+    } else {
+        let expanded = crate::expand_user_path(raw_arg);
+        read_bounded_regular_utf8_inner(&expanded, flag_label, max_bytes, true)
     }
 }
 
@@ -702,6 +759,27 @@ fn parse_commitment_direct(root: &Map<String, Value>) -> Result<PaymentCommitmen
     })
 }
 
+/// Map a [`PaymentCommitmentReason`] to an exit-2 `INVALID_INPUT` [`CliError`] without echoing
+/// any raw signature bytes. `WalletNotCreated` carries `details.reason = "wallet_not_created"`
+/// and hint `"wallet_not_created"` so agents know to deploy/use the smart wallet on Base once
+/// before signing again.
+pub(crate) fn payment_commitment_reason_to_cli_error(reason: PaymentCommitmentReason) -> CliError {
+    match reason {
+        PaymentCommitmentReason::WalletNotCreated => {
+            let mut err = bad_input(
+                "this smart wallet does not exist on Base yet (`wallet_not_created`): use the wallet once on Base first, then sign again",
+            )
+            .with_hint(reason.as_str());
+            err.body = err
+                .body
+                .with_details(ErrorDetailsDto::reason(reason.as_str()));
+            err
+        }
+        other => bad_input(format!("invalid payment commitment: {}", other.as_str()))
+            .with_hint(format!("commitment_{}", other.as_str())),
+    }
+}
+
 /// Load and structurally validate `--payment-commitment <file|->` across all 3 supported JSON
 /// formats (`commitments terms`, direct `PaymentCommitment`, or `x402` v2 payment payload),
 /// returning a lowercase hex-normalized [`PaymentCommitment`] with zero signature exposure in errors.
@@ -709,7 +787,7 @@ pub fn load_payment_commitment_arg(
     raw_arg: &str,
     stdin_tracker: &mut StdinSourceTracker,
 ) -> Result<PaymentCommitment, CliError> {
-    let raw_text = read_bounded_arg_file_or_stdin(
+    let raw_text = read_bounded_secret_arg_file_or_stdin(
         "--payment-commitment",
         raw_arg,
         stdin_tracker,
@@ -739,12 +817,41 @@ pub fn load_payment_commitment_arg(
     } else {
         parse_commitment_direct(root)?
     };
-    let validated = raw_pc.validate().map_err(|reason| {
-        bad_input(format!("invalid payment commitment: {}", reason.as_str()))
-            .with_hint(format!("commitment_{}", reason.as_str()))
-    })?;
+    let validated_res = raw_pc.validate();
     zeroize::Zeroize::zeroize(&mut raw_pc);
-    Ok(validated)
+    validated_res.map_err(payment_commitment_reason_to_cli_error)
+}
+
+/// Load and screen optional `--fields <file|->` and `--payment-commitment <file|->` off async
+/// worker threads while sharing one [`StdinSourceTracker`] and wrapping the loaded
+/// [`PaymentCommitment`] in [`Zeroizing`].
+pub(crate) async fn load_fields_and_commitment_async(
+    fields_arg: Option<String>,
+    payment_commitment_arg: Option<String>,
+) -> Result<
+    (
+        Option<OutboundMetadataFields>,
+        Option<Zeroizing<PaymentCommitment>>,
+    ),
+    CliError,
+> {
+    if fields_arg.is_none() && payment_commitment_arg.is_none() {
+        return Ok((None, None));
+    }
+    crate::blocking_io::run_blocking("read fields and payment commitment", move || {
+        let mut stdin_tracker = StdinSourceTracker::default();
+        let extra_fields = fields_arg
+            .as_deref()
+            .map(|arg| parse_and_screen_fields_arg(arg, &mut stdin_tracker))
+            .transpose()?;
+        let payment_commitment = payment_commitment_arg
+            .as_deref()
+            .map(|arg| load_payment_commitment_arg(arg, &mut stdin_tracker))
+            .transpose()?
+            .map(Zeroizing::new);
+        Ok((extra_fields, payment_commitment))
+    })
+    .await
 }
 
 /// Carrier constraints governing maximum `valid_before` horizon and expected price.

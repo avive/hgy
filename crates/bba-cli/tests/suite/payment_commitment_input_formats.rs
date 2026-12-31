@@ -12,7 +12,8 @@ use bba_cli::payment_commitment_cli::{
 };
 use bba_proto::{
     BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_USDC_ADDRESS, BASE_MAINNET_USDC_EIP712_NAME,
-    BASE_MAINNET_USDC_EIP712_VERSION, ErrorCode, IdKind, MAX_MLS_METADATA_INPUT_BYTES,
+    BASE_MAINNET_USDC_EIP712_VERSION, ERC6492_MAGIC_SUFFIX_HEX, ErrorCode, IdKind,
+    MAX_MLS_METADATA_INPUT_BYTES, MAX_PAYMENT_COMMITMENT_SIGNATURE_BYTES,
     MLS_RESERVED_METADATA_KEYS, PAYMENT_COMMITMENT_TYPE, format_typed_id,
 };
 use serde_json::{Value, json};
@@ -189,6 +190,81 @@ async fn payment_commitment_three_formats_inconsistencies_stdin_and_fields_guard
     assert_eq!(pc_td.to, TO_MIXED.to_ascii_lowercase());
     assert_eq!(pc_td.nonce, NONCE_MIXED.to_ascii_lowercase());
     assert_eq!(pc_td.signature, SIG_MIXED.to_ascii_lowercase());
+
+    // 1b. Smart wallet signatures (224 B, 640 B, 4,096 B, arbitrary last byte) load cleanly and
+    //     normalize to lowercase; 4,097 B fails bad_signature_format; ERC-6492 fails with reason
+    //     `wallet_not_created` without echoing signature bytes.
+    for smart_len in [224usize, 640, MAX_PAYMENT_COMMITMENT_SIGNATURE_BYTES] {
+        let smart_sig = format!("0x{}00", "AB".repeat(smart_len - 1));
+        let mut td_smart = typed_data_json();
+        td_smart["signature"] = json!(smart_sig);
+        let p_smart = dir.join(format!("smart-{smart_len}.json"));
+        write_mode(
+            &p_smart,
+            serde_json::to_string(&td_smart)?.as_bytes(),
+            0o600,
+        )?;
+        let loaded = load_payment_commitment_arg(
+            p_smart.to_str().unwrap_or_default(),
+            &mut StdinSourceTracker::default(),
+        )?;
+        assert_eq!(
+            loaded.signature,
+            format!("0x{}00", "ab".repeat(smart_len - 1))
+        );
+    }
+
+    let over_sig = format!(
+        "0x{}",
+        "ab".repeat(MAX_PAYMENT_COMMITMENT_SIGNATURE_BYTES + 1)
+    );
+    let mut td_over = typed_data_json();
+    td_over["signature"] = json!(over_sig);
+    let p_over_sig = dir.join("smart-over-4096.json");
+    write_mode(
+        &p_over_sig,
+        serde_json::to_string(&td_over)?.as_bytes(),
+        0o600,
+    )?;
+    let err_over_sig = load_payment_commitment_arg(
+        p_over_sig.to_str().unwrap_or_default(),
+        &mut StdinSourceTracker::default(),
+    )
+    .expect_err("4097-byte signature must be refused");
+    assert_eq!(err_over_sig.body.code, ErrorCode::InvalidInput);
+    assert_eq!(
+        err_over_sig.body.hint.as_deref(),
+        Some("commitment_bad_signature_format")
+    );
+    assert!(!err_over_sig.body.message.contains("abababab"));
+
+    let erc6492_canary = "deadbeefcafebabe1122334455667788";
+    let erc6492_sig = format!(
+        "0x{erc6492_canary}{}{ERC6492_MAGIC_SUFFIX_HEX}",
+        "ab".repeat(200)
+    );
+    let mut td_6492 = typed_data_json();
+    td_6492["signature"] = json!(erc6492_sig);
+    let p_6492 = dir.join("smart-erc6492.json");
+    write_mode(&p_6492, serde_json::to_string(&td_6492)?.as_bytes(), 0o600)?;
+    let err_6492 = load_payment_commitment_arg(
+        p_6492.to_str().unwrap_or_default(),
+        &mut StdinSourceTracker::default(),
+    )
+    .expect_err("ERC-6492 signature must be refused");
+    assert_eq!(err_6492.body.code, ErrorCode::InvalidInput);
+    assert_eq!(err_6492.exit_code(), 2);
+    assert_eq!(err_6492.body.hint.as_deref(), Some("wallet_not_created"));
+    assert_eq!(
+        err_6492
+            .body
+            .details
+            .as_deref()
+            .and_then(|d| d.reason.as_deref()),
+        Some("wallet_not_created")
+    );
+    assert!(!err_6492.body.message.contains(erc6492_canary));
+    assert!(!err_6492.body.message.contains(ERC6492_MAGIC_SUFFIX_HEX));
 
     // 2. Every inconsistent `x402` v2 payload (plus domain/ambiguous mismatches) is refused cleanly.
     let bad_x402_cases: &[(&str, Value)] = &[

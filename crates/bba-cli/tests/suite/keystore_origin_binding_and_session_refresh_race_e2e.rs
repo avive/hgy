@@ -137,6 +137,7 @@ async fn cross_origin_delete_cancel_social_edges_and_item_ls_refuse_locally_with
                     verified_identities: Vec::new(),
                     operator_account: false,
                     last_activity_at_ms: None,
+                    message_price: None,
                 };
                 (200, serde_json::to_vec(&prof).unwrap_or_default())
             } else if req.method == "GET"

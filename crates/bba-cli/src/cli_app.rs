@@ -7098,6 +7098,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     let mut no_filter = false;
     let mut show_muted = false;
     let mut unread = false;
+    let mut paid = false;
+    let mut all = false;
     let mut wait_secs: Option<u64> = None;
     let mut max_groups: Option<usize> = None;
     let mut ack_flag = false;
@@ -7155,6 +7157,14 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 saw_inbox_flag = true;
                 unread = true;
             }
+            CmdArgRef::Long("paid") => {
+                saw_inbox_flag = true;
+                paid = true;
+            }
+            CmdArgRef::Long("all") => {
+                saw_inbox_flag = true;
+                all = true;
+            }
             CmdArgRef::Long("wait") => {
                 saw_inbox_flag = true;
                 wait_secs = Some(crate::cmd_inbox_unread::parse_wait_secs_flag(&next_str(
@@ -7191,6 +7201,34 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         }
     }
     if unread {
+        if all && !paid {
+            return Err(bad_input("--all requires `--unread --paid`").with_hint(
+                "run `hgy inbox --unread --paid --all` to include expired and invalid locked messages",
+            ));
+        }
+        if paid {
+            if lane.is_some()
+                || since.is_some()
+                || limit.is_set()
+                || run_hooks
+                || show_muted
+                || through.is_some()
+                || ack_flag
+                || wait_secs.is_some()
+                || max_groups.is_some()
+                || include_filtered
+                || no_filter
+                || include_silent
+            {
+                return Err(bad_input(
+                    "`--unread --paid` only accepts `--all` (plus global flags)",
+                )
+                .with_hint(
+                    "run `hgy inbox --unread --paid` or `hgy inbox --unread --paid --all`",
+                ));
+            }
+            return crate::cmd_inbox_unread::paid::run_inbox_unread_paid(opts, all).await;
+        }
         if lane.is_some()
             || since.is_some()
             || limit.is_set()
@@ -7251,6 +7289,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             || include_filtered
             || no_filter
             || show_muted
+            || paid
+            || all
             || wait_secs.is_some()
             || max_groups.is_some()
             || include_silent
@@ -7276,6 +7316,16 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             &crate::cmd_inbox_unread::InboxAckArgs { target, through },
         )
         .await;
+    }
+    if paid || all {
+        if all && !paid {
+            return Err(bad_input("--all requires `--unread --paid`").with_hint(
+                "run `hgy inbox --unread --paid --all` to include expired and invalid locked messages",
+            ));
+        }
+        return Err(bad_input("--paid requires `--unread`").with_hint(
+            "run `hgy inbox --unread --paid` (or add `--all` to include expired and invalid locked messages)",
+        ));
     }
     if wait_secs.is_some() || max_groups.is_some() || include_silent {
         return Err(
@@ -8860,7 +8910,9 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                             false,
                             InboxMlsHookMeta::empty(),
                         ))
-                    } else if item.envelope_kind.as_deref() == Some("dm_request") {
+                    } else if crate::paid_dm_lock::is_dm_request_envelope_kind(
+                        item.envelope_kind.as_deref(),
+                    ) {
                         let (client, ks, _, _) = ctx.parts();
                         let text = InboxDecryptContext::format_dm_request_inbox_text(
                             item,
@@ -8875,7 +8927,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                             None,
                             !dec.quarantined_by_hook
                                 && !dec.decryption_failed
-                                && !dec.stays_unread(),
+                                && !dec.stays_unread()
+                                && dec.locked_opening.is_none(),
                             InboxMlsHookMeta::empty(),
                         ))
                     } else {

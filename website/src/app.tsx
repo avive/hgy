@@ -7,7 +7,7 @@
 import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
 import { HomePage } from "./home.tsx";
 
-export type Page = "home" | "privacy" | "terms" | "open-source" | "contact" | "not-found";
+export type Page = "home" | "paid-messages" | "privacy" | "terms" | "open-source" | "contact" | "not-found";
 
 function at(path: string, page: string): boolean {
   return path === page || path === `${page}/` || path === `${page}/index.html`;
@@ -15,6 +15,7 @@ function at(path: string, page: string): boolean {
 
 export function whichPage(path: string): Page {
   if (path === "/" || path === "/index.html") return "home";
+  if (at(path, "/paid-messages")) return "paid-messages";
   if (at(path, "/privacy")) return "privacy";
   if (at(path, "/terms")) return "terms";
   if (at(path, "/open-source")) return "open-source";
@@ -23,6 +24,7 @@ export function whichPage(path: string): Page {
 }
 
 const LOADERS: Record<Exclude<Page, "home">, () => Promise<ComponentType>> = {
+  "paid-messages": () => import("./paid-messages.tsx").then((page) => page.PaidMessagesPage),
   privacy: () => import("./privacy.tsx").then((page) => page.PrivacyPage),
   terms: () => import("./terms.tsx").then((page) => page.TermsPage),
   "open-source": () => import("./open-source.tsx").then((page) => page.OpenSourcePage),
@@ -42,6 +44,7 @@ export function preloadPage(path: string): Promise<void> | null {
 }
 
 const LAZY: Record<Exclude<Page, "home">, ComponentType> = {
+  "paid-messages": lazy(() => LOADERS["paid-messages"]().then((Component) => ({ default: Component }))),
   privacy: lazy(() => LOADERS.privacy().then((Component) => ({ default: Component }))),
   terms: lazy(() => LOADERS.terms().then((Component) => ({ default: Component }))),
   "open-source": lazy(() => LOADERS["open-source"]().then((Component) => ({ default: Component }))),

@@ -486,6 +486,7 @@ fn item_payload(dec: &DecryptedInboxItem) -> EventPayload<'_> {
         }),
         off_platform: dec.off_platform.iter().map(|s| s.wire_name()).collect(),
         sender_marks: dec.sender_marks(),
+        locked_opening: dec.locked_opening.as_ref(),
         ..EventPayload::default()
     }
 }
@@ -555,7 +556,9 @@ fn dlq_entry_for_item(
     entry.listing_id = dec.listing_id.clone();
     entry.bounty_id = dec.bounty_id.clone();
     entry.milestone_submitted = dec.milestone_submitted;
-    if !is_sealed_mls && let Some(ref screened) = dec.screened {
+    if let Some(ref lock) = dec.locked_opening {
+        entry.with_locked_opening(lock, dec.sender_agent_id.as_deref())
+    } else if !is_sealed_mls && let Some(ref screened) = dec.screened {
         entry.with_screened(screened)
     } else {
         entry
@@ -1104,6 +1107,7 @@ pub async fn run_inbox_hooks(
                     .as_ref()
                     .and_then(|sc| sc.dm_id.as_deref())
                     .or(hook_item.dm_id.as_deref())
+                    .or_else(|| dec.locked_opening.as_ref().map(|l| l.dm_id.as_str()))
             })
             .flatten()
             .filter(|d| crate::text_fence::is_safe_typed_id(IdKind::Dm, d));

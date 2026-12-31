@@ -35,6 +35,7 @@ mod mls_wire_large_group_staged_commit_and_credential_binding;
 mod multi_device_personal_state_envelope;
 mod named_feeds_sealed_vector;
 mod paid_items_crypto_and_signing_v2;
+mod paid_messages_canonical_signing_vectors;
 mod pq_hpke_oneshot_and_ephemeral_inbox_sealing;
 mod pq_mls_channel_kick_rotation_and_living_doc_rollback;
 mod pq_tls_13_client_and_server_handshake;

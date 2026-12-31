@@ -661,6 +661,26 @@ fn run_bundle_pack_blocking(
         );
     }
 
+    let live_paid_dm_drafts = crate::paid_dm_drafts::count_live_paid_dm_drafts_for_pack_notice(
+        &mls_state_path,
+        pass,
+        &enrolled.agent_id,
+        &enrolled.device_id,
+        &enrolled.trusted_origin,
+        now_ms,
+    );
+    if live_paid_dm_drafts > 0 {
+        let msg = if live_paid_dm_drafts == 1 {
+            "1 paid-message draft stays on this computer and is not included in the state bundle"
+                .to_string()
+        } else {
+            format!(
+                "{live_paid_dm_drafts} paid-message drafts stay on this computer and are not included in the state bundle"
+            )
+        };
+        emit_bundle_warning(opts, &msg, Some("paid_dm_drafts_not_in_bundle"));
+    }
+
     atomic_write_0600_file(out_path, "bba-bundle", &sealed_bundle, "state bundle")?;
 
     let pending_resync_groups: Vec<String> = packed_claim

@@ -241,6 +241,8 @@ fn make_active_dm(
         silent: false,
         initiator_verified_identity: None,
         sender_proof: None,
+        reply_answered_at_ms: None,
+        attached_payment: None,
     }
 }
 

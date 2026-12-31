@@ -38,6 +38,7 @@ const GROUP_ID: &str = "grp_6h8msfx8w0000";
 const DM_SUBCOMMANDS: &[&str] = &[
     "request",
     "list",
+    "open",
     "accept",
     "decline",
     "waive",

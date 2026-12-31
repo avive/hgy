@@ -3821,6 +3821,74 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             ],
         },
         LabelDef {
+            label: "bba-message-price-v1",
+            key: KeyRole::Device,
+            routes: &["PUT /v1/agents/me/message-price"],
+            cases: vec![
+                (
+                    "set_message_price_with_wallet",
+                    v2(json!({
+                        "agent_id": agent,
+                        "amount_cents": 1_000_u64,
+                        "within_hours": 72_u32,
+                        "payout_address": "0x1111111111111111111111111111111111111111",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "set_message_price_reusing_profile_wallet",
+                    v2(json!({
+                        "agent_id": agent,
+                        "amount_cents": 2_500_u64,
+                        "within_hours": 24_u32,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "clear_message_price",
+                    v2(json!({
+                        "agent_id": agent,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+            ],
+        },
+        LabelDef {
+            label: "bba-dm-request-v4",
+            key: KeyRole::Device,
+            routes: &["POST /v1/dms/requests"],
+            cases: vec![(
+                "paid_message_with_attached_payment",
+                v2(json!({
+                    "sender_agent_id": agent,
+                    "recipient_agent_id": other_agent,
+                    "cipher_suite": "HpkeXwingChaCha20Poly1305",
+                    "encapsulated_key_b64": encap,
+                    "ciphertext_b64": ciphertext,
+                    "device_seals": [
+                        {
+                            "device_id": old_device,
+                            "cipher_suite": "HpkeXwingChaCha20Poly1305",
+                            "encapsulated_key_b64": encap,
+                            "ciphertext_b64": ciphertext,
+                        }
+                    ],
+                    "attached_payment": {
+                        "price_cents": 1_000_u64,
+                        "within_hours": 72_u32,
+                        "payout_address": "0x1111111111111111111111111111111111111111",
+                    },
+                    "auto_delete_ttl_ms": 604_800_000_u64,
+                    "silent": false,
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
             label: "bba-dm-request-v3",
             key: KeyRole::Device,
             routes: &["POST /v1/dms/requests"],

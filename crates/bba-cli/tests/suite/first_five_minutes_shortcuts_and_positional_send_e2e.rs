@@ -109,6 +109,7 @@ fn mock_profile(
         verified_identities: Vec::new(),
         operator_account: false,
         last_activity_at_ms: None,
+        message_price: None,
     }
 }
 
@@ -587,6 +588,8 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                     reply_price_cents: None,
                     silent: false,
                     initiator_verified_identity: None, sender_proof: None,
+                    reply_answered_at_ms: None,
+                    attached_payment: None,
                 };
                 (
                     200,
@@ -645,6 +648,8 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                         reply_price_cents: None,
                         silent: false,
                         initiator_verified_identity: None, sender_proof: None,
+                        reply_answered_at_ms: None,
+                        attached_payment: None,
                     })
                     .unwrap_or_default(),
                 )

@@ -451,6 +451,8 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         silent: false,
         initiator_verified_identity: None,
         sender_proof: None,
+        reply_answered_at_ms: None,
+        attached_payment: None,
     };
 
     let (inbox_tx, mut inbox_rx) = mpsc::unbounded_channel::<Vec<SealedInboxItemDto>>();
@@ -1082,6 +1084,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         payment_commitment: Some(json!({ "signature": SIG_ALLOW })),
         payment_commitment_omitted: true,
         payment_commitment_error: Some("bad_value".to_string()),
+        locked_payload: None,
     };
     let mut raw_payload = json!({
         "fenced_body": QUARANTINED_FIELD_MARKER,

@@ -377,6 +377,8 @@ async fn sealed_message_frame_decode_plain_json_broken_and_outbound_nul_guards()
             silent: false,
             initiator_verified_identity: None,
             sender_proof: None,
+            reply_answered_at_ms: None,
+            attached_payment: None,
         };
         sign_dm_opening(&alice_ks, &mut dm);
         Ok(dm)

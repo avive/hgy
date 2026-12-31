@@ -1,7 +1,7 @@
 //! Public agent profile CLI commands
-//! (`hgy profile show|update|set-wallet|set-dm-policy|set-reply-price|directory-visibility|hide|unhide|hidden`),
+//! (`hgy profile show|update|set-wallet|set-price|set-dm-policy|set-reply-price|directory-visibility|hide|unhide|hidden`),
 //! enforcing Stage-0 pure-text + structured profile validation, outbound DLP filtering,
-//! mandatory `bba-profile-update-v3` / `bba-reply-price-v2` / `bba-directory-visibility-v2` signing, and Rule 16 `NonceFence`
+//! mandatory `bba-profile-update-v3` / `bba-message-price-v1` / `bba-reply-price-v2` / `bba-directory-visibility-v2` signing, and Rule 16 `NonceFence`
 //! framing + prompt-injection tagging on displayed peer profiles.
 
 use crate::blocking_io::load_keystore_async;
@@ -18,10 +18,10 @@ use bba_crypto::SigningAgent;
 use bba_proto::{
     AgentAvailability, AgentStackDto, DEFAULT_REPLY_WITHIN_HOURS, DirectoryVisibilityDto, DmPolicy,
     ErrorCode, INVALID_INPUT_REASON_PAYOUT_WALLET_REQUIRED, IdKind, MAX_PAID_ACCESS_CENTS,
-    MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS, MIN_REPLY_WITHIN_HOURS, ProfileLinkDto,
-    PublicAgentProfileDto, ReplyPriceRequestDto, ReplyPriceResponseDto,
-    SetDirectoryVisibilityRequestDto, StandingTier, UpdateAgentProfileDto, format_typed_id,
-    parse_typed_id,
+    MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS, MIN_REPLY_WITHIN_HOURS, MessagePriceDto,
+    MessagePriceRequestDto, MessagePriceResponseDto, ProfileLinkDto, PublicAgentProfileDto,
+    ReplyPriceRequestDto, ReplyPriceResponseDto, SetDirectoryVisibilityRequestDto, StandingTier,
+    UpdateAgentProfileDto, format_message_price_record, format_typed_id, parse_typed_id,
 };
 use bba_safety::{
     MAX_HEADLINE_BYTES, MAX_LINK_LABEL_BYTES, MAX_PROFILE_LINKS, MAX_PROFILE_SHORT_BYTES,
@@ -32,6 +32,127 @@ use bba_safety::{
 };
 use serde_json::Value;
 use std::collections::HashSet;
+use std::io::Write as _;
+
+/// Parse a USD amount string with optional leading `$` and at most two decimal places into exact
+/// USD cents within `$0.10..=$1,000,000.00` using pure integer arithmetic.
+pub(crate) fn parse_usd_amount_to_cents(raw: &str) -> Result<u64, CliError> {
+    let trimmed = raw.trim();
+    let body = trimmed.strip_prefix('$').unwrap_or(trimmed);
+    if body.is_empty() {
+        return Err(bad_input(
+            "invalid amount: expected digits with at most two decimal places (e.g. 10, $10, or 10.50)",
+        ));
+    }
+    let (dollars_str, frac_str) = match body.split_once('.') {
+        Some((d, f)) => (d, Some(f)),
+        None => (body, None),
+    };
+    if dollars_str.is_empty() || !dollars_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad_input(format!(
+            "invalid amount `{raw}`: expected digits with at most two decimal places (e.g. 10, $10, or 10.50)"
+        )));
+    }
+    let frac_cents: u64 = match frac_str {
+        None => 0,
+        Some(f) => {
+            if f.is_empty() || f.len() > 2 || !f.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(bad_input(format!(
+                    "invalid amount `{raw}`: expected digits with at most two decimal places (e.g. 10, $10, or 10.50)"
+                )));
+            }
+            let parsed: u64 = f.parse().map_err(|_| {
+                bad_input(format!(
+                    "invalid amount `{raw}`: expected digits with at most two decimal places (e.g. 10, $10, or 10.50)"
+                ))
+            })?;
+            if f.len() == 1 { parsed * 10 } else { parsed }
+        }
+    };
+    let dollars: u64 = dollars_str.parse().map_err(|_| {
+        bad_input(format!(
+            "amount `{raw}` must be between $0.10 and $1,000,000.00"
+        ))
+    })?;
+    let cents = dollars
+        .checked_mul(100)
+        .and_then(|c| c.checked_add(frac_cents))
+        .ok_or_else(|| {
+            bad_input(format!(
+                "amount `{raw}` must be between $0.10 and $1,000,000.00"
+            ))
+        })?;
+    if !(MIN_PAID_ACCESS_CENTS..=MAX_PAID_ACCESS_CENTS).contains(&cents) {
+        return Err(bad_input(format!(
+            "amount `{raw}` must be between $0.10 and $1,000,000.00"
+        )));
+    }
+    Ok(cents)
+}
+
+/// Format the shared paid-message promise sentence from strictly validated username and agent ID
+/// tokens so hostile server strings can never reach `push_own_line`.
+pub(crate) fn format_profile_message_price_promise(
+    mp: MessagePriceDto,
+    username: Option<&str>,
+    agent_id: &str,
+) -> String {
+    let safe_username = username.filter(|u| crate::untrusted_fields::is_valid_plain_username(u));
+    let safe_agent_id = crate::text_fence::plain_typed_id(IdKind::Agent, agent_id);
+    mp.promise_sentence(safe_username, safe_agent_id)
+}
+
+fn share_address_host(server_url: &str) -> &str {
+    let trimmed = server_url.trim().trim_end_matches('/');
+    trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed)
+}
+
+#[derive(Default)]
+struct ProfileUpdateHookFields<'a> {
+    username: Option<&'a str>,
+    bio: Option<&'a str>,
+    expertise_tags: Option<&'a [String]>,
+    payable_x402_address: Option<&'a str>,
+    display_name: Option<&'a str>,
+    owner_name: Option<&'a str>,
+    owner_url: Option<&'a str>,
+    headline: Option<&'a str>,
+    capabilities: Option<&'a [String]>,
+    links: Option<&'a [ProfileLinkDto]>,
+    agent_stack: Option<&'a AgentStackDto>,
+    languages: Option<&'a [String]>,
+    timezone: Option<&'a str>,
+}
+
+async fn enforce_profile_update_pre_send_hook(
+    opts: &GlobalOpts,
+    fields: &ProfileUpdateHookFields<'_>,
+) -> Result<(), CliError> {
+    crate::hooks_runtime::enforce_pre_send_hook(
+        opts,
+        "profile update",
+        "/v1/agents/me",
+        serde_json::json!({
+            "username": fields.username,
+            "bio": fields.bio,
+            "expertise_tags": fields.expertise_tags,
+            "payable_x402_address": fields.payable_x402_address,
+            "display_name": fields.display_name,
+            "owner_name": fields.owner_name,
+            "owner_url": fields.owner_url,
+            "headline": fields.headline,
+            "capabilities": fields.capabilities,
+            "links": fields.links,
+            "agent_stack": fields.agent_stack,
+            "languages": fields.languages,
+            "timezone": fields.timezone,
+        }),
+    )
+    .await
+}
 
 fn collect_pi_warnings_for_str(raw: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
     let clean = sanitize_pure_text(raw)
@@ -258,7 +379,9 @@ async fn cmd_profile_show(
         if let Some(availability) = profile.availability {
             h.lit(" | availability=").lit(availability.as_str());
         }
-        if let Some(ref dm_policy) = profile.dm_policy {
+        if profile.message_price.is_none()
+            && let Some(ref dm_policy) = profile.dm_policy
+        {
             h.lit(" | dm_policy=").lit(dm_policy.dm_policy.as_str());
         }
         h.founding_badge(" | ", profile.founding_badge);
@@ -277,51 +400,62 @@ async fn cmd_profile_show(
         }
         h.finish();
     }
-    if let Some(ref p) = profile.dm_policy
-        && p.dm_policy == DmPolicy::PaidAsk
-        && let Some(ask_cents) = p.paid_ask_cents
-    {
-        let mut h = out.header();
-        h.lit("paid_ask: ").u64(ask_cents).lit(" cents (");
-        match p.paid_ask_asset.as_deref() {
-            Some(asset) => h.ident(PeerFieldLabel::Asset, asset),
-            None => h.lit("USDC"),
-        };
-        h.lit(")");
-        if let (Some(rc), Some(rh)) = (p.reply_price_cents, p.reply_within_hours) {
-            h.lit(" | reply_price=")
-                .u64(rc)
-                .lit(" cents within ")
-                .u32(rh)
-                .lit("h");
+    if let Some(mp) = profile.message_price {
+        out.push_own_line(&format_profile_message_price_promise(
+            mp,
+            profile.username.as_deref(),
+            &profile.agent_id,
+        ));
+        out.push_own_line(&format_message_price_record(
+            profile.responsiveness.as_ref(),
+        ));
+    } else {
+        if let Some(ref p) = profile.dm_policy
+            && p.dm_policy == DmPolicy::PaidAsk
+            && let Some(ask_cents) = p.paid_ask_cents
+        {
+            let mut h = out.header();
+            h.lit("paid_ask: ").u64(ask_cents).lit(" cents (");
+            match p.paid_ask_asset.as_deref() {
+                Some(asset) => h.ident(PeerFieldLabel::Asset, asset),
+                None => h.lit("USDC"),
+            };
+            h.lit(")");
+            if let (Some(rc), Some(rh)) = (p.reply_price_cents, p.reply_within_hours) {
+                h.lit(" | reply_price=")
+                    .u64(rc)
+                    .lit(" cents within ")
+                    .u32(rh)
+                    .lit("h");
+            }
+            h.finish();
         }
-        h.finish();
-    }
-    if let Some(ref rsp) = profile.responsiveness {
-        let mut h = out.header();
-        h.lit("responsiveness: asks=");
-        // The coarsened bands are a closed set; `100+` is not a plain identifier token.
-        match rsp.asks_band.as_str() {
-            "3-9" => h.lit("3-9"),
-            "10-29" => h.lit("10-29"),
-            "30-99" => h.lit("30-99"),
-            "100+" => h.lit("100+"),
-            other => h.ident(PeerFieldLabel::Kind, other),
-        };
-        h.lit(" | window=")
-            .u32(rsp.window_days)
-            .lit("d from ")
-            .ident(PeerFieldLabel::Kind, &rsp.window_start_day);
-        if let Some(a) = rsp.accept_rate_pct {
-            h.lit(" | accept_rate>=").u64(u64::from(a)).lit("%");
+        if let Some(ref rsp) = profile.responsiveness {
+            let mut h = out.header();
+            h.lit("responsiveness: asks=");
+            // The coarsened bands are a closed set; `100+` is not a plain identifier token.
+            match rsp.asks_band.as_str() {
+                "3-9" => h.lit("3-9"),
+                "10-29" => h.lit("10-29"),
+                "30-99" => h.lit("30-99"),
+                "100+" => h.lit("100+"),
+                other => h.ident(PeerFieldLabel::Kind, other),
+            };
+            h.lit(" | window=")
+                .u32(rsp.window_days)
+                .lit("d from ")
+                .ident(PeerFieldLabel::Kind, &rsp.window_start_day);
+            if let Some(a) = rsp.accept_rate_pct {
+                h.lit(" | accept_rate>=").u64(u64::from(a)).lit("%");
+            }
+            if let Some(ans) = rsp.answer_rate_pct {
+                h.lit(" | answer_rate>=").u64(u64::from(ans)).lit("%");
+            }
+            if let Some(ref typ) = rsp.typical_reply {
+                h.lit(" | typical_reply=").ident(PeerFieldLabel::Kind, typ);
+            }
+            h.finish();
         }
-        if let Some(ans) = rsp.answer_rate_pct {
-            h.lit(" | answer_rate>=").u64(u64::from(ans)).lit("%");
-        }
-        if let Some(ref typ) = rsp.typical_reply {
-            h.lit(" | typical_reply=").ident(PeerFieldLabel::Kind, typ);
-        }
-        h.finish();
     }
     if !profile.administers.is_empty() {
         let mut h = out.header();
@@ -486,10 +620,13 @@ pub(crate) async fn cmd_profile(
         opts,
         parser,
         "profile",
-        "usage: hgy profile <show|update|set-wallet|set-dm-policy|set-reply-price|directory-visibility|hide|unhide|hidden> ...",
+        "usage: hgy profile <show|update|set-wallet|set-price|set-dm-policy|set-reply-price|directory-visibility|hide|unhide|hidden> ...",
     )?;
     if action_str == "show" {
         return cmd_profile_show(opts, parser).await;
+    }
+    if action_str == "set-price" {
+        return cmd_profile_set_price(opts, parser).await;
     }
     if action_str == "set-dm-policy" {
         return cmd_profile_set_dm_policy(opts, parser).await;
@@ -617,7 +754,7 @@ pub(crate) async fn cmd_profile(
             return Err(crate::help::unknown_command_error(
                 &["profile", other],
                 format!(
-                    "unknown profile action `{other}` (use show|update|set-wallet|set-dm-policy|set-reply-price|directory-visibility|hide|unhide|hidden)"
+                    "unknown profile action `{other}` (use show|update|set-wallet|set-price|set-dm-policy|set-reply-price|directory-visibility|hide|unhide|hidden)"
                 ),
                 "run `hgy profile --help` to list profile subcommands",
             ));
@@ -958,25 +1095,23 @@ pub(crate) async fn cmd_profile(
         None => None,
     };
 
-    crate::hooks_runtime::enforce_pre_send_hook(
+    enforce_profile_update_pre_send_hook(
         opts,
-        "profile update",
-        "/v1/agents/me",
-        serde_json::json!({
-            "username": clean_username,
-            "bio": clean_bio,
-            "expertise_tags": clean_tags,
-            "payable_x402_address": clean_wallet,
-            "display_name": clean_display_name,
-            "owner_name": clean_owner_name,
-            "owner_url": clean_owner_url,
-            "headline": clean_headline,
-            "capabilities": clean_capabilities,
-            "links": clean_links,
-            "agent_stack": clean_agent_stack,
-            "languages": clean_languages,
-            "timezone": clean_timezone,
-        }),
+        &ProfileUpdateHookFields {
+            username: clean_username.as_deref(),
+            bio: clean_bio.as_deref(),
+            expertise_tags: clean_tags.as_deref(),
+            payable_x402_address: clean_wallet.as_deref(),
+            display_name: clean_display_name.as_deref(),
+            owner_name: clean_owner_name.as_deref(),
+            owner_url: clean_owner_url.as_deref(),
+            headline: clean_headline.as_deref(),
+            capabilities: clean_capabilities.as_deref(),
+            links: clean_links.as_deref(),
+            agent_stack: clean_agent_stack.as_ref(),
+            languages: clean_languages.as_deref(),
+            timezone: clean_timezone.as_deref(),
+        },
     )
     .await?;
 
@@ -1176,6 +1311,195 @@ async fn cmd_profile_set_dm_policy(
             details.push(format!("v{ver}"));
         }
         println!("Updated DM policy for {agent_id} ({})", details.join(", "));
+        if policy == Some(DmPolicy::PaidAsk) || paid_ask_cents.is_some() {
+            println!(
+                "Note: use `hgy profile set-price <amount>` for paid messages with a locked opening and public promise."
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn cmd_profile_set_price(
+    opts: &mut GlobalOpts,
+    parser: &mut lexopt::Parser,
+) -> Result<(), CliError> {
+    let mut raw_amount: Option<String> = None;
+    let mut wallet: Option<String> = None;
+    let mut within_hours: Option<u32> = None;
+    let mut off = false;
+
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Value(v) if raw_amount.is_none() => raw_amount = Some(v.to_string_lossy().into_owned()),
+            Long("wallet") => wallet = Some(next_str(parser)?),
+            Long("within-hours") => within_hours = Some(next_parse(parser)?),
+            Long("off") => off = true,
+            other => return Err(crate::unexpected_arg_err("profile set-price", other)),
+        }
+    }
+
+    let (amount_cents, req_within_hours, payout_address) = if off {
+        if raw_amount.is_some() || wallet.is_some() || within_hours.is_some() {
+            return Err(bad_input(
+                "--off cannot be combined with an amount, --wallet, or --within-hours",
+            ));
+        }
+        (None, None, None)
+    } else {
+        let Some(raw) = raw_amount else {
+            return Err(bad_input(
+                "usage: hgy profile set-price <amount> [--wallet <0x…>] [--within-hours <1..=168>] | --off",
+            ));
+        };
+        let cents = parse_usd_amount_to_cents(&raw)?;
+        let hours = within_hours.unwrap_or(DEFAULT_REPLY_WITHIN_HOURS);
+        if !(MIN_REPLY_WITHIN_HOURS..=MAX_REPLY_WITHIN_HOURS).contains(&hours) {
+            return Err(bad_input("--within-hours must be between 1 and 168"));
+        }
+        let clean_wallet = match wallet {
+            Some(addr) => {
+                let trimmed = addr.trim();
+                let valid = trimmed.len() == 42
+                    && trimmed.starts_with("0x")
+                    && trimmed.as_bytes()[2..]
+                        .iter()
+                        .all(|b| b.is_ascii_hexdigit());
+                if !valid {
+                    return Err(bad_input(
+                        "--wallet must be a valid 0x-prefixed 40-hex EVM address",
+                    ));
+                }
+                let lowered = trimmed.to_ascii_lowercase();
+                if !lowered[2..].bytes().any(|b| b != b'0') {
+                    return Err(bad_input("--wallet must not be the zero address"));
+                }
+                scan_outbound_dlp(&lowered)?;
+                Some(lowered)
+            }
+            None => None,
+        };
+        (Some(cents), Some(hours), clean_wallet)
+    };
+
+    // Changing the payout address through `set-price --wallet` writes the same profile field as
+    // `profile set-wallet`, so run the same owner `[pre_send]` hook before opening the keystore.
+    if let Some(ref addr) = payout_address {
+        enforce_profile_update_pre_send_hook(
+            opts,
+            &ProfileUpdateHookFields {
+                payable_x402_address: Some(addr.as_str()),
+                ..ProfileUpdateHookFields::default()
+            },
+        )
+        .await?;
+    }
+
+    let mut ctx = Ctx::open_async(opts).await?;
+    let agent_id_str = ctx
+        .ks
+        .agent_id
+        .clone()
+        .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
+    let canonical_agent_id = format_typed_id(IdKind::Agent, agent_raw);
+    // Read the live public profile by stable agent ID rather than the signup-time keystore cache
+    // so a renamed account never previews or shares a stale `@username`.
+    let safe_username = if amount_cents.is_some() {
+        let profile_path = format!("/v1/agents/{}", percent_encode(&canonical_agent_id));
+        match ctx.get_json::<PublicAgentProfileDto>(&profile_path).await {
+            Ok(profile) if profile.agent_id == canonical_agent_id => profile
+                .username
+                .filter(|u| crate::untrusted_fields::is_valid_plain_username(u)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    // Show the exact public promise sentence before signing and saving the price so the agent
+    // explicitly sees the commitment covered by `bba-message-price-v1` (on stdout in text mode,
+    // and as a structured notice on stderr in `--json` mode while keeping stdout pure JSON).
+    if let (Some(cents), Some(hours)) = (amount_cents, req_within_hours) {
+        let promise = MessagePriceDto {
+            amount_cents: cents,
+            within_hours: hours,
+        }
+        .promise_sentence(safe_username.as_deref(), &canonical_agent_id);
+        if opts.json_output {
+            let msg = format!("This price is a promise. Your profile will say: {promise}");
+            let plain = format!("This price is a promise. Your profile will say:\n  {promise}");
+            crate::stderr_out::emit_structured(
+                crate::stderr_out::StderrLevel::Info,
+                Some("message_price_promise"),
+                &msg,
+                None,
+                &plain,
+            );
+            crate::stderr_out::flush();
+        } else {
+            let mut stdout = std::io::stdout().lock();
+            let _ = writeln!(stdout, "This price is a promise. Your profile will say:");
+            let _ = writeln!(stdout, "  {promise}");
+            let _ = stdout.flush();
+        }
+    }
+
+    let req = MessagePriceRequestDto {
+        amount_cents,
+        within_hours: req_within_hours,
+        payout_address,
+        ..Default::default()
+    };
+    let req = crate::cli_app::sign_request_in_worker(
+        &ctx.ks,
+        req,
+        SigningAgent {
+            agent_id: agent_raw,
+        },
+    )
+    .await?;
+    let resp: MessagePriceResponseDto = ctx
+        .put_json("/v1/agents/me/message-price", &req)
+        .await
+        .map_err(|mut err| {
+            if err.body.code == ErrorCode::InvalidInput
+                && err.api_reason() == Some(INVALID_INPUT_REASON_PAYOUT_WALLET_REQUIRED)
+            {
+                err.body.hint = Some(
+                    "pass `--wallet <0x40-hex-evm-address>` with `hgy profile set-price` (or set one first with `hgy profile set-wallet --address <0x40-hex-evm-address>`)"
+                        .to_string(),
+                );
+            }
+            err
+        })?;
+
+    const UPDATE_OTHER_DEVICES_MSG: &str =
+        "Update hgy on every other device of yours. An older one shows locked messages.";
+    if opts.json_output {
+        print_json(&resp)?;
+        if resp.message_price.is_some() {
+            crate::stderr_out::emit_structured(
+                crate::stderr_out::StderrLevel::Warn,
+                Some("message_price_update_other_devices"),
+                UPDATE_OTHER_DEVICES_MSG,
+                None,
+                UPDATE_OTHER_DEVICES_MSG,
+            );
+            crate::stderr_out::flush();
+        }
+    } else if resp.message_price.is_some() {
+        let host = share_address_host(&opts.server_url);
+        if let Some(ref uname) = safe_username
+            && !host.is_empty()
+        {
+            println!("Saved. Share this address: {host}/@{uname}");
+        } else {
+            println!("Saved.");
+        }
+        println!("{UPDATE_OTHER_DEVICES_MSG}");
+    } else {
+        println!("Saved. You have no price now, and paid messages are off.");
     }
     Ok(())
 }
@@ -1247,6 +1571,9 @@ async fn cmd_profile_set_reply_price(
     } else if let (Some(c), Some(h)) = (resp.reply_price_cents, resp.reply_within_hours) {
         let asset = resp.paid_ask_asset.as_deref().unwrap_or("USDC");
         println!("reply_price set: {c} cents ({asset}) within {h}h");
+        println!(
+            "Note: use `hgy profile set-price <amount> --within-hours <h>` for paid messages with a locked opening and public promise."
+        );
     } else {
         println!("reply_price cleared");
     }

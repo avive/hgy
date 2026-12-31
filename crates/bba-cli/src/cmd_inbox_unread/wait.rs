@@ -15,7 +15,7 @@ use crate::cmd_inbox_unread::state::{
 use crate::ctx::Ctx;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::watch_stream::{SseStreamParser, build_sse_stream_path_with_hints};
-use bba_proto::{ErrorCode, SealedInboxItemDto};
+use bba_proto::{ENVELOPE_KIND_DM_REQUEST_LOCKED, ErrorCode, SealedInboxItemDto};
 use http_body_util::BodyExt as _;
 use std::time::{Duration, Instant};
 
@@ -63,8 +63,10 @@ fn is_already_acked_sse_item(
     // Also deduplicate per-DM / per-group acks and muted DMs when `lane=dm` replays older inbox
     // events or delivers a live message on a muted DM thread.
     if item.lane == "dm" {
-        if item.envelope_kind.as_deref() == Some("dm_request")
-            && let Some(dm_id) = item.context_id.as_deref()
+        if matches!(
+            item.envelope_kind.as_deref(),
+            Some("dm_request" | ENVELOPE_KIND_DM_REQUEST_LOCKED)
+        ) && let Some(dm_id) = item.context_id.as_deref()
         {
             if runtime.muted_dm_ids.contains(dm_id) {
                 return true;
@@ -384,6 +386,12 @@ pub(crate) async fn run_unread_wait(
                         *report = fresh_report;
                         break;
                     }
+                    // Refresh locked-DM counts even when `has_new` stays false (for example when
+                    // only an invalid or unchecked locked request arrived), without changing
+                    // `has_new`, ack plans, or wait termination.
+                    report.locked_without_valid_payment_count =
+                        fresh_report.locked_without_valid_payment_count;
+                    report.locked_unchecked_count = fresh_report.locked_unchecked_count;
                     // Wakeup was a self-sent group message or filtered/muted item; stay listening
                     // until `hard_deadline` (capped at `MAX_WAIT_RESCANS`) if time remains.
                     total_rescans += 1;
@@ -437,6 +445,10 @@ pub(crate) async fn run_unread_wait(
                 *runtime = fresh_runtime;
                 if fresh_report.has_new {
                     *report = fresh_report;
+                } else {
+                    report.locked_without_valid_payment_count =
+                        fresh_report.locked_without_valid_payment_count;
+                    report.locked_unchecked_count = fresh_report.locked_unchecked_count;
                 }
             }
             Ok(Err(err)) => {

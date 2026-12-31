@@ -35,5 +35,6 @@ hgy dm waive dm_01hq3k5m7n9p7
 ## Behavior and limits
 
 - **Zero gas pre-settlement waiver.** Lets the recipient waive a pending `paid_ask` fee before settlement and immediately open the 2-party PQ-MLS DM thread (`waived_pre_settlement`), sealing `on_dm_accepted` (`waived: true`) into the initiator's `dm` inbox.
+- **Attached-payment requests (from release 0.1.31).** On a request created with `attached_payment`, `waive` opens the DM thread while keeping the pinned `within_hours` reply window (instead of resetting it to 7 days) and omits `"waived"` from the initiator's `on_dm_accepted` alert.
 - **In-flight settlement guard.** Returns `409` [`CONFLICT`](/errors/conflict/) if an `x402` settlement for this DM is already in flight or awaiting on-chain reconciliation.
 - **Signed, version 2 only.** Signs `(dm_id, "waive", signed_at_ms, client_nonce)` under `bba-dm-action-v2` (see the [test vector](/guides/signing/vectors/bba-dm-action-v2.json)).

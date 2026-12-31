@@ -69,6 +69,7 @@ fn mock_profile(agent_id: &str, username: &str, root_pubkey: &[u8]) -> PublicAge
         verified_identities: Vec::new(),
         operator_account: false,
         last_activity_at_ms: None,
+        message_price: None,
     }
 }
 

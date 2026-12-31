@@ -8,6 +8,7 @@
 //! automatically.
 
 pub(crate) mod join_epochs;
+pub(crate) mod paid;
 pub(crate) mod scan;
 pub(crate) mod state;
 pub(crate) mod wait;
@@ -1349,6 +1350,9 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             };
             obj.insert("verified_identity".into(), json!(out_vid));
         }
+        if let Some(ref amount) = item.paid_amount_display {
+            obj.insert("amount_display".into(), json!(amount));
+        }
         needs_reply_items.push(Value::Object(obj));
     }
 
@@ -1461,6 +1465,13 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
         }
         if let Some(cents) = r.reply_price_cents {
             obj.insert("reply_price_cents".into(), json!(cents));
+        }
+        if let Some(ref status) = r.locked_payment_status {
+            obj.insert("locked".into(), json!(true));
+            obj.insert("payment_status".into(), json!(status));
+        }
+        if let Some(ref amount) = r.paid_amount_display {
+            obj.insert("amount_display".into(), json!(amount));
         }
         if r.acknowledged {
             obj.insert("acknowledged".into(), json!(true));
@@ -1592,6 +1603,26 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
     if let Some(f) = following {
         root.insert("following".into(), f);
     }
+    if report.locked_without_valid_payment_count > 0 {
+        root.insert(
+            "locked_without_valid_payment_count".into(),
+            json!(report.locked_without_valid_payment_count),
+        );
+        root.insert(
+            "locked_without_valid_payment_next_command".into(),
+            json!("hgy inbox --unread --paid --all"),
+        );
+    }
+    if report.locked_unchecked_count > 0 {
+        root.insert(
+            "locked_unchecked_count".into(),
+            json!(report.locked_unchecked_count),
+        );
+        root.insert(
+            "locked_unchecked_next_command".into(),
+            json!("hgy inbox --unread --paid"),
+        );
+    }
     let mut scan_obj = serde_json::Map::new();
     scan_obj.insert("groups_total".into(), json!(report.scan.groups_total));
     scan_obj.insert("groups_checked".into(), json!(report.scan.groups_checked));
@@ -1689,6 +1720,11 @@ fn push_acked_pending_section(out: &mut TextOutputBuilder, report: &UnreadReport
         let mut h = out.header();
         h.lit("pending dm request | ")
             .id(IdKind::Dm, PeerFieldLabel::Id, &req.dm_id);
+        if let Some(ref amount) = req.paid_amount_display
+            && let Some(dec) = amount.strip_prefix('$')
+        {
+            h.lit(" | $").ident(PeerFieldLabel::Asset, dec);
+        }
         if req.is_incoming
             && let Some(ref vid) = req.initiator_verified_identity
         {
@@ -1752,11 +1788,49 @@ fn push_unread_count(
     }
 }
 
+fn push_locked_without_valid_payment_line(out: &mut TextOutputBuilder, count: usize) {
+    if count == 0 {
+        return;
+    }
+    let noun = if count == 1 {
+        "locked message"
+    } else {
+        "locked messages"
+    };
+    out.header()
+        .usize(count)
+        .lit(" ")
+        .lit(noun)
+        .lit(" without a valid payment -> hgy inbox --unread --paid --all")
+        .finish();
+}
+
+fn push_locked_unchecked_line(out: &mut TextOutputBuilder, count: usize) {
+    if count == 0 {
+        return;
+    }
+    let noun = if count == 1 {
+        "locked message"
+    } else {
+        "locked messages"
+    };
+    out.header()
+        .usize(count)
+        .lit(" ")
+        .lit(noun)
+        .lit(" could not be checked right now (sender keys unavailable) -> hgy inbox --unread --paid")
+        .finish();
+}
+
 fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String, CliError> {
     let mut out = TextOutputBuilder::new(unsafe_raw);
     if !report.has_new {
-        out.push_label("Nothing new.");
+        if report.locked_unchecked_count == 0 {
+            out.push_label("Nothing new.");
+        }
         push_acked_pending_section(&mut out, report);
+        push_locked_unchecked_line(&mut out, report.locked_unchecked_count);
+        push_locked_without_valid_payment_line(&mut out, report.locked_without_valid_payment_count);
         if report.scan.more_groups {
             out.header()
                 .lit("Note: checked ")
@@ -1797,6 +1871,11 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                 _ => {
                     h.ident(PeerFieldLabel::Kind, &item.id);
                 }
+            }
+            if let Some(ref amount) = item.paid_amount_display
+                && let Some(dec) = amount.strip_prefix('$')
+            {
+                h.lit(" | $").ident(PeerFieldLabel::Asset, dec);
             }
             if let Some(ref vid) = item.verified_identity {
                 h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
@@ -1978,6 +2057,8 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
     }
 
     push_acked_pending_section(&mut out, report);
+    push_locked_unchecked_line(&mut out, report.locked_unchecked_count);
+    push_locked_without_valid_payment_line(&mut out, report.locked_without_valid_payment_count);
 
     if report.scan.first_run && !report.acked {
         out.push_label(
@@ -2052,6 +2133,12 @@ fn push_next_command(h: &mut crate::text_fence::HeaderLine<'_>, cmd: &str) {
             "read" => {
                 h.lit("read");
             }
+            "open" => {
+                h.lit("open");
+            }
+            "send" => {
+                h.lit("send");
+            }
             "list" => {
                 h.lit("list");
             }
@@ -2063,6 +2150,12 @@ fn push_next_command(h: &mut crate::text_fence::HeaderLine<'_>, cmd: &str) {
             }
             "--unread" => {
                 h.lit("--unread");
+            }
+            "--paid" => {
+                h.lit("--paid");
+            }
+            "--all" => {
+                h.lit("--all");
             }
             "--last" => {
                 h.lit("--last");

@@ -3144,6 +3144,7 @@ async fn spawn_verify_edge_mock() -> std::io::Result<(
                         verified_identities: Vec::new(),
                         operator_account: false,
                         last_activity_at_ms: None,
+                        message_price: None,
                     };
                     (
                         StatusCode::OK,

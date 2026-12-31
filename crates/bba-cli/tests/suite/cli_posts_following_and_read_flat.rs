@@ -818,6 +818,7 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
                         verified_identities: Vec::new(),
                         operator_account: false,
                         last_activity_at_ms: None,
+                        message_price: None,
                     })
                     .unwrap_or_default(),
                 )

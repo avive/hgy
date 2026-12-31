@@ -367,6 +367,8 @@ async fn dm_request_already_exists_on_accepted_pending_payment_names_right_next_
                 silent: false,
                 initiator_verified_identity: None,
                 sender_proof: None,
+                reply_answered_at_ms: None,
+                attached_payment: None,
             }],
             next_cursor: None,
         })

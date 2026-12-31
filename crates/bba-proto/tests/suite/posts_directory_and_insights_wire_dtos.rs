@@ -638,9 +638,11 @@ fn verified_identity_slice2_fields_roundtrip_and_omit_when_none() {
         receipt_sha384_hex: None,
         reply_by_ms: None,
         reply_state: None,
+        reply_answered_at_ms: None,
         reply_price_cents: None,
         silent: false,
         sender_proof: None,
+        attached_payment: None,
     };
     assert!(
         serde_json::to_value(&dm)

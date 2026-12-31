@@ -185,6 +185,17 @@ pub const NEW_SCHEMAS: &[(&str, &[&str])] = &[
             "ResealGroupLogResponseDto",
         ],
     ),
+    (
+        "0.1.31",
+        &[
+            "AgentMessagePriceViewDto",
+            "AttachedPaymentTermsDto",
+            "MessagePriceDto",
+            "MessagePricePaymentStatus",
+            "MessagePriceRequestDto",
+            "MessagePriceResponseDto",
+        ],
+    ),
 ];
 
 /// The release that added `code`, at least the baseline.

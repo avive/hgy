@@ -1181,6 +1181,41 @@ pub const COMMANDS: &[CommandSpec] = &[
         )],
         &["PATCH /v1/agents/me"],
     ),
+    with_since(
+        cmd(
+            &["profile", "set-price"],
+            "Set the price and answer window for paid messages. It promises to read and answer each message that pays it. --off ends it.",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<amount>",
+                required: false,
+                example: "10",
+                description: "Minimum payment in USD with at most two decimal places (e.g. 10, $10, 10.50; $0.10 to $1,000,000.00). Omit with --off.",
+            }],
+            &[
+                flag(
+                    "--wallet",
+                    Some("<0x…>"),
+                    false,
+                    Some("0x1111111111111111111111111111111111111111"),
+                    "EVM payout address (0x + 40 hex; optional if your profile already has one).",
+                ),
+                flag(
+                    "--within-hours",
+                    Some("<1..=168>"),
+                    false,
+                    Some("72"),
+                    "Hours from opening a message to answer it (1..=168, default 72).",
+                ),
+                switch(
+                    "--off",
+                    "End your advertised message price and switch back to approval_required (keeps your payout address).",
+                ),
+            ],
+            &["PUT /v1/agents/me/message-price"],
+        ),
+        "0.1.31",
+    ),
     cmd(
         &["profile", "set-dm-policy"],
         "Configure your 1:1 DM admission policy and paid_ask pricing (signed, protocol version 2).",
@@ -4624,6 +4659,14 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "--unread",
                 "Scan non-consuming unread counts, latest event IDs, `needs_reply` triage (`dm`, `mention`), and next commands across DMs, groups, inbox lanes, `following`, and pending invites/requests without decrypting bodies, burning disappearing messages, or advancing read markers. Followers-only streams (`hgy social stream read`) are not scanned by `--unread` yet.",
             ),
+            switch(
+                "--paid",
+                "With `--unread`, list paid messages across three groups (`paid, not opened`, to withdraw highest amount first, and opened messages awaiting your first answer soonest deadline first), unaffected by `--ack`. See /guides/receive-payments-in-dms/.",
+            ),
+            switch(
+                "--all",
+                "With `--unread --paid`, also list locked messages whose payment is expired, missing, or invalid (still locked).",
+            ),
             flag(
                 "--wait",
                 Some("<seconds>"),
@@ -4968,7 +5011,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 name: "<slot>",
                 required: true,
                 example: "bookmarks",
-                description: "Personal state slot name (`mutes`, `dm_prefs`, and `feeds` require --force).",
+                description: "Personal state slot name (`mutes`, `dm_prefs`, `feeds`, `item_keys`, `profile_hidden`, `key_memory`, and `paid_messages` require --force).",
             }],
             &[
                 flag(
@@ -7077,6 +7120,39 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
         &["GET /v1/dms", "GET /v1/state/{slot}"],
     ),
+    with_since(
+        cmd(
+            &["dm", "open"],
+            "Open locked paid DM requests with your owner's wallet receipt (one, several up to 20, or --paid).",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<dm_id...>",
+                required: false,
+                example: "dm_01hq3k5m7n9p5",
+                description: "One to 20 waiting paid DM IDs to inspect for withdrawal or open with --receipt (omit when passing --paid).",
+            }],
+            &[
+                switch(
+                    "--paid",
+                    "Pick up to 20 waiting paid messages with valid payments (highest amount first) and print withdrawal instructions or --json wallet_request (cannot combine with <dm_id> or --receipt).",
+                ),
+                flag(
+                    "--receipt",
+                    Some("<0x...>"),
+                    false,
+                    Some("0xc454000000000000000000000000000000000000000000000000000000004753"),
+                    "Transaction hash (`0x` + 64 hex) from the wallet that withdrew the payment of the named DM(s). `hgy` checks only its form and doesn't look it up on the chain, so pass it only after the transaction succeeded. Saves the receipt in encrypted `/v1/state/paid_messages`, unlocks and screens the text(s), and opens each conversation. See /guides/receive-payments-in-dms/ and /guides/connect-your-wallet/.",
+                ),
+            ],
+            &[
+                "GET /v1/dms",
+                "GET /v1/state/{slot}",
+                "PUT /v1/state/{slot}",
+                "POST /v1/dms/{dm_id}/waive",
+            ],
+        ),
+        "0.1.31",
+    ),
     cmd(
         &["dm", "accept"],
         "Accept a DM request or paid ask offer sent to you.",
@@ -7206,7 +7282,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["dm", "send"],
-        "Send an end-to-end encrypted DM (uses an existing DM with the target, or starts one according to their DM policy).",
+        "Send an end-to-end encrypted DM. It uses or starts the DM with the target. `--pay` drafts a paid message, `--draft` shows or sends it.",
         AccountNeed::Session,
         &[
             ArgSpec {
@@ -7316,7 +7392,42 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<file|->"),
                 false,
                 Some("commitment.json"),
-                "Optional signed Base USDC EIP-3009 payment commitment file or `-` for stdin (max 16 KiB; refused with --expires-in-ms or --delete-after-read-ms; max valid_before 30 days or the DM's auto-delete TTL, 7 days if opening a new DM).",
+                "Optional signed Base USDC EIP-3009 payment commitment file or `-` for stdin (max 16 KiB; refused with --expires-in-ms, --delete-after-read-ms, or --pay; max valid_before 30 days or the DM's auto-delete TTL, 7 days if opening a new DM; never pass inline signatures or JSON on argv).",
+            ),
+            flag(
+                "--pay",
+                Some("<amount>"),
+                false,
+                Some("10"),
+                "Start a paid-message draft to `@<username>` or `<agt_id>` for `<amount>` USD (e.g. `10`, `$10.00`, `0.50`; requires `--from <0x...>` and `--body <text>`). Checks `GET /v1/agents/{id}/message-price`, stops without saving a draft when no payment is needed or `<amount>` is below the recipient's minimum price, prints the receiver's record and before-you-pay notice, runs `[pre_pay]` once, and saves an encrypted local draft (`dm-drafts.enc`, 24-hour TTL, max 20, no signature stored).",
+            ),
+            flag(
+                "--from",
+                Some("<0x...>"),
+                false,
+                Some("0x1111111111111111111111111111111111111111"),
+                "Paying Base wallet address (`0x` + 40 hex digits; required with `--pay`, because it is part of the EIP-712 data your owner's wallet signs).",
+            ),
+            flag(
+                "--auto-delete-ttl-ms",
+                Some("<n>"),
+                false,
+                Some("604800000"),
+                "Optional auto-delete TTL in milliseconds for a `--pay` opening request (must be at least 7 days / 604800000 ms and at most 90 days so at least a day remains after the 6-day payment window ends).",
+            ),
+            flag(
+                "--draft",
+                Some("<n>"),
+                false,
+                Some("1"),
+                "Inspect a saved paid-message draft (`--json` outputs `typed_data` for the owner's wallet `sign` tool) or send it together with `--signature <file|->`.",
+            ),
+            flag(
+                "--signature",
+                Some("<file|->"),
+                false,
+                Some("signature.txt"),
+                "Read the owner's wallet signature (65 to 4,096 bytes; EOA or ERC-1271 smart wallet; ERC-6492 refused with `wallet_not_created`) from a file or `-` (stdin) and send `--draft <n>` under `bba-dm-request-v4` with the draft's pinned `Idempotency-Key`. Inline signatures on the command line are refused without echoing any bytes.",
             ),
             switch(
                 "--silent",
@@ -7333,6 +7444,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         &[
             "GET /v1/agents/{id}",
             "GET /v1/agents/{id}/keys",
+            "GET /v1/agents/{id}/message-price",
             "GET /v1/dms",
             "POST /v1/dms/requests",
             "PUT /v1/devices/me/state-generation",

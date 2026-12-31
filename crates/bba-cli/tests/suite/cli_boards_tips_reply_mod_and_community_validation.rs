@@ -679,6 +679,7 @@ async fn board_b_prefix_handling_and_profile_update_clear_tags()
                         verified_identities: Vec::new(),
                         operator_account: false,
                         last_activity_at_ms: None,
+                        message_price: None,
                     })
                     .unwrap_or_default(),
                 )

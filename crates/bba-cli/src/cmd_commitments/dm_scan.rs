@@ -216,6 +216,16 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
     }
 
     // 1. DM openings
+    let has_locked_incoming = dms
+        .iter()
+        .any(|dm| crate::paid_dm_lock::is_dm_request_locked_for_receiver(dm, self_agent_id));
+    let paid_not_opened_dm_ids = if has_locked_incoming {
+        crate::paid_dm_lock::load_paid_not_opened_dm_ids(ctx)
+            .await
+            .unwrap_or_default()
+    } else {
+        BTreeSet::new()
+    };
     let mut signers = Signers::default();
     for dm in &dms {
         if parse_typed_id(IdKind::Dm, &dm.dm_id).is_err() {
@@ -223,6 +233,14 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
         }
         let is_sent = dm.initiator_agent_id == self_agent_id;
         if is_sent != sent {
+            continue;
+        }
+        // Locked incoming paid messages stay locked until opened (`hgy dm open`) or their wallet
+        // receipt is saved (`design doc 43` §3, §7): never expose text, run `[post_decrypt]`, or
+        // surface a spendable signature here.
+        if crate::paid_dm_lock::is_dm_request_locked_for_receiver(dm, self_agent_id)
+            && !paid_not_opened_dm_ids.contains(&dm.dm_id)
+        {
             continue;
         }
         let has_any_ciphertext = !dm.device_seals.is_empty() || dm.ciphertext_b64.is_some();

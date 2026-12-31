@@ -1315,7 +1315,10 @@ impl InboxFilterEngine {
             return None;
         }
         match (envelope_kind, context_id) {
-            (Some("dm_request"), Some(dm_id)) if self.is_dm_muted(dm_id, now_ms) => {
+            (kind, Some(dm_id))
+                if crate::paid_dm_lock::is_dm_request_envelope_kind(kind)
+                    && self.is_dm_muted(dm_id, now_ms) =>
+            {
                 Some("muted_dm")
             }
             (Some("mls_group"), Some(chn_id)) => {
@@ -1526,7 +1529,7 @@ fn extract_sender_agent_id(
     if let Some(sender) = extract_sender_agent_id_from_alert_json(item, parsed_json) {
         return Some(sender);
     }
-    if item.envelope_kind.as_deref() == Some("dm_request")
+    if crate::paid_dm_lock::is_dm_request_envelope_kind(item.envelope_kind.as_deref())
         && let Some(ref init) = item.dm_initiator_agent_id
         && init != self_agent_id
         && is_valid_agent_id(init)

@@ -341,8 +341,11 @@ async fn a_state_bundle_restores_join_epochs_and_skips_unknown_optional_slots() 
             String::from_utf8_lossy(&out.stderr)
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
+        let expected_skip_msg = format!(
+            "skipped 2 unknown optional state bundle slots (tag {BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MIN}, {BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MAX})"
+        );
         assert!(
-            stderr.contains("skipped 2 unknown optional state bundle slots (tag 10, 127)"),
+            stderr.contains(&expected_skip_msg),
             "expected skipped-slots warning ({label}), got stderr:\n{stderr}"
         );
         if label == "json" {
@@ -397,16 +400,24 @@ async fn a_state_bundle_restores_join_epochs_and_skips_unknown_optional_slots() 
     let dup_unknown_opt_raw = mutate_sealed_bundle_entries(
         pass.as_bytes(),
         &base_bundle_raw,
-        &[(10, b"first"), (10, b"second")],
+        &[
+            (BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MIN, b"first"),
+            (BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MIN, b"second"),
+        ],
         &[],
         None,
     )?;
-    let truncated_unknown_opt_raw =
-        mutate_sealed_bundle_entries(pass.as_bytes(), &base_bundle_raw, &[], &[], Some(10))?;
+    let truncated_unknown_opt_raw = mutate_sealed_bundle_entries(
+        pass.as_bytes(),
+        &base_bundle_raw,
+        &[],
+        &[],
+        Some(BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MIN),
+    )?;
     let trailing_bytes_raw = mutate_sealed_bundle_entries(
         pass.as_bytes(),
         &base_bundle_raw,
-        &[(10, b"valid-opt")],
+        &[(BUNDLE_OPTIONAL_UNKNOWN_SLOT_TAG_MIN, b"valid-opt")],
         b"junk",
         None,
     )?;

@@ -36,6 +36,7 @@ use crate::keystore::{
     KeychainWipeOutcome, LocalKeystoreState, wipe_keystore_and_keychain_if_owned,
 };
 use crate::mls_state::{LocalFileWipeOutcome, resolve_mls_state_path, wipe_mls_state_if_owned};
+use crate::paid_dm_drafts::wipe_paid_dm_drafts_if_owned;
 use crate::pay_quotes::wipe_pay_quotes_if_owned;
 use crate::watch_stream::{
     wipe_following_cursor_if_owned, wipe_groups_cursor_if_owned, wipe_wake_cursor_if_owned,
@@ -656,6 +657,23 @@ pub(crate) async fn cmd_account_delete_wipe_local(
                 }
                 LocalFileWipeOutcome::SkippedForeign => {
                     push_unique_path(&mut skipped_foreign, &items_staging_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
+            }
+
+            let (paid_drafts_path, paid_drafts_outcome) = wipe_paid_dm_drafts_if_owned(
+                &mls_state_path,
+                &pass_bytes,
+                &agent_id_w,
+                &device_id_w,
+                &origin_w,
+            )?;
+            match paid_drafts_outcome {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &paid_drafts_path)
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &paid_drafts_path)
                 }
                 LocalFileWipeOutcome::NotPresent => {}
             }

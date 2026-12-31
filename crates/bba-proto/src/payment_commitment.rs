@@ -53,6 +53,16 @@ pub const MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC: u64 = 1_000_000_000_000;
 /// USDC base units (`10^-6`) per US cent (`10^-2`).
 pub const PAYMENT_COMMITMENT_ATOMIC_PER_CENT: u64 = 10_000;
 
+/// Minimum EVM payment commitment signature length in bytes (65-byte EOA `r || s || v`).
+pub const MIN_PAYMENT_COMMITMENT_SIGNATURE_BYTES: usize = 65;
+/// Maximum EVM payment commitment signature length in bytes (covers smart wallets such as
+/// Coinbase Smart Wallet and passkey-owned accounts).
+pub const MAX_PAYMENT_COMMITMENT_SIGNATURE_BYTES: usize = 4_096;
+/// Lowercase hex encoding of the 32-byte ERC-6492 magic suffix identifying a counterfactual
+/// signature from a smart wallet whose contract is not deployed on-chain yet.
+pub const ERC6492_MAGIC_SUFFIX_HEX: &str =
+    "6492649264926492649264926492649264926492649264926492649264926492";
+
 const ZERO_EVM_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
 
 /// Network-specific EIP-712 domain and USDC asset parameters for `TransferWithAuthorization`.
@@ -106,6 +116,7 @@ pub enum PaymentCommitmentReason {
     BadValidity,
     BadNonce,
     BadSignatureFormat,
+    WalletNotCreated,
 }
 
 impl PaymentCommitmentReason {
@@ -121,6 +132,7 @@ impl PaymentCommitmentReason {
             Self::BadValidity => "bad_validity",
             Self::BadNonce => "bad_nonce",
             Self::BadSignatureFormat => "bad_signature_format",
+            Self::WalletNotCreated => "wallet_not_created",
         }
     }
 }
@@ -229,16 +241,49 @@ fn validate_value_string(raw: &str) -> Option<String> {
     Some(raw.to_string())
 }
 
-fn validate_signature_hex(raw: &str) -> Option<String> {
-    let mut norm = Zeroizing::new(normalize_fixed_hex(raw, 130)?);
-    // Last 2 hex characters encode EIP-712 `v` (65th byte); only EOA values 27 (0x1b) and 28 (0x1c)
-    // pass format validation.
-    let v_hex = norm.get(130..132)?;
-    let v = u8::from_str_radix(v_hex, 16).ok()?;
-    if v != 27 && v != 28 {
-        return None;
+/// Validate and lowercase-normalize an EVM payment commitment signature (`0x`-prefixed even
+/// hexadecimal, `65..=4_096` bytes).
+///
+/// Enforces:
+/// - lowercase `0x` prefix, even hex digit count, and `65..=4_096` bytes;
+/// - refusal of signatures ending with the 32-byte ERC-6492 counterfactual magic suffix with
+///   [`PaymentCommitmentReason::WalletNotCreated`];
+/// - EIP-712 EOA `v` byte check (`27` / `0x1b` or `28` / `0x1c`) strictly at 65 bytes so longer
+///   smart-wallet and passkey signatures pass unchanged.
+pub fn validate_payment_commitment_signature(raw: &str) -> Result<String, PaymentCommitmentReason> {
+    let hex = raw
+        .strip_prefix("0x")
+        .ok_or(PaymentCommitmentReason::BadSignatureFormat)?;
+    let min_hex = MIN_PAYMENT_COMMITMENT_SIGNATURE_BYTES * 2;
+    let max_hex = MAX_PAYMENT_COMMITMENT_SIGNATURE_BYTES * 2;
+    if hex.len() < min_hex
+        || hex.len() > max_hex
+        || !hex.len().is_multiple_of(2)
+        || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(PaymentCommitmentReason::BadSignatureFormat);
     }
-    Some(std::mem::take(&mut *norm))
+    let mut norm = Zeroizing::new(String::with_capacity(raw.len()));
+    norm.push_str("0x");
+    for b in hex.bytes() {
+        norm.push(b.to_ascii_lowercase() as char);
+    }
+    if norm.ends_with(ERC6492_MAGIC_SUFFIX_HEX) {
+        return Err(PaymentCommitmentReason::WalletNotCreated);
+    }
+    if hex.len() == min_hex {
+        // Last 2 hex characters encode EIP-712 `v` (65th byte); only EOA values 27 (0x1b) and
+        // 28 (0x1c) pass format validation at 65 bytes.
+        let v_hex = norm
+            .get(130..132)
+            .ok_or(PaymentCommitmentReason::BadSignatureFormat)?;
+        let v = u8::from_str_radix(v_hex, 16)
+            .map_err(|_| PaymentCommitmentReason::BadSignatureFormat)?;
+        if v != 27 && v != 28 {
+            return Err(PaymentCommitmentReason::BadSignatureFormat);
+        }
+    }
+    Ok(std::mem::take(&mut *norm))
 }
 
 struct ValidatedCommitmentTerms {
@@ -365,9 +410,7 @@ impl PaymentCommitment {
             self.valid_before,
             &self.nonce,
         )?;
-        let Some(norm_sig) = validate_signature_hex(&self.signature) else {
-            return Err(PaymentCommitmentReason::BadSignatureFormat);
-        };
+        let norm_sig = validate_payment_commitment_signature(&self.signature)?;
         Ok(Self {
             commitment_type: terms.commitment_type,
             network: terms.network,
@@ -394,8 +437,7 @@ impl PaymentCommitment {
                 .and_then(|s| parse_json_string_scalar(s).ok())
                 .ok_or(PaymentCommitmentReason::BadSignatureFormat)?,
         );
-        let norm_sig =
-            validate_signature_hex(&raw_sig).ok_or(PaymentCommitmentReason::BadSignatureFormat)?;
+        let norm_sig = validate_payment_commitment_signature(&raw_sig)?;
         Ok(Self {
             commitment_type: terms.commitment_type,
             network: terms.network,
@@ -457,8 +499,7 @@ impl PaymentCommitment {
         let norm_nonce = normalize_fixed_hex(nonce, 64).ok_or(PaymentCommitmentReason::BadNonce)?;
         let signature =
             get_str(&fields, "signature").ok_or(PaymentCommitmentReason::BadSignatureFormat)?;
-        let norm_sig =
-            validate_signature_hex(signature).ok_or(PaymentCommitmentReason::BadSignatureFormat)?;
+        let norm_sig = validate_payment_commitment_signature(signature)?;
         Ok(Self {
             commitment_type: PAYMENT_COMMITMENT_TYPE.to_string(),
             network: domain.network.to_string(),

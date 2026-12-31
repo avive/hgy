@@ -1683,61 +1683,55 @@ pub async fn check_pre_pay_guardrail(
     .await
 }
 
-/// [`check_pre_pay_guardrail`] with optional extra top-level metadata added to the `[pre_pay]` hook
-/// JSON payload (e.g. `"kind": "payment_commitment"` and `"valid_before"`).
+/// Deterministic SHA-384 hex digest of the merged `[pre_pay]` approval settings read by
+/// [`run_pre_pay_approval_steps`]: `pp.tty_confirm_above_cents` and ordered `pp.commands`
+/// (each hook's ordered arguments and `timeout_ms`).
+pub(crate) fn pre_pay_approval_digest(pp: &crate::hooks_config::PrePayHookConfig) -> String {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"bba-pre-pay-approval-v1\0");
+    match pp.tty_confirm_above_cents {
+        Some(v) => {
+            buf.push(1);
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+        None => buf.push(0),
+    }
+    buf.extend_from_slice(&(pp.commands.len() as u64).to_be_bytes());
+    for hook in &pp.commands {
+        buf.extend_from_slice(&hook.timeout_ms.to_be_bytes());
+        buf.extend_from_slice(&(hook.command.len() as u64).to_be_bytes());
+        for arg in &hook.command {
+            buf.extend_from_slice(&(arg.len() as u64).to_be_bytes());
+            buf.extend_from_slice(arg.as_bytes());
+        }
+    }
+    let digest = bba_crypto::sha384(&buf);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
 #[allow(
     clippy::too_many_arguments,
-    reason = "pre_pay guardrail binds CLI options, command label, target, verified amount/asset/pay_to, authorization key, and hook metadata"
+    reason = "shared [pre_pay] approval step runs interactive TTY confirmation and ordered command hooks with verified spend metadata"
 )]
-pub async fn check_pre_pay_guardrail_with_extra(
+async fn run_pre_pay_approval_steps(
     opts: &GlobalOpts,
+    system_floor: Option<&crate::hooks_config::SystemFloorContext>,
+    pp: &crate::hooks_config::PrePayHookConfig,
     command: &str,
     target: &str,
-    amount_cents_opt: Option<u64>,
+    amount_cents: u64,
     asset: &str,
     pay_to: &str,
-    auth_key: &str,
+    monthly_spent_cents: u64,
+    already_settled: bool,
     extra_hook_fields: Option<&serde_json::Map<String, Value>>,
-) -> Result<Option<PrePayLedgerReceipt>, CliError> {
-    let Some(cfg) = load_hooks_config_for_opts_inner_async(opts, false).await? else {
-        return Ok(None);
-    };
-    let Some(pp) = cfg.pre_pay else {
-        return Ok(None);
-    };
-    let Some(amount_cents) = amount_cents_opt else {
-        return Err(CliError::local(
-            ErrorCode::LocalPolicyBlocked,
-            format!(
-                "pre_pay guardrail cannot verify payment amount for `{command}` (pass a standard x402 JSON proof with verifiable authorization amount)"
-            ),
-        ));
-    };
-
-    if let Some(max_single) = pp.max_single_tx_usdc_cents
-        && amount_cents > max_single
-    {
-        return Err(CliError::local(
-            ErrorCode::LocalPolicyBlocked,
-            format!(
-                "pre_pay blocked `{command}`: amount {amount_cents}c exceeds max_single_tx_usdc_cents ({max_single}c)"
-            ),
-        ));
-    }
-
-    let now_ms = now_unix_ms();
-    let month_key = utc_year_month_from_secs(now_ms / 1_000);
-    let precheck = inspect_monthly_spend_locked_async(
-        pp.spend_ledger_path.clone(),
-        month_key,
-        auth_key.to_string(),
-        amount_cents,
-        pp.max_monthly_usdc_cents,
-        command.to_string(),
-    )
-    .await?;
-
-    if !precheck.already_settled
+) -> Result<(), CliError> {
+    if !already_settled
         && let Some(confirm_above) = pp.tty_confirm_above_cents
         && amount_cents > confirm_above
     {
@@ -1767,7 +1761,7 @@ pub async fn check_pre_pay_guardrail_with_extra(
             "amount_cents": amount_cents,
             "asset": asset,
             "pay_to": pay_to,
-            "monthly_spent_cents": precheck.monthly_spent_cents,
+            "monthly_spent_cents": monthly_spent_cents,
         });
         if let Some(extra) = extra_hook_fields
             && let Some(obj) = payload.as_object_mut()
@@ -1783,7 +1777,7 @@ pub async fn check_pre_pay_guardrail_with_extra(
                 &hook.command[1..],
                 &payload,
                 Some(timeout),
-                cfg.system_floor.as_ref(),
+                system_floor,
             )
             .await;
             match classify_hook_output(HookKind::PrePay, res.as_ref()) {
@@ -1808,6 +1802,109 @@ pub async fn check_pre_pay_guardrail_with_extra(
             }
         }
     }
+    Ok(())
+}
+
+/// [`check_pre_pay_guardrail`] with optional extra top-level metadata added to the `[pre_pay]` hook
+/// JSON payload (e.g. `"kind": "payment_commitment"` and `"valid_before"`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pre_pay guardrail binds CLI options, command label, target, verified amount/asset/pay_to, authorization key, and hook metadata"
+)]
+pub async fn check_pre_pay_guardrail_with_extra(
+    opts: &GlobalOpts,
+    command: &str,
+    target: &str,
+    amount_cents_opt: Option<u64>,
+    asset: &str,
+    pay_to: &str,
+    auth_key: &str,
+    extra_hook_fields: Option<&serde_json::Map<String, Value>>,
+) -> Result<Option<PrePayLedgerReceipt>, CliError> {
+    Ok(check_pre_pay_guardrail_with_extra_and_digest(
+        opts,
+        command,
+        target,
+        amount_cents_opt,
+        asset,
+        pay_to,
+        auth_key,
+        extra_hook_fields,
+    )
+    .await?
+    .map(|(receipt, _)| receipt))
+}
+
+/// Like [`check_pre_pay_guardrail_with_extra`], also returning [`pre_pay_approval_digest`] for the
+/// active merged `[pre_pay]` settings so multi-step local drafts can detect later approval policy
+/// changes before dispatch.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pre_pay guardrail binds CLI options, command label, target, verified amount/asset/pay_to, authorization key, and hook metadata"
+)]
+pub(crate) async fn check_pre_pay_guardrail_with_extra_and_digest(
+    opts: &GlobalOpts,
+    command: &str,
+    target: &str,
+    amount_cents_opt: Option<u64>,
+    asset: &str,
+    pay_to: &str,
+    auth_key: &str,
+    extra_hook_fields: Option<&serde_json::Map<String, Value>>,
+) -> Result<Option<(PrePayLedgerReceipt, String)>, CliError> {
+    let Some(cfg) = load_hooks_config_for_opts_inner_async(opts, false).await? else {
+        return Ok(None);
+    };
+    let Some(ref pp) = cfg.pre_pay else {
+        return Ok(None);
+    };
+    let Some(amount_cents) = amount_cents_opt else {
+        return Err(CliError::local(
+            ErrorCode::LocalPolicyBlocked,
+            format!(
+                "pre_pay guardrail cannot verify payment amount for `{command}` (pass a standard x402 JSON proof with verifiable authorization amount)"
+            ),
+        ));
+    };
+
+    if let Some(max_single) = pp.max_single_tx_usdc_cents
+        && amount_cents > max_single
+    {
+        return Err(CliError::local(
+            ErrorCode::LocalPolicyBlocked,
+            format!(
+                "pre_pay blocked `{command}`: amount {amount_cents}c exceeds max_single_tx_usdc_cents ({max_single}c)"
+            ),
+        ));
+    }
+
+    let approval_digest = pre_pay_approval_digest(pp);
+    let now_ms = now_unix_ms();
+    let month_key = utc_year_month_from_secs(now_ms / 1_000);
+    let precheck = inspect_monthly_spend_locked_async(
+        pp.spend_ledger_path.clone(),
+        month_key,
+        auth_key.to_string(),
+        amount_cents,
+        pp.max_monthly_usdc_cents,
+        command.to_string(),
+    )
+    .await?;
+
+    run_pre_pay_approval_steps(
+        opts,
+        cfg.system_floor.as_ref(),
+        pp,
+        command,
+        target,
+        amount_cents,
+        asset,
+        pay_to,
+        precheck.monthly_spent_cents,
+        precheck.already_settled,
+        extra_hook_fields,
+    )
+    .await?;
 
     // Re-check monthly budget and persist a durable pending reservation under the interprocess
     // file lock strictly AFTER the hook approves and BEFORE signing or transmitting the payment.
@@ -1827,7 +1924,158 @@ pub async fn check_pre_pay_guardrail_with_extra(
         reserve_now_ms,
     )
     .await?;
-    Ok(Some(receipt))
+    Ok(Some((receipt, approval_digest)))
+}
+
+/// Active `[pre_pay]` state resolved for a saved paid-DM draft right before Mode 3 dispatch.
+pub(crate) struct ActivePaidDraftPrePay {
+    pub receipt: PrePayLedgerReceipt,
+    /// When `Some(digest)`, the caller MUST persist `DraftPrePayReceipt` with this updated
+    /// `approval_digest` onto `dm-drafts.enc` before sending so later retries do not repeat
+    /// approval unless `[pre_pay]` approval settings change again.
+    pub updated_approval_digest: Option<String>,
+    /// `true` strictly when this call created a new spend-ledger reservation (so persisting the
+    /// draft fails safely by releasing the new reservation, while a reused pending hold is never
+    /// released on local draft write errors).
+    pub created_here: bool,
+}
+
+/// Enforce THIS host's active `[pre_pay]` caps, approval policy, and spend-ledger reservation
+/// strictly BEFORE dispatching a saved paid-DM draft (`hgy dm send --draft <n> --signature <file|->`).
+///
+/// - When this host has no `[pre_pay]` section configured, returns `Ok(None)`.
+/// - Always enforces `max_single_tx_usdc_cents` and (for every pending hold, including uncertain
+///   retries) `max_monthly_usdc_cents` before touching the network; on refusal nothing is sent and
+///   any existing hold and draft stay untouched.
+/// - Already-settled ledger entries need no approval and are reused immediately.
+/// - Pending ledger entries whose saved `approval_digest` matches the current merged
+///   `[pre_pay]` approval settings (`tty_confirm_above_cents` and ordered `commands`) reuse the
+///   same reservation with no second hook or confirmation prompt.
+/// - Pending ledger entries whose `approval_digest` is missing or changed run
+///   [`run_pre_pay_approval_steps`] once, keep the SAME reservation and attempt ID without adding
+///   a second active attempt, and return `updated_approval_digest = Some(...)` so the caller saves
+///   the new digest in the draft before dispatch.
+/// - When no reservation exists in this host's active ledger (e.g., the owner turned on `[pre_pay]`
+///   or configured a different spend ledger after the draft was made), runs the ordinary
+///   [`check_pre_pay_guardrail_with_extra_and_digest`] flow once under
+///   `PAID_DM_DRAFT_PRE_PAY_COMMAND` and returns `created_here = true`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "enforces active host [pre_pay] caps, approval policy, and ledger reservation for a paid-DM draft before Mode 3 dispatch"
+)]
+pub(crate) async fn ensure_paid_draft_pre_pay_for_send(
+    opts: &GlobalOpts,
+    target: &str,
+    amount_cents: u64,
+    asset: &str,
+    pay_to: &str,
+    auth_key: &str,
+    valid_before: u64,
+    saved_receipt: Option<&crate::paid_dm_drafts::DraftPrePayReceipt>,
+) -> Result<Option<ActivePaidDraftPrePay>, CliError> {
+    let Some(cfg) = load_hooks_config_for_opts_inner_async(opts, false).await? else {
+        return Ok(None);
+    };
+    let Some(ref pp) = cfg.pre_pay else {
+        return Ok(None);
+    };
+    let command = crate::paid_dm_drafts::PAID_DM_DRAFT_PRE_PAY_COMMAND;
+    if let Some(max_single) = pp.max_single_tx_usdc_cents
+        && amount_cents > max_single
+    {
+        return Err(CliError::local(
+            ErrorCode::LocalPolicyBlocked,
+            format!(
+                "pre_pay blocked `{command}`: amount {amount_cents}c exceeds max_single_tx_usdc_cents ({max_single}c)"
+            ),
+        ));
+    }
+
+    let current_digest = pre_pay_approval_digest(pp);
+    let saved_matching = saved_receipt.filter(|r| {
+        r.auth_key == auth_key && Path::new(&r.ledger_path) == pp.spend_ledger_path.as_path()
+    });
+    let saved_attempt_id = saved_matching.map(|r| r.attempt_id.clone());
+    let saved_approval_digest = saved_matching.and_then(|r| r.approval_digest.as_deref());
+
+    let now_ms = now_unix_ms();
+    match crate::hooks_state::try_reuse_paid_draft_reservation_locked_async(
+        pp.spend_ledger_path.clone(),
+        auth_key.to_string(),
+        amount_cents,
+        pp.max_monthly_usdc_cents,
+        saved_attempt_id,
+        command.to_string(),
+        now_ms,
+    )
+    .await?
+    {
+        crate::hooks_state::PaidDraftLedgerReuse::Settled(receipt) => {
+            Ok(Some(ActivePaidDraftPrePay {
+                receipt,
+                updated_approval_digest: None,
+                created_here: false,
+            }))
+        }
+        crate::hooks_state::PaidDraftLedgerReuse::Pending {
+            receipt,
+            monthly_spent_cents,
+        } => {
+            if saved_approval_digest == Some(current_digest.as_str()) {
+                return Ok(Some(ActivePaidDraftPrePay {
+                    receipt,
+                    updated_approval_digest: None,
+                    created_here: false,
+                }));
+            }
+            let mut extra = serde_json::Map::new();
+            extra.insert("kind".into(), json!("payment_commitment"));
+            extra.insert("valid_before".into(), json!(valid_before));
+            run_pre_pay_approval_steps(
+                opts,
+                cfg.system_floor.as_ref(),
+                pp,
+                command,
+                target,
+                amount_cents,
+                asset,
+                pay_to,
+                monthly_spent_cents,
+                false,
+                Some(&extra),
+            )
+            .await?;
+            Ok(Some(ActivePaidDraftPrePay {
+                receipt,
+                updated_approval_digest: Some(current_digest),
+                created_here: false,
+            }))
+        }
+        crate::hooks_state::PaidDraftLedgerReuse::Missing => {
+            let mut extra = serde_json::Map::new();
+            extra.insert("kind".into(), json!("payment_commitment"));
+            extra.insert("valid_before".into(), json!(valid_before));
+            let Some((receipt, approval_digest)) = check_pre_pay_guardrail_with_extra_and_digest(
+                opts,
+                command,
+                target,
+                Some(amount_cents),
+                asset,
+                pay_to,
+                auth_key,
+                Some(&extra),
+            )
+            .await?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(ActivePaidDraftPrePay {
+                receipt,
+                updated_approval_digest: Some(approval_digest),
+                created_here: true,
+            }))
+        }
+    }
 }
 
 fn eip3009_auth_key_with_origin_tag(
@@ -2152,7 +2400,7 @@ pub fn resolve_watch_route_name(
     envelope_kind: Option<&str>,
 ) -> &'static str {
     match envelope_kind {
-        Some("dm_request") => "on_dm_request",
+        Some("dm_request" | bba_proto::ENVELOPE_KIND_DM_REQUEST_LOCKED) => "on_dm_request",
         Some("rfq_quote") => "on_rfq_quote",
         Some("listing_relay" | "market_relay") => "on_listing_relay",
         Some("mls_group") => {

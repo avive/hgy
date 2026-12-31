@@ -148,7 +148,7 @@ async fn resolve_dm_carrier_bounds_for_terms_with(
     }
 }
 
-fn validate_nonzero_eth_address(raw: &str, flag_name: &str) -> Result<String, CliError> {
+pub(crate) fn validate_nonzero_eth_address(raw: &str, flag_name: &str) -> Result<String, CliError> {
     let trimmed = raw.trim();
     let Some(hex) = trimmed.strip_prefix("0x") else {
         return Err(bad_input(format!(
@@ -169,7 +169,7 @@ fn validate_nonzero_eth_address(raw: &str, flag_name: &str) -> Result<String, Cl
     Ok(norm)
 }
 
-fn selected_terms_payment_network() -> Result<&'static str, CliError> {
+pub(crate) fn selected_terms_payment_network() -> Result<&'static str, CliError> {
     #[cfg(feature = "test-doubles")]
     if let Ok(raw) = std::env::var("HGY_TEST_PAYMENT_NETWORK") {
         let trimmed = raw.trim();
@@ -190,7 +190,7 @@ fn selected_terms_payment_network() -> Result<&'static str, CliError> {
     Ok(BASE_MAINNET_CAIP2_NETWORK)
 }
 
-fn random_bytes32_hex() -> Result<String, CliError> {
+pub(crate) fn random_bytes32_hex() -> Result<String, CliError> {
     let bytes = random_bytes::<32>().internal_err()?;
     let mut out = String::with_capacity(66);
     out.push_str("0x");
@@ -199,6 +199,96 @@ fn random_bytes32_hex() -> Result<String, CliError> {
         let _ = write!(out, "{b:02x}");
     }
     Ok(out)
+}
+
+fn build_eip3009_typed_data_inner(
+    domain: &bba_proto::Eip712AssetDomain,
+    from: &str,
+    to: &str,
+    value_atomic: u64,
+    valid_after: serde_json::Value,
+    valid_before: serde_json::Value,
+    nonce: &str,
+) -> serde_json::Value {
+    json!({
+        "types": {
+            "EIP712Domain": [
+                { "name": "name", "type": "string" },
+                { "name": "version", "type": "string" },
+                { "name": "chainId", "type": "uint256" },
+                { "name": "verifyingContract", "type": "address" }
+            ],
+            "TransferWithAuthorization": [
+                { "name": "from", "type": "address" },
+                { "name": "to", "type": "address" },
+                { "name": "value", "type": "uint256" },
+                { "name": "validAfter", "type": "uint256" },
+                { "name": "validBefore", "type": "uint256" },
+                { "name": "nonce", "type": "bytes32" }
+            ]
+        },
+        "primaryType": "TransferWithAuthorization",
+        "domain": {
+            "name": domain.name,
+            "version": domain.version,
+            "chainId": domain.chain_id,
+            "verifyingContract": domain.asset,
+        },
+        "message": {
+            "from": from,
+            "to": to,
+            "value": value_atomic.to_string(),
+            "validAfter": valid_after,
+            "validBefore": valid_before,
+            "nonce": nonce,
+        }
+    })
+}
+
+/// Build the canonical EIP-712 `typed_data` JSON object for `hgy commitments terms`.
+#[must_use]
+pub(crate) fn build_eip3009_typed_data(
+    domain: &bba_proto::Eip712AssetDomain,
+    from: &str,
+    to: &str,
+    value_atomic: u64,
+    valid_after: u64,
+    valid_before: u64,
+    nonce: &str,
+) -> serde_json::Value {
+    build_eip3009_typed_data_inner(
+        domain,
+        from,
+        to,
+        value_atomic,
+        json!(valid_after),
+        json!(valid_before),
+        nonce,
+    )
+}
+
+/// Build the EIP-712 `typed_data` JSON object for `hgy dm send --draft <n> --json`, serializing
+/// all three `uint256` message fields (`value`, `validAfter`, `validBefore`) as decimal strings
+/// for uniform wallet-signing compatibility (Coinbase Wallet MCP `sign`, Foundry `cast`).
+#[must_use]
+pub(crate) fn build_eip3009_typed_data_string_uints(
+    domain: &bba_proto::Eip712AssetDomain,
+    from: &str,
+    to: &str,
+    value_atomic: u64,
+    valid_after: u64,
+    valid_before: u64,
+    nonce: &str,
+) -> serde_json::Value {
+    build_eip3009_typed_data_inner(
+        domain,
+        from,
+        to,
+        value_atomic,
+        json!(valid_after.to_string()),
+        json!(valid_before.to_string()),
+        nonce,
+    )
 }
 
 pub(super) async fn cmd_commitments_terms(
@@ -412,39 +502,15 @@ async fn prepare_commitments_terms_with(
     let nonce = random_bytes32_hex()?;
 
     Ok(json!({
-        "typed_data": {
-            "types": {
-                "EIP712Domain": [
-                    { "name": "name", "type": "string" },
-                    { "name": "version", "type": "string" },
-                    { "name": "chainId", "type": "uint256" },
-                    { "name": "verifyingContract", "type": "address" }
-                ],
-                "TransferWithAuthorization": [
-                    { "name": "from", "type": "address" },
-                    { "name": "to", "type": "address" },
-                    { "name": "value", "type": "uint256" },
-                    { "name": "validAfter", "type": "uint256" },
-                    { "name": "validBefore", "type": "uint256" },
-                    { "name": "nonce", "type": "bytes32" }
-                ]
-            },
-            "primaryType": "TransferWithAuthorization",
-            "domain": {
-                "name": domain.name,
-                "version": domain.version,
-                "chainId": domain.chain_id,
-                "verifyingContract": domain.asset,
-            },
-            "message": {
-                "from": norm_from,
-                "to": norm_to,
-                "value": atomic_value.to_string(),
-                "validAfter": 0u64,
-                "validBefore": valid_before,
-                "nonce": nonce,
-            }
-        }
+        "typed_data": build_eip3009_typed_data(
+            &domain,
+            &norm_from,
+            &norm_to,
+            atomic_value,
+            0,
+            valid_before,
+            &nonce,
+        )
     }))
 }
 

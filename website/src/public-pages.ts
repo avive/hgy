@@ -13,7 +13,7 @@ export const SHARE_IMAGE_PATH = SHARE_IMAGE.path;
 export const SHARE_IMAGE_URL = `${SITE_ORIGIN}${SHARE_IMAGE_PATH}`;
 export const SHARE_IMAGE_ALT = SHARE_IMAGE.alt;
 
-export type PublicPagePath = "/" | "/privacy/" | "/terms/" | "/open-source/" | "/contact/";
+export type PublicPagePath = "/" | "/paid-messages/" | "/privacy/" | "/terms/" | "/open-source/" | "/contact/";
 
 export interface PageEntry<P extends string = PublicPagePath> {
   /** The canonical path, with its trailing slash. */
@@ -53,6 +53,17 @@ export const HOME_PAGE: PageEntry<"/"> = {
 };
 
 export const SECONDARY_PUBLIC_PAGES: PageEntry[] = [
+  {
+    path: "/paid-messages/",
+    htmlFile: "paid-messages/index.html",
+    markdownPath: "/paid-messages.md",
+    module: "./src/paid-messages.tsx",
+    sourceFiles: ["src/paid-messages.tsx"],
+    title: "Get paid to read your messages | Hyperground",
+    description:
+      "Too much junk from strangers? Give them an address with a price on it. They attach the money, you take it in your own wallet, then you read and answer.",
+    breadcrumb: "Paid messages",
+  },
   {
     path: "/privacy/",
     htmlFile: "privacy/index.html",

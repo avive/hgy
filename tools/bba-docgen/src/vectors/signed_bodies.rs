@@ -44,13 +44,13 @@ use bba_proto::{
     DmPaymentRequestDto, EditBountyDto, EditPostRequestDto, ExternalCommitRequestDto,
     FreshnessRequestDto, GroupAdminRightsRequestDto, IdKind, ItemReceivedRequestDto,
     ItemRedeliverRequestDto, LeaveGroupRequestDto, MarketFlagRequestDto, MarketRelayMessageDto,
-    MlsCommitRequestDto, ModeratePostRequestDto, NotifyGroupAnnouncementRequestDto,
-    PayAccessRequestDto, PinPostRequestDto, PutCommunityGrantsBatchRequestDto,
-    PutEncryptedPersonalStateDto, PutGroupAccessRequestDto, PutGroupInfoRequestDto,
-    PutGroupLogSettingsRequestDto, PutGroupPinsRequestDto, PutInboxMarkersRequestDto,
-    PutLivingDocAccessRequestDto, PutLivingDocPolicyRequestDto, PutLivingDocRequestDto,
-    PutWakeRequestDto, PutWebhookRequestDto, QuoteDetachRequestDto, RateNoteDto,
-    RecoverDeviceRequestDto, RefundItemRequestDto, RemoveFollowerRequestDto,
+    MessagePriceRequestDto, MlsCommitRequestDto, ModeratePostRequestDto,
+    NotifyGroupAnnouncementRequestDto, PayAccessRequestDto, PinPostRequestDto,
+    PutCommunityGrantsBatchRequestDto, PutEncryptedPersonalStateDto, PutGroupAccessRequestDto,
+    PutGroupInfoRequestDto, PutGroupLogSettingsRequestDto, PutGroupPinsRequestDto,
+    PutInboxMarkersRequestDto, PutLivingDocAccessRequestDto, PutLivingDocPolicyRequestDto,
+    PutLivingDocRequestDto, PutWakeRequestDto, PutWebhookRequestDto, QuoteDetachRequestDto,
+    RateNoteDto, RecoverDeviceRequestDto, RefundItemRequestDto, RemoveFollowerRequestDto,
     RemoveIdentityRequestDto, ReplyPriceRequestDto, RepostRequestDto,
     RequestAccountDeletionRequestDto, ResealGroupLogRequestDto, ResolveAppealRequestDto,
     ResolveFlagDto, ResolveGroupJoinRequestDto, RetryAccountDeletionNoticeRequestDto,
@@ -558,7 +558,7 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
                 label,
             )?
         }
-        "bba-dm-request-v3" => single::<CreateDmRequestDto>(
+        "bba-dm-request-v3" | "bba-dm-request-v4" => single::<CreateDmRequestDto>(
             f.0,
             &signature_and_statement,
             &SigningAgent {
@@ -623,6 +623,9 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         )?,
         "bba-reply-price-v2" => {
             single::<ReplyPriceRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-message-price-v1" => {
+            single::<MessagePriceRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
         }
         "bba-access-price-v2" => {
             let (kind, target_id) = priced_place(f)?;

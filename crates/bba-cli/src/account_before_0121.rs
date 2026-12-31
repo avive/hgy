@@ -25,6 +25,7 @@ use crate::keystore::{
 use crate::mls_state::{
     MAX_MLS_STATE_FILE_BYTES, burned_watch_spool_path, decode_mls_state_plain, groups_root_dir,
 };
+use crate::paid_dm_drafts::resolve_paid_dm_drafts_path;
 use crate::private_file::sync_dir;
 use crate::{GlobalOpts, keystore_err};
 use bba_crypto::{RootIdentity, SealedKeystore, open_mls_state};
@@ -238,6 +239,12 @@ fn files_of_this_run(opts: &GlobalOpts, account: &OldAccount<'_>) -> Result<Vec<
     all.push(Files {
         owner: account.of_sealed_file(&staging, |plain| account.of_json(plain)),
         paths: vec![staging],
+        never_guessed: false,
+    });
+    let paid_drafts = resolve_paid_dm_drafts_path(&state.mls_state);
+    all.push(Files {
+        owner: account.of_sealed_file(&paid_drafts, |plain| account.of_json(plain)),
+        paths: vec![paid_drafts],
         never_guessed: false,
     });
     for path in [

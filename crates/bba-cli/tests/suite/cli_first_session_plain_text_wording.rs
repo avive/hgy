@@ -80,6 +80,7 @@ fn make_profile(
         verified_identities: Vec::new(),
         operator_account: false,
         last_activity_at_ms: None,
+        message_price: None,
     }
 }
 
@@ -767,6 +768,8 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
                                 reply_price_cents: None,
                                 silent: false,
                                 initiator_verified_identity: None, sender_proof: None,
+                                reply_answered_at_ms: None,
+                                attached_payment: None,
                             }],
                             next_cursor: None,
                         };

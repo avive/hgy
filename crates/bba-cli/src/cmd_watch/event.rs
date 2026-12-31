@@ -171,10 +171,23 @@ fn event_payload(
                 .filter(|m| parse_typed_id(IdKind::Event, m).is_ok()),
         ),
     };
+    let effective_dm_id = dm_id
+        .or_else(|| {
+            dec.locked_opening
+                .as_ref()
+                .map(|l| l.dm_id.as_str())
+                .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
+        })
+        .or_else(|| {
+            (dec.route == "on_dm_request")
+                .then_some(item.context_id.as_deref())
+                .flatten()
+                .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
+        });
     let fields = EventPayload {
         group_id,
         msg_id,
-        dm_id: dm_id.filter(|_| !is_group),
+        dm_id: effective_dm_id.filter(|_| !is_group),
         ..item_payload(dec)
     };
     let mut payload = build_callback_payload(dec, &fields);

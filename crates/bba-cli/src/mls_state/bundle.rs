@@ -7,10 +7,10 @@
 //!   `grp_...` filenames, group counts, and per-group sizes, binding the minimal Postcard public
 //!   header (`format_version`, `cipher_suite`, `compression`) into AES-256-GCM AAD.
 //! - Closed 10-variant [`BundleSlotV1`] allowlist makes arbitrary paths, `..`, `keystore.json`,
-//!   `hooks.toml`, `spend-ledger.json`, `core-tx.enc`, `*.reset.enc`, `*.lock`, and secrets
-//!   unrepresentable by construction. Inside the AEAD-authenticated payload, unknown tags in
-//!   `10..=127` are optional unit companion slots skipped with a warning, while unknown tags
-//!   `>= 128` and unknown `GroupStoreFile` names fail closed as `bundle_corrupt`.
+//!   `hooks.toml`, `spend-ledger.json`, `dm-drafts.enc`, `core-tx.enc`, `*.reset.enc`, `*.lock`,
+//!   and secrets unrepresentable by construction. Inside the AEAD-authenticated payload, unknown
+//!   tags in `10..=127` are optional unit companion slots skipped with a warning, while unknown
+//!   tags `>= 128` and unknown `GroupStoreFile` names fail closed as `bundle_corrupt`.
 
 pub(crate) use super::bundle_cli::cmd_bundle;
 

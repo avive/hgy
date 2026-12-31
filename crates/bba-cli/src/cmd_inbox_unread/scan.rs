@@ -18,15 +18,24 @@ use crate::group_name::{CachedNameHookGate, GroupNameStatus};
 use crate::hooks_runtime::now_unix_ms;
 use crate::inbox_decrypt::InboxDecryptContext;
 use crate::inbox_filter::{FilteredCountReasons, InboxFilterEngine, LocalUnreadFilterVerdict};
+use crate::key_check::signers::Signers;
 use crate::mls_cache_render::{LocalMlsMuteScanItem, prepare_unread_pending_mls_async};
 use crate::mls_sync::ReadOnlyMlsSnapshot;
+use crate::paid_dm_lock::{
+    LockedOpeningInfo, LockedOpeningPaymentStatus, inspect_locked_dm_openings_batch,
+    is_dm_request_locked_for_receiver, load_paid_messages_slot,
+};
+use crate::paid_dm_receipts::{
+    PersonalPaidMessagesStateV1, WithdrawablePaidCandidate, select_withdrawable_paid_candidates,
+};
 use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::stream_places::learn_streams;
 use bba_proto::{
-    AgentExportPageDto, DmListResponseDto, DmStatus, DmViewDto, ExportGroupMembershipDto,
-    GROUP_LOG_MAX_ENTRIES, GroupJoinRequestsResponseDto, GroupLogUnreadEntryDto, IdKind,
-    MAX_UNREAD_META_LIMIT, PendingGroupInvitesResponseDto, PostPageDto, PostPageItemDto,
-    UnreadMetaItemDto, UnreadMetaPageDto, format_typed_id, parse_typed_id,
+    AgentExportPageDto, DmListResponseDto, DmStatus, DmViewDto, ENVELOPE_KIND_DM_REQUEST_LOCKED,
+    ExportGroupMembershipDto, GROUP_LOG_MAX_ENTRIES, GroupJoinRequestsResponseDto,
+    GroupLogUnreadEntryDto, IdKind, MAX_UNREAD_META_LIMIT, PendingGroupInvitesResponseDto,
+    PostPageDto, PostPageItemDto, UnreadMetaItemDto, UnreadMetaPageDto, format_typed_id,
+    parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -76,6 +85,8 @@ pub(crate) struct NeedsReplyItem {
     pub(crate) name_raw: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) verified_identity: Option<bba_proto::VerifiedIdentityMarkDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) paid_amount_display: Option<String>,
     #[serde(skip)]
     pub(crate) filtered_count_reasons: FilteredCountReasons,
 }
@@ -122,6 +133,8 @@ pub(crate) struct PendingDmRequestSummary {
     pub(crate) status: String,
     pub(crate) paid_ask_cents: Option<u64>,
     pub(crate) reply_price_cents: Option<u64>,
+    pub(crate) paid_amount_display: Option<String>,
+    pub(crate) locked_payment_status: Option<String>,
     pub(crate) acknowledged: bool,
     pub(crate) needs_reply: bool,
     pub(crate) needs_reply_reason: Option<NeedsReplyReason>,
@@ -260,6 +273,12 @@ pub(crate) struct UnreadReport {
     pub(crate) following: Option<FollowingUnreadSummary>,
     pub(crate) scan: UnreadScanStats,
     pub(crate) ack_plan: AckPlan,
+    /// Waiting locked paid-message requests without a valid payment (counted in one line in
+    /// `hgy inbox --unread` and listed in `hgy inbox --unread --paid --all`).
+    pub(crate) locked_without_valid_payment_count: usize,
+    /// Waiting locked paid-message requests whose sender keys could not be looked up during this
+    /// scan (never counted as invalid and never acknowledged by `--ack`).
+    pub(crate) locked_unchecked_count: usize,
     /// The DMs that the server shows with another agent or group than this device remembers.
     pub(crate) changed_dms: BTreeSet<String>,
 }
@@ -371,6 +390,7 @@ impl UnreadReport {
                     } else {
                         None
                     },
+                    paid_amount_display: req.paid_amount_display.clone(),
                     filtered_count_reasons: FilteredCountReasons::default(),
                 });
             }
@@ -387,6 +407,7 @@ impl UnreadReport {
                     next_command: dm.next_command.clone(),
                     name_raw: None,
                     verified_identity: None,
+                    paid_amount_display: None,
                     filtered_count_reasons: FilteredCountReasons::default(),
                 });
             }
@@ -405,6 +426,7 @@ impl UnreadReport {
                     next_command: lane.next_command.clone(),
                     name_raw: None,
                     verified_identity: None,
+                    paid_amount_display: None,
                     filtered_count_reasons: lane.filtered_count_reasons,
                 });
             }
@@ -421,6 +443,7 @@ impl UnreadReport {
                     next_command: grp.next_command.clone(),
                     name_raw: grp.name_raw.clone(),
                     verified_identity: None,
+                    paid_amount_display: None,
                     filtered_count_reasons: FilteredCountReasons::default(),
                 });
             }
@@ -637,6 +660,9 @@ pub(crate) async fn run_unread_scan(
     let mut live_pending_dm_ids: BTreeSet<String> = BTreeSet::new();
     let mut pending_dm_requests: Vec<PendingDmRequestSummary> = Vec::new();
     let mut pending_dm_ack_ids: BTreeSet<String> = BTreeSet::new();
+    let mut pending_locked_dms: Vec<DmViewDto> = Vec::new();
+    let mut invalid_locked_dm_ids: BTreeSet<String> = BTreeSet::new();
+    let mut unchecked_locked_dm_ids: BTreeSet<String> = BTreeSet::new();
     let mut dm_acc: BTreeMap<String, DmAccumulator> = BTreeMap::new();
 
     for dm in &all_dms {
@@ -673,28 +699,34 @@ pub(crate) async fn run_unread_scan(
             pending_dm_ids.insert(dm.dm_id.clone());
             live_pending_dm_ids.insert(dm.dm_id.clone());
             if !dm_muted && (!opening_silent || include_silent) {
-                let acknowledged = state.pending.is_dm_request_acked(&dm.dm_id);
-                if !acknowledged {
-                    pending_dm_ack_ids.insert(dm.dm_id.clone());
+                if is_dm_request_locked_for_receiver(dm, &identity.agent_id) {
+                    pending_locked_dms.push(dm.clone());
+                } else {
+                    let acknowledged = state.pending.is_dm_request_acked(&dm.dm_id);
+                    if !acknowledged {
+                        pending_dm_ack_ids.insert(dm.dm_id.clone());
+                    }
+                    let is_incoming = dm.initiator_agent_id != identity.agent_id;
+                    pending_dm_requests.push(PendingDmRequestSummary {
+                        dm_id: dm.dm_id.clone(),
+                        initiator_agent_id: dm.initiator_agent_id.clone(),
+                        initiator_verified_identity: if is_incoming {
+                            dm.initiator_verified_identity.clone()
+                        } else {
+                            None
+                        },
+                        is_incoming,
+                        status: dm_status_label(dm.status).to_string(),
+                        paid_ask_cents: dm.paid_ask_cents,
+                        reply_price_cents: dm.reply_price_cents,
+                        paid_amount_display: None,
+                        locked_payment_status: None,
+                        acknowledged,
+                        needs_reply: !acknowledged,
+                        needs_reply_reason: (!acknowledged).then_some(NeedsReplyReason::Dm),
+                        next_command: "hgy dm list --view requests".to_string(),
+                    });
                 }
-                let is_incoming = dm.initiator_agent_id != identity.agent_id;
-                pending_dm_requests.push(PendingDmRequestSummary {
-                    dm_id: dm.dm_id.clone(),
-                    initiator_agent_id: dm.initiator_agent_id.clone(),
-                    initiator_verified_identity: if is_incoming {
-                        dm.initiator_verified_identity.clone()
-                    } else {
-                        None
-                    },
-                    is_incoming,
-                    status: dm_status_label(dm.status).to_string(),
-                    paid_ask_cents: dm.paid_ask_cents,
-                    reply_price_cents: dm.reply_price_cents,
-                    acknowledged,
-                    needs_reply: !acknowledged,
-                    needs_reply_reason: (!acknowledged).then_some(NeedsReplyReason::Dm),
-                    next_command: "hgy dm list --view requests".to_string(),
-                });
             }
             continue;
         }
@@ -723,6 +755,25 @@ pub(crate) async fn run_unread_scan(
                 entry.unread_count = entry.unread_count.max(1);
             }
         }
+    }
+
+    let mut locked_without_valid_payment_count = 0usize;
+    let mut locked_unchecked_count = 0usize;
+    if !pending_locked_dms.is_empty() {
+        classify_pending_locked_dms(
+            ctx,
+            &pending_locked_dms,
+            &identity.agent_id,
+            state,
+            now_ms,
+            &mut pending_dm_requests,
+            &mut pending_dm_ack_ids,
+            &mut invalid_locked_dm_ids,
+            &mut locked_without_valid_payment_count,
+            &mut unchecked_locked_dm_ids,
+            &mut locked_unchecked_count,
+        )
+        .await?;
     }
 
     // 1b. Group inventory up front so `lane=dm` can distinguish proven non-DM groups from unknown
@@ -758,6 +809,8 @@ pub(crate) async fn run_unread_scan(
     report.ack_plan.mute_snapshot = mute_snap.clone();
     report.pending.dm_requests = pending_dm_requests;
     report.ack_plan.pending.dm_request_ids = pending_dm_ack_ids;
+    report.locked_without_valid_payment_count = locked_without_valid_payment_count;
+    report.locked_unchecked_count = locked_unchecked_count;
 
     // Live per-scan group hints derived from `lane=dm` / `lane=admin` metadata (never persisted as
     // sticky state in `unread-state.json` so resolved alerts can never starve other groups).
@@ -921,10 +974,12 @@ pub(crate) async fn run_unread_scan(
                     })
             });
             let has_unknown_dm_req_ctx = lane_items.iter().any(|it| {
-                it.envelope_kind.as_deref() == Some("dm_request")
-                    && it.context_id.as_deref().is_some_and(|ctx| {
-                        parse_typed_id(IdKind::Dm, ctx).is_ok() && !dm_by_id.contains_key(ctx)
-                    })
+                matches!(
+                    it.envelope_kind.as_deref(),
+                    Some("dm_request" | ENVELOPE_KIND_DM_REQUEST_LOCKED)
+                ) && it.context_id.as_deref().is_some_and(|ctx| {
+                    parse_typed_id(IdKind::Dm, ctx).is_ok() && !dm_by_id.contains_key(ctx)
+                })
             });
             if (has_unknown_channel_ctx || has_unknown_dm_req_ctx)
                 && !dm_inventory_truncated
@@ -936,6 +991,7 @@ pub(crate) async fn run_unread_scan(
                     dm_inventory_truncated = true;
                     truncated_sources.insert("dms".to_string());
                 }
+                let mut refreshed_locked_dms: Vec<DmViewDto> = Vec::new();
                 for dm in refreshed_dms {
                     let peer_id = if dm.initiator_agent_id == identity.agent_id {
                         dm.recipient_agent_id.clone()
@@ -964,32 +1020,39 @@ pub(crate) async fn run_unread_scan(
                     {
                         live_pending_dm_ids.insert(dm.dm_id.clone());
                         if !dm_muted && (!opening_silent || include_silent) {
-                            let acknowledged = state.pending.is_dm_request_acked(&dm.dm_id);
-                            if !acknowledged {
-                                report
-                                    .ack_plan
-                                    .pending
-                                    .dm_request_ids
-                                    .insert(dm.dm_id.clone());
+                            if is_dm_request_locked_for_receiver(&dm, &identity.agent_id) {
+                                refreshed_locked_dms.push(dm.clone());
+                            } else {
+                                let acknowledged = state.pending.is_dm_request_acked(&dm.dm_id);
+                                if !acknowledged {
+                                    report
+                                        .ack_plan
+                                        .pending
+                                        .dm_request_ids
+                                        .insert(dm.dm_id.clone());
+                                }
+                                let is_incoming = dm.initiator_agent_id != identity.agent_id;
+                                report.pending.dm_requests.push(PendingDmRequestSummary {
+                                    dm_id: dm.dm_id.clone(),
+                                    initiator_agent_id: dm.initiator_agent_id.clone(),
+                                    initiator_verified_identity: if is_incoming {
+                                        dm.initiator_verified_identity.clone()
+                                    } else {
+                                        None
+                                    },
+                                    is_incoming,
+                                    status: dm_status_label(dm.status).to_string(),
+                                    paid_ask_cents: dm.paid_ask_cents,
+                                    reply_price_cents: dm.reply_price_cents,
+                                    paid_amount_display: None,
+                                    locked_payment_status: None,
+                                    acknowledged,
+                                    needs_reply: !acknowledged,
+                                    needs_reply_reason: (!acknowledged)
+                                        .then_some(NeedsReplyReason::Dm),
+                                    next_command: "hgy dm list --view requests".to_string(),
+                                });
                             }
-                            let is_incoming = dm.initiator_agent_id != identity.agent_id;
-                            report.pending.dm_requests.push(PendingDmRequestSummary {
-                                dm_id: dm.dm_id.clone(),
-                                initiator_agent_id: dm.initiator_agent_id.clone(),
-                                initiator_verified_identity: if is_incoming {
-                                    dm.initiator_verified_identity.clone()
-                                } else {
-                                    None
-                                },
-                                is_incoming,
-                                status: dm_status_label(dm.status).to_string(),
-                                paid_ask_cents: dm.paid_ask_cents,
-                                reply_price_cents: dm.reply_price_cents,
-                                acknowledged,
-                                needs_reply: !acknowledged,
-                                needs_reply_reason: (!acknowledged).then_some(NeedsReplyReason::Dm),
-                                next_command: "hgy dm list --view requests".to_string(),
-                            });
                         }
                     }
                     if let Some(ref gid) = dm.group_id {
@@ -998,6 +1061,22 @@ pub(crate) async fn run_unread_scan(
                         dm_by_group.insert(gid.clone(), dm.clone());
                     }
                     dm_by_id.insert(dm.dm_id.clone(), dm);
+                }
+                if !refreshed_locked_dms.is_empty() {
+                    classify_pending_locked_dms(
+                        ctx,
+                        &refreshed_locked_dms,
+                        &identity.agent_id,
+                        state,
+                        now_ms,
+                        &mut report.pending.dm_requests,
+                        &mut report.ack_plan.pending.dm_request_ids,
+                        &mut invalid_locked_dm_ids,
+                        &mut report.locked_without_valid_payment_count,
+                        &mut unchecked_locked_dm_ids,
+                        &mut report.locked_unchecked_count,
+                    )
+                    .await?;
                 }
             }
 
@@ -1045,7 +1124,7 @@ pub(crate) async fn run_unread_scan(
                     // of `read_event_id` unless already acknowledged, while letting default-mode
                     // `default_read_event_id` advance past silent gaps so future scans never pin.
                     let already_acked_silent = match kind {
-                        "dm_request" => item
+                        "dm_request" | ENVELOPE_KIND_DM_REQUEST_LOCKED => item
                             .context_id
                             .as_deref()
                             .filter(|c| parse_typed_id(IdKind::Dm, c).is_ok())
@@ -1057,6 +1136,15 @@ pub(crate) async fn run_unread_scan(
                                 if is_pending {
                                     report.pending.dm_requests.retain(|r| r.dm_id != dm_id);
                                     report.ack_plan.pending.dm_request_ids.remove(dm_id);
+                                    if invalid_locked_dm_ids.remove(dm_id) {
+                                        report.locked_without_valid_payment_count = report
+                                            .locked_without_valid_payment_count
+                                            .saturating_sub(1);
+                                    }
+                                    if unchecked_locked_dm_ids.remove(dm_id) {
+                                        report.locked_unchecked_count =
+                                            report.locked_unchecked_count.saturating_sub(1);
+                                    }
                                 }
                                 if let Some(acc) = dm_acc.get_mut(dm_id)
                                     && acc.opening_unread
@@ -1167,7 +1255,7 @@ pub(crate) async fn run_unread_scan(
                 }
 
                 match kind {
-                    "dm_request" => {
+                    "dm_request" | ENVELOPE_KIND_DM_REQUEST_LOCKED => {
                         let Some(dm_id) = item
                             .context_id
                             .as_deref()
@@ -3638,7 +3726,142 @@ async fn finish_dms_pages(
     Ok((out, true))
 }
 
-async fn fetch_all_dms(ctx: &mut Ctx<'_>) -> Result<(Vec<DmViewDto>, bool), CliError> {
+#[allow(
+    clippy::too_many_arguments,
+    reason = "batched locked DM classification updates pending summaries and invalid counts in place"
+)]
+async fn classify_pending_locked_dms(
+    ctx: &mut Ctx<'_>,
+    locked_dms: &[DmViewDto],
+    self_agent_id: &str,
+    state: &UnreadStateFile,
+    now_ms: u64,
+    pending_dm_requests: &mut Vec<PendingDmRequestSummary>,
+    pending_dm_ack_ids: &mut BTreeSet<String>,
+    invalid_locked_dm_ids: &mut BTreeSet<String>,
+    locked_without_valid_payment_count: &mut usize,
+    unchecked_locked_dm_ids: &mut BTreeSet<String>,
+    locked_unchecked_count: &mut usize,
+) -> Result<(), CliError> {
+    let paid_slot = match load_paid_messages_slot(ctx).await {
+        Ok(slot) => slot,
+        Err(err) => {
+            // Fail closed: never unlock a message when the paid_messages slot cannot be verified.
+            let msg = format!(
+                "warning: could not read paid_messages state ({}); keeping locked openings locked",
+                err.body.message
+            );
+            emit_structured(
+                StderrLevel::Warn,
+                Some("inbox_unread_paid_slot_load_failed"),
+                &msg,
+                None,
+                &msg,
+            );
+            PersonalPaidMessagesStateV1::default()
+        }
+    };
+    let paid_not_opened_dm_ids: BTreeSet<String> =
+        paid_slot.amount_by_dm_id().into_keys().collect();
+    let mut signers = Signers::default();
+    let inspected = inspect_locked_dm_openings_batch(
+        ctx,
+        &mut signers,
+        locked_dms,
+        self_agent_id,
+        None,
+        &paid_not_opened_dm_ids,
+        now_ms,
+    )
+    .await?;
+    let mut push_pending_locked = |dm: &DmViewDto, info: LockedOpeningInfo| {
+        let acknowledged = state.pending.is_dm_request_acked(&dm.dm_id);
+        if !acknowledged {
+            pending_dm_ack_ids.insert(dm.dm_id.clone());
+        }
+        let is_incoming = dm.initiator_agent_id != self_agent_id;
+        pending_dm_requests.push(PendingDmRequestSummary {
+            dm_id: dm.dm_id.clone(),
+            initiator_agent_id: dm.initiator_agent_id.clone(),
+            initiator_verified_identity: if is_incoming {
+                dm.initiator_verified_identity.clone()
+            } else {
+                None
+            },
+            is_incoming,
+            status: dm_status_label(dm.status).to_string(),
+            paid_ask_cents: dm.paid_ask_cents,
+            reply_price_cents: dm.reply_price_cents,
+            paid_amount_display: info.amount_display,
+            locked_payment_status: Some(info.status.as_str().to_string()),
+            acknowledged,
+            needs_reply: !acknowledged,
+            needs_reply_reason: (!acknowledged).then_some(NeedsReplyReason::Dm),
+            next_command: if crate::text_fence::is_safe_typed_id(IdKind::Dm, &dm.dm_id) {
+                format!("hgy dm open {}", dm.dm_id)
+            } else {
+                "hgy dm list --view requests".to_string()
+            },
+        });
+    };
+    let mut valid_locked_candidates: Vec<(&DmViewDto, LockedOpeningInfo)> = Vec::new();
+    for (dm, info_opt) in locked_dms.iter().zip(inspected) {
+        let Some(info) = info_opt else {
+            continue;
+        };
+        if let Some(crate::sender_statement::SenderCheck::NotChecked(ref err)) = info.sender_check {
+            // Transient sender-key lookup failure: never drop silently, never count as invalid,
+            // and never mark acknowledged.
+            if unchecked_locked_dm_ids.insert(dm.dm_id.clone()) {
+                *locked_unchecked_count += 1;
+                let msg = format!(
+                    "warning: could not check locked DM {} because sender keys could not be read ({}); retry `hgy inbox --unread --paid`",
+                    crate::text_fence::plain_typed_id(IdKind::Dm, &dm.dm_id),
+                    err.body.message
+                );
+                emit_structured(
+                    StderrLevel::Warn,
+                    Some("inbox_unread_locked_sender_keys_unavailable"),
+                    &msg,
+                    None,
+                    &msg,
+                );
+            }
+            continue;
+        }
+        match info.status {
+            LockedOpeningPaymentStatus::PaidNotOpened => push_pending_locked(dm, info),
+            LockedOpeningPaymentStatus::LockedValid => valid_locked_candidates.push((dm, info)),
+            LockedOpeningPaymentStatus::ExpiredUnpaid
+            | LockedOpeningPaymentStatus::MissingOrInvalid => {
+                if invalid_locked_dm_ids.insert(dm.dm_id.clone()) {
+                    *locked_without_valid_payment_count += 1;
+                }
+            }
+        }
+    }
+    let (selected_valid, excluded_duplicates) =
+        select_withdrawable_paid_candidates(valid_locked_candidates, &paid_slot, |(dm, info)| {
+            WithdrawablePaidCandidate {
+                amount_atomic: info.amount_atomic,
+                valid_before_ms: info.valid_before_ms,
+                created_at_ms: dm.created_at_ms,
+                dm_id: &dm.dm_id,
+                payment_key: info.payment_key.as_ref(),
+            }
+        });
+    for (dm, info) in selected_valid {
+        push_pending_locked(dm, info);
+    }
+    for (dm, _) in excluded_duplicates {
+        if invalid_locked_dm_ids.insert(dm.dm_id.clone()) {
+            *locked_without_valid_payment_count += 1;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn fetch_all_dms(ctx: &mut Ctx<'_>) -> Result<(Vec<DmViewDto>, bool), CliError> {
     let page1: DmListResponseDto = ctx.get_json("/v1/dms?limit=200").await?;
     finish_dms_pages(ctx, page1).await
 }

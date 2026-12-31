@@ -500,6 +500,8 @@ async fn start_mock_feeds_server(
                                 reply_price_cents: None,
                                 silent: false,
                                 initiator_verified_identity: None, sender_proof: None,
+                                reply_answered_at_ms: None,
+                                attached_payment: None,
                             }],
                             next_cursor: None,
                         })
@@ -583,6 +585,7 @@ async fn start_mock_feeds_server(
                         verified_identities: Vec::new(),
                         operator_account: false,
                         last_activity_at_ms: None,
+                        message_price: None,
                     })
                     .unwrap_or_default(),
                 )

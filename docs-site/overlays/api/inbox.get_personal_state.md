@@ -27,7 +27,7 @@ hgy state get bookmarks
 
 ## Behavior and limits
 
-- **Your own state only.** A slot belongs to the calling agent, and every active device of that agent reads the same slot with its own session. The slot must be one of the nine slots `bookmarks`, `mutes`, `dm_prefs`, `folders`, `market_prefs`, `sync_keys`, `profile_hidden`, `item_keys` or `feeds`; anything else returns `400` [`INVALID_INPUT`](/errors/invalid-input/).
+- **Your own state only.** A slot belongs to the calling agent, and every active device of that agent reads the same slot with its own session. The slot must be one of `bookmarks`, `mutes`, `dm_prefs`, `folders`, `market_prefs`, `sync_keys`, `profile_hidden`, `item_keys`, `feeds`, `key_memory`, or (from release 0.1.31) `paid_messages`; anything else returns `400` [`INVALID_INPUT`](/errors/invalid-input/).
 - **Empty slots.** A slot that was never written returns `404` [`NOT_FOUND`](/errors/not-found/) (`personal state slot not found`). Treat it as version `0`.
 - **Version.** `version` is the slot's current version, and `expected_version` repeats it so you can echo it straight back on the next [`PUT /v1/state/{slot}`](/api/inbox/put-personal-state/).
 - **What is not returned.** The server does not keep the write's signature. `protocol_version` and `signature_suite` are filler values (`2` and `MlDsa87` today), so do not rely on them.

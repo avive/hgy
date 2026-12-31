@@ -1321,15 +1321,21 @@ fn is_atx_heading(line: &str) -> bool {
 }
 
 /// Whether a non-empty `hgy` line violates composition rule L4: leading space/tab, leading
-/// `:`, `|`, `>`, `<`, `[`, `!`, `$`, `{` or `=`, leading `~~~`, `` ``` ``, `---`, `...` or
-/// `+++`, or a list marker (`-`/`*`/`+` + space/tab/end, or digits + `.`/`)` + space/tab/end).
+/// `:`, `|`, `>`, `<`, `[`, `!`, `$` (except a USD amount `$<digit>...`), `{` or `=`, leading
+/// `~~~`, `` ``` ``, `---`, `...` or `+++`, or a list marker (`-`/`*`/`+` + space/tab/end, or
+/// digits + `.`/`)` + space/tab/end).
 fn breaks_l4_line_start(line: &str) -> bool {
     let Some(first) = line.bytes().next() else {
         return false;
     };
+    if first == b'$' {
+        // Allow leading USD amounts like `$25.00` (single `$` followed by an ASCII digit), while
+        // still rejecting Markdown `$$` math blocks, `$ ` shell prompts, and `$var` tokens.
+        return !line.as_bytes().get(1).is_some_and(u8::is_ascii_digit);
+    }
     if matches!(
         first,
-        b' ' | b'\t' | b':' | b'|' | b'>' | b'<' | b'[' | b'!' | b'$' | b'{' | b'='
+        b' ' | b'\t' | b':' | b'|' | b'>' | b'<' | b'[' | b'!' | b'{' | b'='
     ) {
         return true;
     }

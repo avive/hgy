@@ -19,9 +19,9 @@ use crate::mls_payload_codec::{
     render_inbound_sealed_opening_or_note,
 };
 use crate::payment_commitment_cli::{
-    CommitmentPrePayReservation, CommitmentSendCarrier, OutboundMetadataFields, StdinSourceTracker,
+    CommitmentPrePayReservation, CommitmentSendCarrier, OutboundMetadataFields,
     fetch_agent_payable_x402_address_checked, fetch_self_payable_x402_address_best_effort,
-    load_payment_commitment_arg, parse_and_screen_fields_arg, payment_commitment_pre_send_terms,
+    load_fields_and_commitment_async, payment_commitment_pre_send_terms,
     validate_commitment_against_carrier,
 };
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
@@ -155,16 +155,10 @@ pub(crate) async fn cmd_channel_join_request(
         ));
     }
 
-    let mut stdin_tracker = StdinSourceTracker::default();
-    let outbound_fields: Option<OutboundMetadataFields> = fields_arg
-        .as_deref()
-        .map(|arg| parse_and_screen_fields_arg(arg, &mut stdin_tracker))
-        .transpose()?;
-    let payment_commitment: Option<Zeroizing<PaymentCommitment>> = payment_commitment_arg
-        .as_deref()
-        .map(|arg| load_payment_commitment_arg(arg, &mut stdin_tracker))
-        .transpose()?
-        .map(Zeroizing::new);
+    let (outbound_fields, payment_commitment): (
+        Option<OutboundMetadataFields>,
+        Option<Zeroizing<PaymentCommitment>>,
+    ) = load_fields_and_commitment_async(fields_arg, payment_commitment_arg).await?;
 
     let canonical_origin = crate::hooks_state::canonicalize_server_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::InvalidInput, e))?;

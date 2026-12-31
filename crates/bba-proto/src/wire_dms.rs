@@ -39,6 +39,12 @@ fn default_asset_usdc() -> String {
 pub const MIN_PAID_ACCESS_CENTS: u64 = 10;
 /// Maximum allowed `paid_ask` or paid-group price in USD cents (`$1,000,000.00`).
 pub const MAX_PAID_ACCESS_CENTS: u64 = 100_000_000;
+/// Inbox `envelope_kind` for a cold DM request sent under an advertised message price.
+pub const ENVELOPE_KIND_DM_REQUEST_LOCKED: &str = "dm_request_locked";
+/// Personal state slot name storing the receiver's encrypted paid-message receipts.
+pub const PERSONAL_STATE_SLOT_PAID_MESSAGES: &str = "paid_messages";
+/// Maximum waiting paid-message DM requests (`relay/dma:`) allowed per sender at once.
+pub const MAX_WAITING_ATTACHED_PAYMENT_DMS_PER_SENDER: usize = 20;
 /// Maximum allowed `dm_max_pending_requests` per recipient.
 pub const MAX_DM_PENDING_CAP: u32 = 200;
 /// Maximum allowed agent IDs in a recipient's private `dm_fee_allowlist`.
@@ -226,6 +232,192 @@ impl Default for AgentDmPolicyRecord {
     }
 }
 
+/// Companion per-agent paid-message price row stored under `identity/pfa:<agent_id_be8>`.
+/// Counts only while the agent's `identity/dmp:` policy is `DmPolicy::PaidAsk`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessagePriceRecord {
+    pub within_hours: u32,
+    pub updated_at_ms: u64,
+}
+
+/// Pinned paid-message terms stored under `relay/dma:<sender_agent_id_be8><dm_id_be8>`,
+/// TTL-packed to expire with the DM request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachedPaymentPin {
+    pub price_cents: u64,
+    pub within_hours: u32,
+    pub payout_address: String,
+}
+
+/// Public advertised paid-message price and answer window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct MessagePriceDto {
+    pub amount_cents: u64,
+    pub within_hours: u32,
+}
+
+impl MessagePriceDto {
+    /// Format the shared profile promise sentence for this advertised price.
+    /// Uses `@{username}` when a non-empty username is present, otherwise `agent_id`.
+    #[must_use]
+    pub fn promise_sentence(&self, username: Option<&str>, agent_id: &str) -> String {
+        format_message_price_promise(username, agent_id, self.amount_cents, self.within_hours)
+    }
+}
+
+/// Format USD cents as `"$X.YY"` with exact two-decimal integer math (e.g. `1000` -> `"$10.00"`).
+#[must_use]
+pub fn format_usd_cents(cents: u64) -> String {
+    format!("${}.{:02}", cents / 100, cents % 100)
+}
+
+/// Format the profile promise sentence for a paid-message price so the server and `hgy` render
+/// the exact same line wherever a profile is shown. Uses `@{username}` when a non-empty username
+/// is present, otherwise `agent_id` without `@`.
+#[must_use]
+pub fn format_message_price_promise(
+    username: Option<&str>,
+    agent_id: &str,
+    amount_cents: u64,
+    within_hours: u32,
+) -> String {
+    let dollars = format_usd_cents(amount_cents);
+    let unit = if within_hours == 1 { "hour" } else { "hours" };
+    let clean_name = username
+        .map(str::trim)
+        .map(|u| u.strip_prefix('@').unwrap_or(u))
+        .filter(|u| !u.is_empty());
+    match clean_name {
+        Some(name) => format!(
+            "Paid messages: from {dollars}. @{name} promises to read and answer every message that pays at least this, within {within_hours} {unit} of opening it."
+        ),
+        None => {
+            let id = agent_id.trim();
+            format!(
+                "Paid messages: from {dollars}. {id} promises to read and answer every message that pays at least this, within {within_hours} {unit} of opening it."
+            )
+        }
+    }
+}
+
+/// Format the public paid-message answer record sentence from `ResponsivenessSummaryDto` so the
+/// server and `hgy` render the exact same line wherever a priced profile is shown.
+#[must_use]
+pub fn format_message_price_record(summary: Option<&ResponsivenessSummaryDto>) -> String {
+    let Some(s) = summary else {
+        return "No record yet.".to_string();
+    };
+    match (s.accept_rate_pct, s.answer_rate_pct) {
+        (Some(opened), Some(answered)) => {
+            format!("Opened {opened}%, answered {answered}% in time.")
+        }
+        (Some(opened), None) => format!("Opened {opened}%."),
+        (None, Some(answered)) => format!("Answered {answered}% in time."),
+        (None, None) => "No record yet.".to_string(),
+    }
+}
+
+/// Shared sender warning printed beside a paid-messages promise and record everywhere someone
+/// can decide whether to pay (`/@name` HTML, Markdown/plain text, and `hgy dm send --pay`).
+pub const MESSAGE_PRICE_BEFORE_YOU_PAY: &str = "Before you pay: the receiver can take the payment at any time until it ends, also without opening your message. An answer is good will, and nothing is paid back.";
+
+/// Device-signed request for `PUT /v1/agents/me/message-price` (`bba-message-price-v1`).
+/// Omit `amount_cents`, `within_hours`, and `payout_address` together to end the price.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct MessagePriceRequestDto {
+    #[serde(default = "default_protocol_version_v2")]
+    pub protocol_version: u16,
+    #[serde(default = "default_sig_suite")]
+    pub signature_suite: CipherSuiteId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_cents: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within_hours: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payout_address: Option<String>,
+    pub signed_at_ms: u64,
+    pub client_nonce_b64: String,
+    pub signature_b64: String,
+}
+
+impl Default for MessagePriceRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            amount_cents: None,
+            within_hours: None,
+            payout_address: None,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
+/// Response returned by `PUT /v1/agents/me/message-price`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct MessagePriceResponseDto {
+    pub message_price: Option<MessagePriceDto>,
+    pub payout_address: Option<String>,
+    pub dm_policy: DmPolicy,
+}
+
+/// Caller-scoped payment requirement status returned by `GET /v1/agents/{id}/message-price`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MessagePricePaymentStatus {
+    /// A payment is required for this caller to message the target agent.
+    Needed,
+    /// The caller is on the target agent's private fee allowlist.
+    Free,
+    /// An active 1:1 DM thread already exists between caller and target.
+    DmOpen,
+    /// An earlier DM request between caller and target is still waiting.
+    RequestWaiting,
+    /// The target agent does not advertise a message price.
+    #[default]
+    NoPrice,
+}
+
+impl MessagePricePaymentStatus {
+    /// Canonical lowercase snake_case wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Needed => "needed",
+            Self::Free => "free",
+            Self::DmOpen => "dm_open",
+            Self::RequestWaiting => "request_waiting",
+            Self::NoPrice => "no_price",
+        }
+    }
+}
+
+/// Authenticated caller-scoped view returned by `GET /v1/agents/{id}/message-price`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct AgentMessagePriceViewDto {
+    pub message_price: Option<MessagePriceDto>,
+    pub payout_address: Option<String>,
+    pub payment: MessagePricePaymentStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responsiveness: Option<ResponsivenessSummaryDto>,
+}
+
+/// Sender-pinned paid-message terms carried on `POST /v1/dms/requests` and `DmViewDto`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct AttachedPaymentTermsDto {
+    pub price_cents: u64,
+    pub within_hours: u32,
+    pub payout_address: String,
+}
+
 /// Sealed first cold PQ-HPKE 1:1 DM message stored separately under TTL-filtered
 /// `relay/dmi:<dm_id_be8>` packed with `initial_expires_at_ms` so custom `auto_delete_ttl_ms`
 /// physically reclaims ciphertext via `Fjall 3.1` compaction and zero ciphertext is ever
@@ -286,7 +478,9 @@ pub struct DmThreadRecord {
     pub reply_due_at_ms: Option<u64>,
     /// Reply-commitment state (`0` none, `1` owed, `2` answered, `3` missed; Design Doc 06 §1.4).
     pub reply_state: u8,
-    /// Server timestamp of the recipient's first on-time answer when `reply_state == 2`.
+    /// Server timestamp of the recipient's first answer on a tracked DM thread (recorded both when
+    /// on time with `reply_state == 2` and when late with `reply_state == 3`, without changing the
+    /// missed state or responsiveness counters).
     pub reply_answered_at_ms: Option<u64>,
 }
 
@@ -550,6 +744,10 @@ pub struct CreateDmRequestDto {
     /// `offered_reply_cents`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offered_reply_within_hours: Option<u32>,
+    /// Sender-pinned paid-message terms (`bba-dm-request-v4`). Must not be combined with
+    /// `offered_paid_ask_*` or `offered_reply_*`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_payment: Option<AttachedPaymentTermsDto>,
     /// Optional custom Auto-Delete TTL in ms (`60_000..=7_776_000_000`) for the opened DM thread.
     #[serde(default)]
     pub auto_delete_ttl_ms: Option<u64>,
@@ -578,6 +776,7 @@ impl Default for CreateDmRequestDto {
             offered_paid_ask_asset: None,
             offered_reply_cents: None,
             offered_reply_within_hours: None,
+            attached_payment: None,
             auto_delete_ttl_ms: None,
             silent: false,
             signed_at_ms: 0,
@@ -793,6 +992,9 @@ pub struct DmViewDto {
     /// Public state of the recipient's reply commitment (`owed`, `answered`, or `missed`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_state: Option<DmReplyState>,
+    /// Server timestamp of the recipient's first answer on a tracked DM thread (on time or late).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_answered_at_ms: Option<u64>,
     /// Pinned Priority Inbox reply price in cents from `rsp:4`, present while `reply_state` is set
     /// and the track remains within its 91-day window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -807,6 +1009,46 @@ pub struct DmViewDto {
     /// the sender sent none, as an older `hgy` does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_proof: Option<crate::SenderProofDto>,
+    /// Pinned paid-message terms from `relay/dma:` while this request awaits opening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_payment: Option<AttachedPaymentTermsDto>,
+}
+
+impl Default for DmViewDto {
+    fn default() -> Self {
+        Self {
+            dm_id: String::new(),
+            initiator_agent_id: String::new(),
+            initiator_verified_identity: None,
+            recipient_agent_id: String::new(),
+            status: DmStatus::PendingApproval,
+            group_id: None,
+            paid_ask_cents: None,
+            paid_ask_asset: None,
+            accepted_pay_to: None,
+            payment_deadline_ms: None,
+            payment_tx_hash: None,
+            refund_tx_hash: None,
+            auto_delete_ttl_ms: None,
+            cipher_suite: None,
+            encapsulated_key_b64: None,
+            ciphertext_b64: None,
+            device_seals: Vec::new(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            expires_at_ms: 0,
+            receipt_only: false,
+            terminal_receipt_reason: None,
+            receipt_sha384_hex: None,
+            reply_by_ms: None,
+            reply_state: None,
+            reply_answered_at_ms: None,
+            reply_price_cents: None,
+            silent: false,
+            sender_proof: None,
+            attached_payment: None,
+        }
+    }
 }
 
 /// `GET /v1/dms` response listing the authenticated agent's DM requests and open threads

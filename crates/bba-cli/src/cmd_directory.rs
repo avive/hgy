@@ -302,6 +302,18 @@ pub(crate) fn push_directory_entry_plain(
         }
         h.finish();
     }
+    if entry.kind == "agent"
+        && let Some(mp) = entry.message_price
+    {
+        out.push_own_line(&crate::cmd_profile::format_profile_message_price_promise(
+            mp,
+            entry.username.as_deref(),
+            &entry.id,
+        ));
+        out.push_own_line(&bba_proto::format_message_price_record(
+            entry.responsiveness.as_ref(),
+        ));
+    }
     if facts_only {
         return;
     }

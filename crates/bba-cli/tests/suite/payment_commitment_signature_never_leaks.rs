@@ -1,5 +1,5 @@
 //! Exhaustive non-leakage tests proving `payment_commitment.signature` (valid AND each of the
-//! 8 invalid `PaymentCommitmentReason` cases) NEVER leaks into:
+//! 9 invalid `PaymentCommitmentReason` cases) NEVER leaks into:
 //! 1. Plain-text output (`dm read`, `dm list`, `inbox`, `export --decrypt`)
 //! 2. CLI errors (stderr and `--json` error JSON on load, carrier, payee, and hook refusals)
 //! 3. `[pre_send]` hook stdin JSON
@@ -20,10 +20,10 @@ use bba_crypto::{
 };
 use bba_proto::{
     AgentExportPageDto, ApiErrorBody, BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_USDC_ADDRESS,
-    CipherSuiteId, DmListResponseDto, DmStatus, DmViewDto, ErrorCode, ExportSection, IdKind,
-    PAYMENT_COMMITMENT_TYPE, PaymentCommitment, PaymentCommitmentReason, ReputationBreakdownDto,
-    ReputationMetrics, SealedInboxItemDto, StandingTier, b64_encode, encode_sealed_message_v3,
-    format_typed_id,
+    CipherSuiteId, DmListResponseDto, DmStatus, DmViewDto, ERC6492_MAGIC_SUFFIX_HEX, ErrorCode,
+    ExportSection, IdKind, PAYMENT_COMMITMENT_TYPE, PaymentCommitment, PaymentCommitmentReason,
+    ReputationBreakdownDto, ReputationMetrics, SealedInboxItemDto, StandingTier, b64_encode,
+    encode_sealed_message_v3, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -47,7 +47,7 @@ const VALID_SIG: &str = concat!(
     "1b"
 );
 
-// Distinct canary substrings embedded inside each of the 8 invalid commitments' `signature`
+// Distinct canary substrings embedded inside each of the 9 invalid commitments' `signature`
 // fields so even a single leaked character sequence is caught deterministically.
 const INVALID_SIG_CANARIES: &[(&str, PaymentCommitmentReason, &str)] = &[
     (
@@ -90,6 +90,11 @@ const INVALID_SIG_CANARIES: &[(&str, PaymentCommitmentReason, &str)] = &[
         PaymentCommitmentReason::BadSignatureFormat,
         "CANARY_BAD_SIG_08_SECRET",
     ),
+    (
+        "wallet_not_created",
+        PaymentCommitmentReason::WalletNotCreated,
+        "dead0909dead0909dead0909dead0909",
+    ),
 ];
 
 fn valid_pc(valid_before: u64) -> PaymentCommitment {
@@ -108,10 +113,15 @@ fn valid_pc(valid_before: u64) -> PaymentCommitment {
 }
 
 fn invalid_pc_json(reason: PaymentCommitmentReason, canary: &str, valid_before: u64) -> Value {
-    let sig_hex = if reason == PaymentCommitmentReason::BadSignatureFormat {
-        json!(canary)
-    } else {
-        json!(format!("0x{canary}{}", "ef".repeat(48)))
+    let sig_hex = match reason {
+        PaymentCommitmentReason::BadSignatureFormat => json!(canary),
+        PaymentCommitmentReason::WalletNotCreated => {
+            json!(format!(
+                "0x{canary}{}{ERC6492_MAGIC_SUFFIX_HEX}",
+                "ef".repeat(64)
+            ))
+        }
+        _ => json!(format!("0x{canary}{}", "ef".repeat(48))),
     };
     let mut obj = json!({
         "type": PAYMENT_COMMITMENT_TYPE,
@@ -139,7 +149,8 @@ fn invalid_pc_json(reason: PaymentCommitmentReason, canary: &str, valid_before: 
             obj["valid_after"] = json!(valid_before + 10);
         }
         PaymentCommitmentReason::BadNonce => obj["nonce"] = json!("0x1234"),
-        PaymentCommitmentReason::BadSignatureFormat => {}
+        PaymentCommitmentReason::BadSignatureFormat | PaymentCommitmentReason::WalletNotCreated => {
+        }
     }
     obj
 }
@@ -294,6 +305,8 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
         silent: false,
         initiator_verified_identity: None,
         sender_proof: None,
+        reply_answered_at_ms: None,
+        attached_payment: None,
     });
     inbox_vec.push(SealedInboxItemDto {
         event_id: format_typed_id(IdKind::Event, 100),
@@ -366,6 +379,8 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
             silent: false,
             initiator_verified_identity: None,
             sender_proof: None,
+            reply_answered_at_ms: None,
+            attached_payment: None,
         });
         inbox_vec.push(SealedInboxItemDto {
             event_id: format_typed_id(IdKind::Event, evt_raw),
@@ -978,6 +993,143 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
 
     let _ = stop_tx.send(());
     while srv_tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn inline_payment_commitment_argument_never_echoes_signature_in_text_or_json() -> TestResult {
+    let dir = temp_dir("inline-arg-no-leak")?;
+    let home = dir.join("home");
+    let hgy_dir = home.join(".hgy");
+    fs::create_dir_all(&hgy_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&hgy_dir, fs::Permissions::from_mode(0o700))?;
+    }
+    let ks_path = hgy_dir.join("keystore.json");
+    let mls_path = hgy_dir.join("mls-state.enc");
+    let pass_file = dir.join("pass");
+    write_mode(&pass_file, b"inline-no-leak-pass", 0o600)?;
+
+    let bob_id = format_typed_id(IdKind::Agent, 310_902);
+    let grp_id = format_typed_id(IdKind::Channel, 330_902);
+    let now_s = now_unix_ms() / 1_000;
+    let inline_json = serde_json::to_string(&valid_pc(now_s + 3_600))?;
+    let inline_hex_canary = concat!(
+        "0x",
+        "c0ffee1234567890c0ffee1234567890c0ffee1234567890c0ffee1234567890",
+        "baadf00d12345678baadf00d12345678baadf00d12345678baadf00d12345678",
+        "1b"
+    );
+    let missing_path_canary = "nonexistent-CANARY_SECRET_PATH_9999.sig";
+
+    let inline_inputs = [
+        ("inline_json", inline_json.as_str(), "a1b2c3d4e5f60718"),
+        ("inline_hex", inline_hex_canary, "c0ffee1234567890"),
+        (
+            "missing_path_secret",
+            missing_path_canary,
+            "CANARY_SECRET_PATH_9999",
+        ),
+    ];
+
+    let command_templates: [(&str, Vec<String>); 3] = [
+        (
+            "dm_request",
+            vec![
+                "dm".into(),
+                "request".into(),
+                "--to".into(),
+                bob_id.clone(),
+                "--body".into(),
+                "hi".into(),
+                "--payment-commitment".into(),
+            ],
+        ),
+        (
+            "dm_send",
+            vec![
+                "dm".into(),
+                "send".into(),
+                bob_id.clone(),
+                "--body".into(),
+                "hi".into(),
+                "--payment-commitment".into(),
+            ],
+        ),
+        (
+            "group_join_request",
+            vec![
+                "group".into(),
+                "join-request".into(),
+                grp_id.clone(),
+                "--note".into(),
+                "hi".into(),
+                "--payment-commitment".into(),
+            ],
+        ),
+    ];
+
+    for (cmd_label, base_args) in &command_templates {
+        for (input_label, raw_arg, canary) in inline_inputs {
+            for json_flag in [false, true] {
+                let mut args: Vec<&str> = Vec::new();
+                if json_flag {
+                    args.push("--json");
+                }
+                for a in base_args {
+                    args.push(a.as_str());
+                }
+                args.push(raw_arg);
+                let out = run_hgy(
+                    &home,
+                    "http://127.0.0.1:1",
+                    &ks_path,
+                    &mls_path,
+                    &pass_file,
+                    None,
+                    &args,
+                )
+                .await?;
+                assert_eq!(
+                    out.status.code(),
+                    Some(2),
+                    "{cmd_label}/{input_label}/json={json_flag} must fail with exit 2"
+                );
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    !stdout.contains(canary) && !stdout.contains(raw_arg),
+                    "{cmd_label}/{input_label}/json={json_flag} leaked into stdout: {stdout}"
+                );
+                assert!(
+                    !stderr.contains(canary) && !stderr.contains(raw_arg),
+                    "{cmd_label}/{input_label}/json={json_flag} leaked into stderr: {stderr}"
+                );
+                if json_flag {
+                    let v: Value = serde_json::from_str(stderr.trim())?;
+                    assert_eq!(v["code"], "INVALID_INPUT");
+                    let hint = v["hint"].as_str().unwrap_or_default();
+                    assert!(
+                        hint.contains("--payment-commitment"),
+                        "expected actionable hint naming --payment-commitment, got: {hint}"
+                    );
+                }
+                let last_err_path = hgy_dir.join(".hgy-last-error.json");
+                if last_err_path.exists() {
+                    let sidecar = fs::read_to_string(&last_err_path)?;
+                    assert!(
+                        !sidecar.contains(canary) && !sidecar.contains(raw_arg),
+                        "{cmd_label}/{input_label}/json={json_flag} leaked into .hgy-last-error.json: {sidecar}"
+                    );
+                }
+            }
+        }
+    }
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

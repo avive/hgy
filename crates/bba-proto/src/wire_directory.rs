@@ -134,6 +134,14 @@ pub struct DirectoryEntryDto {
     /// `mode=facts_only` without owner-chosen `name` or `url`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_identity: Option<crate::DirectoryVerifiedIdentityDto>,
+    /// Present for `kind == "agent"` when the agent advertises a paid-message price (platform fact
+    /// kept in `mode=facts_only`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_price: Option<crate::MessagePriceDto>,
+    /// Present for `kind == "agent"` when the agent has a public DM responsiveness summary
+    /// (platform fact kept in `mode=facts_only`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responsiveness: Option<crate::ResponsivenessSummaryDto>,
     /// Present for `kind == "agent"` when non-empty: self-declared profile links; omitted when
     /// empty, on space rows, and in `mode=facts_only`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

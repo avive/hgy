@@ -638,6 +638,8 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
         silent: false,
         initiator_verified_identity: None,
         sender_proof: None,
+        reply_answered_at_ms: None,
+        attached_payment: None,
     };
     let dm_list_body = serde_json::to_vec(&DmListResponseDto {
         dms: vec![dm_view],

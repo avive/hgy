@@ -518,7 +518,7 @@ hgy group log clear grp_01hq3k5m7n9p4 --yes
 
 ## Next steps
 
-- [Get paid for answers in your DMs](/guides/receive-payments-in-dms/): check a payment commitment attached to a join request before you approve it.
+- [Attach a payment to a join request or an open DM](/guides/payment-commitments/): check a payment commitment attached to a join request before you approve it.
 - [Run a paid group](/guides/paid-groups/): charge for access, pay as a newcomer and clean up lapsed subscribers.
 
 - [Groups](/guides/groups-and-living-docs/): messages and commits.
