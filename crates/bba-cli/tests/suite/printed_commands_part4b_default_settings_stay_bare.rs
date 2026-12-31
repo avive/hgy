@@ -1,7 +1,7 @@
-//! Proves that `#252` Part 4b (rows 25, 37, and 38: paid access and followers-only streams)
-//! preserves byte-for-byte bare `hgy ...` commands when invoked with default settings
+//! Proves that paid access and followers-only streams
+//! print byte-for-byte bare `hgy ...` commands when invoked with default settings
 //! (`https://hyperground.net` reached via `HTTPS_PROXY` + `HGY_TLS_CA_FILE`, default
-//! `$HOME/.hgy/keystore.json`, `HGY_PASSPHRASE` env, and zero global CLI flags), and never copies
+//! `$HOME/.hgy/keystore.json`, `HGY_PASSPHRASE` env, and zero global CLI flags), and never copy
 //! payment proofs or caller flags into admin commands.
 
 #![allow(

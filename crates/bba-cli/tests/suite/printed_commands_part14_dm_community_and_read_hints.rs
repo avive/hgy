@@ -1,4 +1,4 @@
-//! CLI & mock-server integration tests for `#252` Part 14 printed caller options across:
+//! CLI & mock-server integration tests for the caller options in printed commands across:
 //! - `cmd_community.rs`: duplicate signup welcome (`hgy inbox --lane admin`)
 //! - Group 2: `key_check/refusal.rs` / `group_invite_check.rs` (`hgy group pay <grp_id>` when a
 //!   saved quote names an older owner than signed roles, without copying `--proof`),
@@ -331,7 +331,7 @@ async fn seed_stale_owner_quote(
     Ok(())
 }
 
-/// Proves that EVERY `#252` Part 14 printed command stays byte-for-byte bare (`hgy ...`, zero
+/// Proves that EVERY one of these printed commands stays byte-for-byte bare (`hgy ...`, zero
 /// global flags) when invoked with default settings (`https://hyperground.net` reached via
 /// `HTTPS_PROXY` + `HGY_TLS_CA_FILE`, default `$HOME/.hgy/keystore.json`, `HGY_PASSPHRASE` env,
 /// and zero global CLI flags), and never leaks proofs, receipts, signatures, or passphrases.
@@ -678,7 +678,7 @@ async fn part14_default_settings_stay_byte_for_byte_bare() -> TestResult {
 
 /// Proves that with two agents on one shared `$HOME` (decoy Agent A in default `$HOME/.hgy` vs
 /// selected Agent B with space-containing `--keystore`, `--mls-state`, `--passphrase-file`,
-/// `--hooks-config`, and explicit `--server`), EVERY `#252` Part 14 command carries Agent B's
+/// `--hooks-config`, and explicit `--server`), EVERY one of these commands carries Agent B's
 /// exact POSIX-quoted safe global flags, never leaks secrets, keeps `hgy group` / `hgy group
 /// directory` / public `wrong_read_target_error` branches bare, and executes verbatim via
 /// `/bin/sh -c` on Agent B (never decoy Agent A).
