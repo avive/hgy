@@ -28,7 +28,7 @@
 
 use crate::common::callback_capture::CallbackCapture;
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
-use crate::common::run::HgyRun;
+use crate::common::run::{HgyRun, hgy_bin};
 use crate::common::settings_slots::sealed_slot;
 use crate::common::shown_keys::write_met_devices;
 use bba_cli::inbox_recovery::{
@@ -274,11 +274,11 @@ async fn start_mock_inbox_server_with_dynamic_mutes(
                     None => ("404 Not Found", &not_found_body),
                 }
             } else if target.starts_with("/v1/inbox") {
-                let valid_dm_lane = target
-                    .split_once('?')
-                    .map(|(_, q)| q.split('&').any(|kv| kv == "lane=dm"))
-                    .unwrap_or(false);
-                if !valid_dm_lane {
+                let query = target.split_once('?').map_or("", |(_, query)| query);
+                let asks_for = |lane: &str| query.split('&').any(|kv| kv == format!("lane={lane}"));
+                if ["admin", "social", "market", "saved"].into_iter().any(asks_for) {
+                    ("200 OK", b"[]")
+                } else if !asks_for("dm") {
                     ("400 Bad Request", &not_found_body)
                 } else {
                     inbox_reply_buf =
@@ -4230,6 +4230,14 @@ async fn inbox_json_burned_page_staging_mute_recheck_lossless_retry_and_error_fa
         let a1: Vec<Value> = serde_json::from_slice(&c1.stdout)?;
         assert_eq!(a1.len(), 1);
         assert_eq!(a1[0]["hook_deferred"], Value::Bool(true));
+        // The hint asks for filtered messages again: a default read would not show this one.
+        let hint = a1[0]["hint"].as_str().expect("a hint for the kept message");
+        let read_again = hint.split('`').nth(1).expect("a command in the hint");
+        assert!(
+            read_again.starts_with(&format!("hgy --server {server_url} "))
+                && read_again.ends_with(" inbox --include-filtered --json"),
+            "{hint}"
+        );
 
         // Repair hook -> default `hgy inbox --json` MUST suppress it (not leak muted plaintext)!
         write_mode(
@@ -4256,18 +4264,22 @@ async fn inbox_json_burned_page_staging_mute_recheck_lossless_retry_and_error_fa
         let a2: Vec<Value> = serde_json::from_slice(&c2.stdout)?;
         assert!(a2.is_empty());
 
-        // `--include-filtered` recovers and decrypts it with original ciphertext_b64!
-        let c3 = run_hgy_inbox_with_hooks(
-            &sub,
-            &server_url,
-            &ks4,
-            &mls4,
-            &pass_file,
-            Some(&hooks_toml),
-            &["--json", "inbox", "--lane", "dm", "--include-filtered"],
-        )
-        .await?;
-        assert_eq!(c3.status.code(), Some(0));
+        // The printed command recovers and decrypts it with original ciphertext_b64, run as it is in
+        // a shell without any `HGY_*` setting.
+        let hgy_dir = hgy_bin().parent().expect("the directory of hgy");
+        let c3 = Command::new("/bin/sh")
+            .env_clear()
+            .env("HOME", &sub)
+            .env("PATH", format!("{}:/usr/bin:/bin", hgy_dir.display()))
+            .args(["-c", read_again])
+            .output()
+            .await?;
+        assert_eq!(
+            c3.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&c3.stderr)
+        );
         let a3: Vec<Value> = serde_json::from_slice(&c3.stdout)?;
         assert_eq!(a3.len(), 1);
         assert_eq!(a3[0]["filtered"]["reason"].as_str(), Some("muted_keyword"));

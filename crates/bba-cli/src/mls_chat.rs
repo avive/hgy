@@ -2866,34 +2866,41 @@ pub(crate) async fn best_effort_reseal_group_docs(opts: &GlobalOpts, channel_id:
         .await;
 }
 
-fn warn_if_commitment_pin_overflow(admission: Option<CommitmentPinAdmission>) {
+fn warn_if_commitment_pin_overflow(
+    admission: Option<CommitmentPinAdmission>,
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+) {
     let Some(adm) = admission else {
         return;
     };
     if !adm.is_unpinned_overflow() {
         return;
     }
-    let msg = match adm {
+    let limit = match adm {
         CommitmentPinAdmission::RefusedSenderCap => {
-            "commitment pin limit reached for this sender (max 8 pinned per sender); remaining commitments stay subject to cache eviction (see `hgy commitments`)"
+            "commitment pin limit reached for this sender (max 8 pinned per sender)"
         }
         CommitmentPinAdmission::RefusedTotalCap => {
-            "device commitment pin count limit reached (max 256 pinned); remaining commitments stay subject to cache eviction (see `hgy commitments`)"
+            "device commitment pin count limit reached (max 256 pinned)"
         }
         CommitmentPinAdmission::RefusedBytesCap => {
-            "device commitment pin byte limit reached (max 2 MiB pinned); remaining commitments stay subject to cache eviction (see `hgy commitments`)"
+            "device commitment pin byte limit reached (max 2 MiB pinned)"
         }
         CommitmentPinAdmission::Pinned
         | CommitmentPinAdmission::AlreadyPinned
         | CommitmentPinAdmission::NotEligible => return,
     };
+    let list_cmd = cmd_globals.format_cmd("commitments");
+    let msg =
+        format!("{limit}; remaining commitments stay subject to cache eviction (see `{list_cmd}`)");
     crate::stderr_out::emit_structured(
         crate::stderr_out::StderrLevel::Warn,
         None,
-        msg,
+        &msg,
         Some("commitment_pin_budget_full"),
         &format!("warning: {msg}"),
     );
+    cmd_globals.warn_if_omitted();
 }
 
 /// Cache a decrypted non-burn-on-read MLS message in `LocalMlsStateV2::cached_messages` with a
@@ -5337,7 +5344,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                         if adm.is_unpinned_overflow()
                             && warned_overflow_pin_ids.insert(row.wire.msg_id.clone())
                         {
-                            warn_if_commitment_pin_overflow(Some(adm));
+                            warn_if_commitment_pin_overflow(Some(adm), &session.cmd_globals);
                         }
                     }
                 }
@@ -5958,7 +5965,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                             if adm.is_unpinned_overflow()
                                 && warned_overflow_pin_ids.insert(entry.wire.msg_id.clone())
                             {
-                                warn_if_commitment_pin_overflow(Some(adm));
+                                warn_if_commitment_pin_overflow(Some(adm), &session.cmd_globals);
                             }
                         }
                         // A message shown from its kept plaintext that isn't a timer (the retry of an
@@ -8035,6 +8042,8 @@ async fn drop_burned_copy_async(
 /// `fenced: null`, lossless ciphertext, and no refetch `next_command`. Never propagates local
 /// MLS open/load/save errors before stdout; returns them in `save_error` so intact JSON envelopes
 /// are emitted first.
+///
+/// `read_kept_again_cmd` is the command that a hint names for a message that stays kept.
 #[allow(
     clippy::too_many_arguments,
     reason = "shares exact clock, hook config, page-staging error, and recovery deadline context from cmd_inbox"
@@ -8051,6 +8060,8 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
     server_now_at_fetch: Option<u64>,
     from_filtered_inspection: bool,
     pre_staged_err: Option<&CliError>,
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+    read_kept_again_cmd: &str,
 ) -> Result<BurnedInboxIngestResult, CliError> {
     let default_untouched =
         || BurnedInboxIngestResult::without_text(rec_deadline, pre_staged_err.cloned());
@@ -8304,15 +8315,14 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                 // materializes its plaintext once the sender's ratchet advances within
                 // OpenMLS's forward generation window, and a subsequent `hgy inbox --json`
                 // can emit and drain it.
-                let catchup_cmd = view
-                    .get("dm_id")
-                    .and_then(Value::as_str)
-                    .filter(|id| parse_typed_id(IdKind::Dm, id).is_ok())
-                    .map(|dm_id| format!("hgy dm read {dm_id}"))
-                    .unwrap_or_else(|| format!("hgy group read {channel_id}"));
+                let catchup_cmd = crate::mls_sync::format_dm_or_group_read_command(
+                    cmd_globals,
+                    view.get("dm_id").and_then(Value::as_str),
+                    channel_id,
+                );
                 let hint = if step1_failed_write_err.is_none() {
                     format!(
-                        "Burned-on-read message is too far ahead of this device's MLS keys and was kept locally within its 15-minute window; run `{catchup_cmd}` to catch up on earlier messages, then rerun `hgy inbox --json`"
+                        "Burned-on-read message is too far ahead of this device's MLS keys and was kept locally within its 15-minute window; run `{catchup_cmd}` to catch up on earlier messages, then rerun `{read_kept_again_cmd}`"
                     )
                 } else {
                     format!(
@@ -8627,11 +8637,14 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                 .apply_to_json(obj, ScreenedBodyTarget::Fenced, opts.unsafe_raw);
         }
         let hint = if hook_failed {
-            "Burned-on-read message retained locally because [post_decrypt] hook failed; fix the hook and rerun `hgy inbox --json` within 15 min to read it"
+            format!(
+                "Burned-on-read message retained locally because [post_decrypt] hook failed; fix the hook and rerun `{read_kept_again_cmd}` within 15 min to read it"
+            )
         } else if quarantined {
-            "Burned-on-read message was quarantined by [post_decrypt] hook"
+            "Burned-on-read message was quarantined by [post_decrypt] hook".to_string()
         } else {
             "Burned-on-read message decrypted from its only server delivery using local MLS state"
+                .to_string()
         };
         obj.insert("hint".into(), json!(hint));
     }

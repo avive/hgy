@@ -7547,6 +7547,13 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     let eval_now_ms = hooks_runtime::now_unix_ms();
     let initial_since = since.clone();
     let is_default_filtered = !include_filtered && !no_filter;
+    // The command that reads a kept message again. A caller that asked to see filtered messages asks
+    // again, because a default read leaves out a message that a mute or the filter hides.
+    let read_kept_again_cmd = cmd_globals.format_cmd(if is_default_filtered {
+        "inbox --json"
+    } else {
+        "inbox --include-filtered --json"
+    });
     let mut recovery_key_cache = bba_crypto::InboxRecoveryKeyCache::default();
     let mut server_clock: Option<crate::client::ServerClockAnchor> = None;
     let mut clock_skew_warned = false;
@@ -9276,6 +9283,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                             server_clock.map(|a| a.now_ms()),
                             from_filtered_inspection,
                             pre_staged_err,
+                            &cmd_globals,
+                            &read_kept_again_cmd,
                         )
                         .await?;
                         if burned_save_err.is_none()

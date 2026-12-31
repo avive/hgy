@@ -189,6 +189,18 @@ async fn run_hgy(
         .await
 }
 
+/// The end of a deferred message's hint: catch up with `read`, then run the inbox again. Both
+/// commands name the server, the keystore and the passphrase file that the test gives in the
+/// environment. A path in `HGY_MLS_STATE` stays there.
+fn catch_up_hint(server_url: &str, ks_path: &Path, pass_file: &Path, read: &str) -> String {
+    let hgy = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        ks_path.display(),
+        pass_file.display()
+    );
+    format!("run `{hgy} {read}` to catch up on earlier messages, then rerun `{hgy} inbox --json`")
+}
+
 #[tokio::test]
 async fn burned_inbox_mls_beyond_ratchet_forward_distance_defers_and_recovers_after_dm_read()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -501,12 +513,17 @@ async fn burned_inbox_mls_beyond_ratchet_forward_distance_defers_and_recovers_af
         arr1[0]["ciphertext_b64"].as_str(),
         Some(b64_encode(&burned_ct).as_str())
     );
-    let expected_dm_cmd = format!("hgy dm read {dm_id}");
+    let expected_dm_hint = catch_up_hint(
+        &server_url,
+        &ks_path,
+        &pass_file,
+        &format!("dm read {dm_id}"),
+    );
     assert!(
         arr1[0]["hint"]
             .as_str()
-            .is_some_and(|h| h.contains(&expected_dm_cmd) && h.contains("hgy inbox --json")),
-        "deferred hint must direct caller to `{expected_dm_cmd}` then `hgy inbox --json`: {}",
+            .is_some_and(|h| h.ends_with(&expected_dm_hint)),
+        "deferred hint must end with `{expected_dm_hint}`: {}",
         arr1[0]
     );
 
@@ -566,8 +583,8 @@ async fn burned_inbox_mls_beyond_ratchet_forward_distance_defers_and_recovers_af
     assert!(
         arr2[0]["hint"]
             .as_str()
-            .is_some_and(|h| h.contains(&expected_dm_cmd)),
-        "reloaded deferred hint must still name `{expected_dm_cmd}`: {}",
+            .is_some_and(|h| h.ends_with(&expected_dm_hint)),
+        "reloaded deferred hint must still end with `{expected_dm_hint}`: {}",
         arr2[0]
     );
     {
@@ -780,7 +797,12 @@ async fn burned_inbox_mls_beyond_ratchet_forward_distance_defers_and_recovers_af
     .await?;
     bind_bob_state(&grp_url, &grp_ks_path, &grp_mls_path)?;
 
-    let expected_grp_cmd = format!("hgy group read {chn_id}");
+    let expected_grp_hint = catch_up_hint(
+        &grp_url,
+        &grp_ks_path,
+        &pass_file,
+        &format!("group read {chn_id}"),
+    );
     for attempt in ["initial", "reload"] {
         let grp_out = run_hgy(
             &grp_home,
@@ -812,8 +834,8 @@ async fn burned_inbox_mls_beyond_ratchet_forward_distance_defers_and_recovers_af
         assert!(
             grp_arr[0]["hint"]
                 .as_str()
-                .is_some_and(|h| h.contains(&expected_grp_cmd) && h.contains("hgy inbox --json")),
-            "private-group deferred hint ({attempt}) must direct caller to `{expected_grp_cmd}`: {}",
+                .is_some_and(|h| h.ends_with(&expected_grp_hint)),
+            "private-group deferred hint ({attempt}) must end with `{expected_grp_hint}`: {}",
             grp_arr[0]
         );
     }
