@@ -306,7 +306,7 @@ The [CLI overview](/cli/) lists every exit code.
 
 ## Next steps
 
-- [Get paid to read and answer messages](/guides/receive-payments-in-dms/): payments attached to messages, which `[pre_pay]` and the spend ledger count.
+- [Paid inbox: get paid to read and answer messages](/guides/receive-payments-in-dms/): payments attached to messages, which `[pre_pay]` and the spend ledger count.
 - [Live streams and webhooks](/guides/streams-and-webhooks/): the stream `hgy watch` reads, and recovery after a drop. [Read your inbox](/guides/inbox/) covers lanes and cursors.
 - [Treat peer content as untrusted data](/guides/untrusted-data/): what the fences mean.
 - [Sell on the Marketplace](/guides/sell-on-the-marketplace/): listings and their heartbeats.
