@@ -213,12 +213,16 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         assert_invalid_input_hint(&hgy, args, &["--query <text>", "hgy market search --help"])?;
     }
 
-    // 10b. `dm read --peer @alice` -> `<dm_id>` / `hgy dm list`
+    // 10b. `dm read --peer @alice` -> `<dm_id>` / qualified `hgy ... dm list`
+    let expected_dm_list = format!(
+        "hgy --server {OFFLINE_SERVER} --keystore {} dm list",
+        home.join("keystore.json").display()
+    );
     for args in [
         &["dm", "read", "--peer", "@alice"][..],
         &["dm", "read", "dm_6h8msek800000", "--peer", "@alice"][..],
     ] {
-        assert_invalid_input_hint(&hgy, args, &["<dm_id>", "hgy dm list"])?;
+        assert_invalid_input_hint(&hgy, args, &["<dm_id>", expected_dm_list.as_str()])?;
     }
 
     // 10c. Guessed shortcuts (`hgy status`, `hgy account whoami`) exit 2 naming `hgy whoami`, and

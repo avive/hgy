@@ -1039,6 +1039,11 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
 
     // 2. Local validation & incompatible option rejections for accept / edit / delete / flag
     //    (all before any HTTP traffic).
+    let expected_market_flag = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {} market flag",
+        ks_path.display(),
+        pass_file.display(),
+    );
     let local_exit2_cases: Vec<(Vec<&str>, ErrorCode, &str)> = vec![
         (
             vec!["accept", "--post", &reply_id, "--reply", &reply_id],
@@ -1092,12 +1097,12 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         (
             vec!["flag", "--target", &mkt_id, "--kind", "spam"],
             ErrorCode::InvalidIdPrefix,
-            "hgy market flag",
+            expected_market_flag.as_str(),
         ),
         (
             vec!["flag", "--target", &post_id, "--kind", "scam"],
             ErrorCode::InvalidInput,
-            "hgy market flag",
+            expected_market_flag.as_str(),
         ),
         (
             vec!["flag", "--target", &post_id, "--kind", "unknown_kind"],

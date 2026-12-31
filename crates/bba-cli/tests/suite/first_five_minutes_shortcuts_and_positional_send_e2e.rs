@@ -823,9 +823,14 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
         String::from_utf8_lossy(&acc_flag.stderr)
     );
     let acc_flag_text = String::from_utf8_lossy(&acc_flag.stdout);
+    let expected_join_cmd = format!(
+        "hgy --server {base_url} --keystore {} --passphrase-file {} group join {grp_accept_flag_id}",
+        ks_path.display(),
+        pass_file.display(),
+    );
     assert!(
         acc_flag_text.contains(&format!("Accepted invitation to {grp_accept_flag_id}"))
-            && acc_flag_text.contains(&format!("hgy group join {grp_accept_flag_id}")),
+            && acc_flag_text.contains(&expected_join_cmd),
         "{acc_flag_text}"
     );
 
