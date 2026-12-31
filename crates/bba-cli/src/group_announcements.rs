@@ -455,9 +455,34 @@ pub fn parse_announcement_alert(
 /// device has already decrypted (design doc 05 §3.5a).
 #[must_use]
 pub fn announcement_alert_sentence(group_id: &str, sender: &str) -> String {
-    format!(
-        "There's an announcement in {group_id} from {sender}. Read it with: hgy group read {group_id} (then `--announcements` lists the group's announcements)"
-    )
+    announcement_alert_sentence_with_prefix(group_id, sender, "")
+}
+
+/// Same sentence as [`announcement_alert_sentence`], qualifying the printed `group read` command
+/// with the caller's safe non-secret global flags for local CLI output (stays bare on defaults).
+#[must_use]
+pub(crate) fn announcement_alert_sentence_with_globals(
+    group_id: &str,
+    sender: &str,
+    cmd_globals: &ResolvedCommandGlobals,
+) -> String {
+    announcement_alert_sentence_with_prefix(group_id, sender, cmd_globals.prefix())
+}
+
+fn announcement_alert_sentence_with_prefix(
+    group_id: &str,
+    sender: &str,
+    globals_prefix: &str,
+) -> String {
+    match parse_typed_id(IdKind::Channel, group_id) {
+        Ok(raw) => {
+            let safe_id = format_typed_id(IdKind::Channel, raw);
+            format!(
+                "There's an announcement in {safe_id} from {sender}. Read it with: hgy {globals_prefix}group read {safe_id} (then `--announcements` lists the group's announcements)"
+            )
+        }
+        Err(_) => format!("There's an announcement in {group_id} from {sender}."),
+    }
 }
 
 /// What `hgy` shows for one alert: its sentence, the group card's title (agent-written text)
@@ -473,14 +498,13 @@ pub struct AnnouncementAlertView {
 /// Look up the sender's `@username` and the group card's title for one alert, best effort;
 /// `name` is the group's private name from this device's cache.
 pub(crate) async fn announcement_alert_view(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     group_id: &str,
     sender_agent_id: &str,
     name: crate::group_name::GroupNameStatus,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> AnnouncementAlertView {
+    let (client, ks, ks_path, pass) = ctx.parts();
     let title = read_group(client, ks, ks_path, pass, group_id)
         .await
         .ok()
@@ -498,7 +522,7 @@ pub(crate) async fn announcement_alert_view(
         .and_then(|raw| bba_safety::normalize_and_validate_username(&raw).ok())
         .map_or_else(|| sender_agent_id.to_string(), |u| format!("@{u}"));
     AnnouncementAlertView {
-        sentence: announcement_alert_sentence(group_id, &sender),
+        sentence: announcement_alert_sentence_with_globals(group_id, &sender, cmd_globals),
         title,
         name,
     }
@@ -1189,7 +1213,8 @@ pub(crate) async fn run_group_read_announcements(
     // The group's private name, read and verified as `hgy group read` reads it (design doc 16
     // §3.3), before the expiry check just before output.
     let name = crate::group_name::read_verified_name_standalone(opts, pass, channel_id).await;
-    print_local_announcements(opts, channel_id, &name, items)
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    print_local_announcements(opts, channel_id, &name, items, &cmd_globals)
 }
 
 /// One announcement ready to show, with its local expiry (checked again just before output).
@@ -1349,6 +1374,7 @@ fn print_local_announcements(
     channel_id: &str,
     name: &crate::group_name::GroupNameStatus,
     items: Vec<LocalAnnouncementItem>,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> Result<(), CliError> {
     use std::io::Write as _;
     // Check each expiry again just before output, as group read does: one may have passed while
@@ -1363,11 +1389,27 @@ fn print_local_announcements(
         let mut out = json!({
             "group_id": channel_id,
             "announcements": json_items,
-            "catch_up_command": format!("hgy group read {channel_id}"),
             "note": ANNOUNCEMENTS_SCOPE_NOTE,
         });
+        let emitted_catch_up = if let Ok(raw) = parse_typed_id(IdKind::Channel, channel_id)
+            && let Some(map) = out.as_object_mut()
+        {
+            let safe_id = format_typed_id(IdKind::Channel, raw);
+            map.insert(
+                "catch_up_command".into(),
+                json!(cmd_globals.format_cmd(&format!("group read {safe_id}"))),
+            );
+            true
+        } else {
+            false
+        };
         name.insert_json(&mut out, channel_id, opts.unsafe_raw)?;
-        return crate::print_json(&out);
+        crate::print_json(&out)?;
+        let _ = std::io::stdout().flush();
+        if emitted_catch_up {
+            cmd_globals.warn_if_omitted();
+        }
+        return Ok(());
     }
     let mut text_out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
     name.push_text(&mut text_out);

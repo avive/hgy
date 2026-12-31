@@ -9092,9 +9092,12 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                         .await
                                     }
                                 };
-                                let (client, ks, ks_path, pass) = ctx.parts();
                                 let alert = crate::group_announcements::announcement_alert_view(
-                                    client, ks, ks_path, pass, &group_id, &sender, name,
+                                    ctx,
+                                    &group_id,
+                                    &sender,
+                                    name,
+                                    &cmd_globals,
                                 )
                                 .await;
                                 let rendered =
@@ -9253,9 +9256,12 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                 .await
                             }
                         };
-                        let (client, ks, ks_path, pass) = ctx.parts();
                         let alert = crate::group_announcements::announcement_alert_view(
-                            client, ks, ks_path, pass, &group_id, &sender, name,
+                            ctx,
+                            &group_id,
+                            &sender,
+                            name,
+                            &cmd_globals,
                         )
                         .await;
                         let alert_json = crate::group_announcements::announcement_alert_json(
