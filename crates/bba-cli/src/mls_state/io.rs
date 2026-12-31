@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -905,7 +906,7 @@ pub(crate) fn load_or_init_mls_state_with_globals(
             device_signer,
         )?;
         let group_store = MlsGroupStore::from_state(path, &state)?
-            .with_recovery_globals(recovery_globals.cloned());
+            .with_recovery_globals(recovery_globals.cloned().map(Arc::new));
         let group_index =
             group_store.load_or_reconcile_index(&mut state, passphrase, now_ms, false, lock)?;
         return Ok(LoadedMlsState {
@@ -916,8 +917,8 @@ pub(crate) fn load_or_init_mls_state_with_globals(
             existed: false,
         });
     };
-    let group_store =
-        MlsGroupStore::from_state(path, &state)?.with_recovery_globals(recovery_globals.cloned());
+    let group_store = MlsGroupStore::from_state(path, &state)?
+        .with_recovery_globals(recovery_globals.cloned().map(Arc::new));
     // Feed pins and DM commitment pins live beside the state, never in it: load them before any
     // core-transaction recovery, which carries them across the state it restores, so neither its
     // save nor the first prune evicts a pinned row.

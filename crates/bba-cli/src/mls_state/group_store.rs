@@ -658,8 +658,9 @@ pub struct MlsGroupStore {
     /// partial commit in a worker immediately poisons the owning session too.
     core_tx_poisoned: Arc<AtomicBool>,
     /// Safe caller globals carried across load, index-reconcile, and save paths so local recovery
-    /// hints stay bound to the caller's actual keystore and MLS state path.
-    recovery_globals: Option<StateRecoveryGlobals>,
+    /// hints stay bound to the caller's actual keystore and MLS state path. Held behind `Arc` so
+    /// worker clones stay pointer-sized and do not bloat async poll frames that carry a store copy.
+    recovery_globals: Option<Arc<StateRecoveryGlobals>>,
 }
 
 /// What a group's files hold, read and decrypted, before [`MlsGroupStore::insert_group_files`] takes
@@ -743,7 +744,7 @@ impl MlsGroupStore {
     #[must_use]
     pub(crate) fn with_recovery_globals(
         mut self,
-        recovery_globals: Option<StateRecoveryGlobals>,
+        recovery_globals: Option<Arc<StateRecoveryGlobals>>,
     ) -> Self {
         self.recovery_globals = recovery_globals;
         self
@@ -751,7 +752,7 @@ impl MlsGroupStore {
 
     #[must_use]
     pub(crate) fn recovery_globals(&self) -> Option<&StateRecoveryGlobals> {
-        self.recovery_globals.as_ref()
+        self.recovery_globals.as_deref()
     }
 
     /// Construct a device-scoped per-group store bound to `state`'s `external_store_key`.
@@ -2903,7 +2904,7 @@ impl MlsGroupStore {
             passphrase,
             state,
             lock,
-            self.recovery_globals.as_ref(),
+            self.recovery_globals.as_deref(),
         )?;
         let _ = self.unlink_core_tx_file()?;
         Ok(true)
@@ -3386,7 +3387,7 @@ impl MlsGroupStore {
                         passphrase,
                         state,
                         lock,
-                        self.recovery_globals.as_ref(),
+                        self.recovery_globals.as_deref(),
                     )?;
                 }
                 Ok(index)
@@ -3417,7 +3418,7 @@ impl MlsGroupStore {
                                 passphrase,
                                 state,
                                 lock,
-                                self.recovery_globals.as_ref(),
+                                self.recovery_globals.as_deref(),
                             )?;
                         }
                     }
@@ -3442,12 +3443,15 @@ impl MlsGroupStore {
                             passphrase,
                             state,
                             lock,
-                            self.recovery_globals.as_ref(),
+                            self.recovery_globals.as_deref(),
                         )?;
                     }
-                    warn_recovery_if_omitted(self.recovery_globals.as_ref(), &self.mls_state_path);
+                    warn_recovery_if_omitted(
+                        self.recovery_globals.as_deref(),
+                        &self.mls_state_path,
+                    );
                     let rejoin_cmd = format_recovery_cmd(
-                        self.recovery_globals.as_ref(),
+                        self.recovery_globals.as_deref(),
                         &self.mls_state_path,
                         "group join <grp_id>",
                     );
@@ -4095,7 +4099,7 @@ impl MlsGroupStore {
                 passphrase,
                 state,
                 lock,
-                self.recovery_globals.as_ref(),
+                self.recovery_globals.as_deref(),
             ) {
                 state.group_index_generation = prev_state_idx_gen;
                 return Err(err);

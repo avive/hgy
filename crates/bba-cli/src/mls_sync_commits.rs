@@ -39,6 +39,8 @@ use bba_proto::{
 };
 use http::Method;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 
 /// Server cap on device-addressed `Welcome` payloads per `POST /v1/groups/{id}/mls/commit`
 /// (`bba_proto::MAX_WELCOMES_PER_COMMIT`). Larger `hgy group add-member` commands split
@@ -1096,22 +1098,30 @@ impl MlsSession {
     /// Join `channel_id` via an isolated RFC 9420 External Commit (`POST /mls/external-commit`),
     /// promoting into `mls-state.enc` strictly after `200 OK` and retrying up to 3 times on
     /// `409 Conflict` epoch races.
-    pub(crate) async fn join_via_external_commit(
-        &mut self,
-        ctx: &mut Ctx<'_>,
-        channel_id: &str,
-        join: ExternalJoin<'_>,
-    ) -> Result<MlsGroup, CliError> {
-        match self
-            .join_via_external_commit_inner(ctx, channel_id, join, false)
-            .await?
-        {
-            ExternalJoinOutcome::ExternalCommit(group) => Ok(*group),
-            ExternalJoinOutcome::AdoptedWelcome { .. } => self
-                .load_channel_group_async(channel_id)
+    ///
+    /// Boxed in a non-inlined constructor so callers on deep watch/sync stacks never reserve
+    /// the External Commit state machine on their own stack frame.
+    #[inline(never)]
+    pub(crate) fn join_via_external_commit<'a, 'c>(
+        &'a mut self,
+        ctx: &'a mut Ctx<'c>,
+        channel_id: &'a str,
+        join: ExternalJoin<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<MlsGroup, CliError>> + 'a>> {
+        Box::pin(async move {
+            match self
+                .join_via_external_commit_inner_boxed(ctx, channel_id, join, false)
                 .await?
-                .ok_or_else(|| CliError::local(ErrorCode::InternalError, "missing synced group")),
-        }
+            {
+                ExternalJoinOutcome::ExternalCommit(group) => Ok(*group),
+                ExternalJoinOutcome::AdoptedWelcome { .. } => self
+                    .load_channel_group_async(channel_id)
+                    .await?
+                    .ok_or_else(|| {
+                        CliError::local(ErrorCode::InternalError, "missing synced group")
+                    }),
+            }
+        })
     }
 
     /// Variant of [`Self::join_via_external_commit`] for unjoined `ensure_channel_group*` callers:
@@ -1132,8 +1142,28 @@ impl MlsSession {
         if let Some(adopted) = self.accept_and_adopt_welcome(ctx, channel_id, join).await? {
             return Ok(adopted);
         }
-        self.join_via_external_commit_inner(ctx, channel_id, join, true)
+        self.join_via_external_commit_inner_boxed(ctx, channel_id, join, true)
             .await
+    }
+
+    /// Separate non-inlined constructor boxing [`Self::join_via_external_commit_inner`] (including
+    /// its pre-POST `fetch_and_verify_group_info` and device checks) so neither
+    /// [`Self::join_via_external_commit`] nor [`Self::join_via_external_commit_or_adopt_welcome`]
+    /// holds that future on its stack frame.
+    #[inline(never)]
+    fn join_via_external_commit_inner_boxed<'a, 'c>(
+        &'a mut self,
+        ctx: &'a mut Ctx<'c>,
+        channel_id: &'a str,
+        join: ExternalJoin<'a>,
+        adopt_welcome_if_available: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<ExternalJoinOutcome, CliError>> + 'a>> {
+        Box::pin(self.join_via_external_commit_inner(
+            ctx,
+            channel_id,
+            join,
+            adopt_welcome_if_available,
+        ))
     }
 
     /// The first step of a join by an agent that isn't in the group: accept an open invite, and take
