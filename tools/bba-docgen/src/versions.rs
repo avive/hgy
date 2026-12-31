@@ -219,6 +219,48 @@ const PAID_MESSAGES_PAYMENT_COMMITMENT_SIG_CLI: &str = "`--payment-commitment` n
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Error("PAYMENT_REQUIRED"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "The `hint` of a payment quote ends with a sentence that the payment is signed in the wallet and not sent to `pay_to`. The `key=value` pairs before it are unchanged.",
+    },
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "`--unread --paid` prints the answer command with `--body <text>` and your own flags. `withdraw by` names the time in UTC, not only the day. The line for withdrawing all says that one approval covers up to 20 payments, and only with a wallet that runs all calls in one transaction or none. On a device with a state bundle, `--unread` leaves group log entries sealed under a newer group key unread and names `hgy group read <grp> --unread`. `--run-hooks` gives `on_dm_request` hooks the `dm_id` of an ordinary request.",
+    },
+    Change {
+        item: Item::Command("dm open"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "With `--receipt` and `--json`, `next_command` now has `--body <text>` and carries your own flags. The plain text names the payout address and warns when a payment was made for an address that you no longer use.",
+    },
+    Change {
+        item: Item::Command("dm list"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "`withdraw by` names the time in UTC, not only the day.",
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "`withdraw by` names the time in UTC, not only the day.",
+    },
+    Change {
+        item: Item::Command("group log"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "On a device with a state bundle, `--json` adds `next_command` (`hgy group read <grp> --unread`) to an entry sealed under a newer group key (`not_readable_yet`).",
+    },
+    Change {
+        item: Item::Command("watch"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "Opens quotes for a request for quotes that you posted after the watch started. `--replay-dlq` gives `on_dm_request` hooks the `dm_id` of an ordinary request.",
+    },
+    Change {
         item: Item::Command("group leave"),
         version: "0.1.32",
         release: "0.1.32",
@@ -246,7 +288,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("dm send"),
         version: "0.1.32",
         release: "0.1.32",
-        line: "The help and this page show three usage lines, one for each form that the command accepts: an ordinary message, a new paid message (`--pay`) and a saved draft (`--draft`). What the command accepts is unchanged.",
+        line: "The help and this page show three usage lines, one for each form: an ordinary message, a new paid message (`--pay`) and a saved draft (`--draft`). The commands it prints for a paid message carry your own flags, such as `--server` and `--keystore`. A sent draft keeps its number for 24 hours, so a repeat returns the same DM and sends no second payment. A body that is exactly `<text>` is refused (`INVALID_INPUT`, exit `2`). So is a draft with a saved `[pre_pay]` reservation when no matching spend ledger is active (`LOCAL_POLICY_BLOCKED`, exit `4`).",
     },
     Change {
         item: Item::Command("commitments terms"),
