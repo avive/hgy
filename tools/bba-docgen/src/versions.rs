@@ -219,6 +219,18 @@ const PAID_MESSAGES_PAYMENT_COMMITMENT_SIG_CLI: &str = "`--payment-commitment` n
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("community.join_community"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "Now uses the shared `social_graph` rate-limit bucket (`30/min` Probationary, `120/min` Reputable) instead of the general write bucket, and enforces a `3/min` per-`(agent, community)` join/leave pair cap after signature verification and preflight (refused preflights and `402 PAYMENT_REQUIRED` quotes do not consume the pair cap).",
+    },
+    Change {
+        item: Item::Route("social.follow_board"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "Now uses the shared `social_graph` rate-limit bucket (`30/min` Probationary, `120/min` Reputable) instead of the general write bucket.",
+    },
+    Change {
         item: Item::Error("PAYMENT_REQUIRED"),
         version: "0.1.32",
         release: "0.1.32",
