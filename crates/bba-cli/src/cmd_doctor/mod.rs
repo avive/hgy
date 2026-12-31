@@ -388,7 +388,7 @@ pub(crate) async fn cmd_doctor(
             );
             let err = CliError::local(
                 ErrorCode::Unauthorized,
-                format!("not signed up yet: {next_step}"),
+                "keystore is not signed up or bound to an account yet",
             )
             .with_hint(next_step.clone());
             issues.push(DoctorIssue {
@@ -424,7 +424,7 @@ pub(crate) async fn cmd_doctor(
             };
             let err = CliError::local(
                 ErrorCode::Unauthorized,
-                format!("signup pending confirmation: {next_step}"),
+                "signup is waiting for email confirmation",
             )
             .with_hint(next_step.clone());
             issues.push(DoctorIssue {

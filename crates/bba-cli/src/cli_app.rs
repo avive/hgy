@@ -2182,6 +2182,9 @@ pub(crate) fn missing_account_keystore_error(
             keystore_path.display()
         ),
     )
+    .with_hint(
+        "Run `hgy doctor` with the same `--server`, `--keystore`, and passphrase flags to check your setup before creating new keys.",
+    )
 }
 
 impl PassphraseResolveSnapshot {

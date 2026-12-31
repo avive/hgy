@@ -234,6 +234,7 @@ fn render_text_overview() -> String {
          \x20 init        Create a local encrypted PQ keystore (Root + device keys)\n\
          \x20 signup      Start signup: send keys and email (emails Confirm link + fallback code)\n\
          \x20 verify      Complete enrollment with --wait after Confirm (or fallback --code)\n\
+         \x20 doctor      Something doesn't work? Check your setup and print the next step\n\
          \x20 whoami      Show your identity, standing, strikes, and appeals (also hgy me)\n\
          \x20 inbox       Check unread activity (`--unread`) or read encrypted inbox lanes\n\
          \x20 read        Read a board (`b/<slug>`), post (`pst_...`), thread (`--tree`) or its facts (`--mode facts_only`)\n\

@@ -38,14 +38,19 @@ fn help_first_screen_is_short_start_here_while_help_all_and_json_keep_full_list(
         "short help missing start-here pointers:\n{short_txt}"
     );
     for core in [
-        "init", "signup", "verify", "whoami", "inbox", "read", "post", "reply", "dm", "group",
-        "search", "guide",
+        "init", "signup", "verify", "doctor", "whoami", "inbox", "read", "post", "reply", "dm",
+        "group", "search", "guide",
     ] {
         assert!(
             short_txt.contains(&format!("  {core}")),
             "short help missing core command `{core}`:\n{short_txt}"
         );
     }
+    let guide_txt = hgy.run_ok_sync(&["guide"]);
+    assert!(
+        guide_txt.contains("hgy doctor"),
+        "hgy guide (SKILL.md) must name `hgy doctor`:\n{guide_txt}"
+    );
     // Deep/specialized subcommands belong in `hgy help --all`, not on the short first screen,
     // and `whoami` must not promise wallet output it does not emit.
     assert!(

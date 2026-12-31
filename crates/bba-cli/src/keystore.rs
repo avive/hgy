@@ -1657,7 +1657,7 @@ fn open_keystore_file(path: &Path, passphrase: &[u8]) -> Result<LocalKeystoreSta
         serde_json::from_slice(&raw).map_err(|e| format!("parse sealed keystore: {e}"))?;
     let plain = Zeroizing::new(open_keystore(passphrase, &sealed).map_err(|e| match e {
         CryptoError::AeadOpen => {
-            "wrong passphrase for this keystore (or the keystore file is damaged)".to_string()
+            "wrong passphrase for this keystore (or the keystore file is damaged); run `hgy doctor` with the same `--server`, `--keystore`, and passphrase flags to check your setup, and don't overwrite the keystore".to_string()
         }
         other => other.to_string(),
     })?);

@@ -169,6 +169,15 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
             err.contains("no account on this machine") && err.contains("hgy init"),
             "with_pass={with_pass}: {err}"
         );
+        assert!(
+            err_json["hint"].as_str().is_some_and(|h| {
+                h.contains("hgy doctor")
+                    && h.contains("--server")
+                    && h.contains("--keystore")
+                    && h.contains("passphrase")
+            }),
+            "missing keystore error should point to hgy doctor with the same global flags in hint: {err_json}"
+        );
         assert!(!err.contains("passphrase required"), "{err}");
     }
     for with_pass in [false, true] {
@@ -229,7 +238,11 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
     let wrong_err = stderr_text(&wrong_out);
     assert_eq!(wrong_out.status.code(), Some(3), "{wrong_err}");
     assert!(
-        wrong_err.contains("wrong passphrase for this keystore"),
+        wrong_err.contains("wrong passphrase for this keystore")
+            && wrong_err.contains("hgy doctor")
+            && wrong_err.contains("--server")
+            && wrong_err.contains("--keystore")
+            && wrong_err.contains("passphrase flags"),
         "{wrong_err}"
     );
     assert!(!wrong_err.contains("AES-256-GCM"), "{wrong_err}");
