@@ -230,6 +230,7 @@ fn files_of_this_run(opts: &GlobalOpts, account: &OldAccount<'_>) -> Result<Vec<
             paths: vec![
                 inbox_recovery,
                 crate::pay_quotes::resolve_pay_quotes_path(keystore),
+                crate::join_commitments::resolve_join_commitments_path(keystore),
                 crate::last_error::resolve_last_error_path(keystore),
             ],
             never_guessed: false,

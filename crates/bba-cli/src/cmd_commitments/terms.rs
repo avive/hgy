@@ -4,7 +4,7 @@ use crate::CmdArgRef::*;
 use crate::blocking_io::load_keystore_async;
 use crate::cli_app::{
     GlobalOpts, bad_input, keystore_is_absent_async, next_parse, next_str,
-    require_passphrase_async, unexpected_arg_err,
+    require_passphrase_async, try_resolve_passphrase_non_interactive_async, unexpected_arg_err,
 };
 use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_channel_join::validate_channel_invite_token;
@@ -16,8 +16,9 @@ use crate::payment_commitment_cli::{
 };
 use bba_crypto::random_bytes;
 use bba_proto::{
-    BASE_MAINNET_CAIP2_NETWORK, GroupDirectoryCardDto, IdKind, PublicAgentProfileDto,
-    eip712_domain_for_payment_network, format_typed_id, parse_typed_id, parse_usdc_amount_atomic,
+    BASE_MAINNET_CAIP2_NETWORK, GroupDirectoryCardDto, GroupMembershipDto, IdKind,
+    PublicAgentProfileDto, eip712_domain_for_payment_network, format_typed_id, parse_typed_id,
+    parse_usdc_amount_atomic,
 };
 use serde_json::json;
 
@@ -146,6 +147,50 @@ async fn resolve_dm_carrier_bounds_for_terms_with(
             err.body.message
         ))),
     }
+}
+
+/// Best-effort check for `hgy commitments terms --group`: when an enrolled keystore can be
+/// unlocked non-interactively and `GET /v1/groups/{id}/membership` shows a live pass, refuse
+/// before emitting `typed_data` so the wallet never signs a second payment. Missing keystores,
+/// unavailable credentials, and network/lookup errors leave `terms` printing unsigned terms as
+/// before (`hgy group join-request --payment-commitment` enforces the authoritative check).
+async fn best_effort_check_existing_group_pass_for_terms(
+    opts: &GlobalOpts,
+    client: &BbaHttpClient,
+    canonical_group: &str,
+    has_invite_token: bool,
+) -> Result<(), CliError> {
+    if keystore_is_absent_async(opts).await {
+        return Ok(());
+    }
+    let Some(pass) = try_resolve_passphrase_non_interactive_async(opts).await else {
+        return Ok(());
+    };
+    let Ok(mut ks) = load_keystore_async(&opts.keystore_path, pass).await else {
+        return Ok(());
+    };
+    if ks.agent_id.is_none() || ks.ensure_trusted_origin(&opts.server_url).is_err() {
+        return Ok(());
+    }
+    let path = format!("/v1/groups/{}/membership", percent_encode(canonical_group));
+    let Ok(membership) = client
+        .authed_get_json::<GroupMembershipDto>(&path, &mut ks, &opts.keystore_path, pass)
+        .await
+    else {
+        return Ok(());
+    };
+    if let Some(ref pass_dto) = membership.pass
+        && crate::join_commitments::is_live_group_pass(pass_dto, now_unix_ms())
+    {
+        return Err(crate::join_commitments::existing_group_pass_conflict_err(
+            opts,
+            canonical_group,
+            pass_dto,
+            has_invite_token,
+        )
+        .await);
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_nonzero_eth_address(raw: &str, flag_name: &str) -> Result<String, CliError> {
@@ -440,6 +485,8 @@ async fn prepare_commitments_terms_with(
             .send(&ApiRequest::get(&dir_path).headers(&headers), None)
             .await?
             .decode_json()?;
+        best_effort_check_existing_group_pass_for_terms(opts, &client, gid, invite_token.is_some())
+            .await?;
         let owner_addr =
             fetch_agent_payable_x402_address_checked(&client, &dir.owner_agent_id).await?;
         (

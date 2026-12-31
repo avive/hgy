@@ -228,6 +228,20 @@ pub(crate) async fn cmd_channel_join_request(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
+
+    // Refuse attaching a payment commitment when the caller already holds a live pass for this
+    // group (permanent, waiting to start on approval, or unexpired subscription), before running
+    // hooks, sealing, or sending anything.
+    if payment_commitment.is_some() {
+        crate::join_commitments::check_no_live_group_pass_before_join_commitment(
+            &mut ctx,
+            &canonical_channel,
+            invite_token.is_some(),
+            now_unix_ms(),
+        )
+        .await?;
+    }
+
     let mut note = SealedJoinNote::default();
     let mut price_unknown_warning = false;
 
@@ -394,11 +408,40 @@ pub(crate) async fn cmd_channel_join_request(
             if let Some(ref mut res) = reservation {
                 res.confirm_accepted_async().await?;
             }
+            if let Some(ref pc) = payment_commitment
+                && let Ok(amount_atomic) = pc.value.parse::<u64>()
+            {
+                crate::join_commitments::save_join_commitment_best_effort_async(
+                    opts.keystore_path.clone(),
+                    canonical_origin.clone(),
+                    self_agent_id.clone(),
+                    canonical_channel.clone(),
+                    amount_atomic,
+                    pc.valid_before,
+                    now_unix_ms(),
+                )
+                .await;
+            }
             resp
         }
         Err(err) => {
             if let Some(ref mut res) = reservation {
                 res.finish_failed_async(&err).await;
+            }
+            if let Some(ref pc) = payment_commitment
+                && !err.is_definite_payment_non_settlement()
+                && let Ok(amount_atomic) = pc.value.parse::<u64>()
+            {
+                crate::join_commitments::save_join_commitment_best_effort_async(
+                    opts.keystore_path.clone(),
+                    canonical_origin.clone(),
+                    self_agent_id.clone(),
+                    canonical_channel.clone(),
+                    amount_atomic,
+                    pc.valid_before,
+                    now_unix_ms(),
+                )
+                .await;
             }
             if req.invite_token.is_some() && err.body.code == ErrorCode::NotFound {
                 return Err(link_not_found(err, &canonical_channel));

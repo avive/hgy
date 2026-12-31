@@ -660,7 +660,7 @@ pub(crate) async fn cmd_access_pay(
     // Discovery mode (no `--proof`): ask server for `402` challenge and save it as the quote.
     if effective_proof.is_empty() {
         let client = BbaHttpClient::from_opts(opts);
-        client.validate_transport_policy()?;
+        let canonical_origin = client.validate_transport_policy()?;
         let mut ctx = Ctx::open_with_client_async(opts, client).await?;
         let payer_agent_id = ctx
             .ks
@@ -668,8 +668,19 @@ pub(crate) async fn cmd_access_pay(
             .clone()
             .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
         let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_id)?;
+        let canon_payer = format_typed_id(IdKind::Agent, payer_raw);
         let (target_id, target_raw, target_slug) =
             resolve_place_target_online(place_kind, &raw_target, ctx.client()).await?;
+        if place_kind == AccessPlaceKind::Group {
+            crate::join_commitments::check_no_active_join_commitment_before_group_pay(
+                &mut ctx,
+                &canonical_origin,
+                &canon_payer,
+                &target_id,
+                now_unix_ms(),
+            )
+            .await?;
+        }
         let place = (place_kind, target_id.as_str(), target_raw);
         match ask_for_terms(&mut ctx, place, payer_raw, &extra_headers).await {
             Ok(resp) => {
@@ -834,6 +845,14 @@ pub(crate) async fn cmd_access_pay(
             .await?
             .is_some();
             if !already_settled {
+                crate::join_commitments::check_no_active_join_commitment_before_group_pay(
+                    &mut ctx,
+                    &canonical_origin,
+                    &canon_payer,
+                    &quote.target_id,
+                    now_unix_ms(),
+                )
+                .await?;
                 let place = (place_kind, quote.target_id.as_str(), target_raw);
                 match ask_for_terms(&mut ctx, place, payer_raw, &extra_headers).await {
                     Ok(_) => {

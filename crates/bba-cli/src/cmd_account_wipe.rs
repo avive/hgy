@@ -31,6 +31,7 @@ use crate::hooks_state::{
     normalize_origin_key, watch_dlq_seal_state_path, wipe_watch_dlq_for_account,
 };
 use crate::inbox_recovery::wipe_inbox_recovery_if_owned;
+use crate::join_commitments::wipe_join_commitments_if_owned;
 use crate::keychain::{OsKeychainBackend, keychain_account_for_keystore};
 use crate::keystore::{
     KeychainWipeOutcome, LocalKeystoreState, wipe_keystore_and_keychain_if_owned,
@@ -543,6 +544,18 @@ pub(crate) async fn cmd_account_delete_wipe_local(
                 }
                 LocalFileWipeOutcome::SkippedForeign => {
                     push_unique_path(&mut skipped_foreign, &pay_quotes_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
+            }
+
+            let (join_commitments_path, join_commitments_outcome) =
+                wipe_join_commitments_if_owned(&keystore_path, &origin_w, &agent_id_w)?;
+            match join_commitments_outcome {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &join_commitments_path)
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &join_commitments_path)
                 }
                 LocalFileWipeOutcome::NotPresent => {}
             }

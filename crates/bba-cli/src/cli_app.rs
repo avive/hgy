@@ -2311,6 +2311,36 @@ pub(crate) async fn require_passphrase_async(opts: &GlobalOpts) -> Result<&[u8],
     Ok(cached.as_bytes())
 }
 
+/// Best-effort non-interactive passphrase lookup on a blocking worker (never prompts on a TTY and
+/// returns `None` on any missing or unreadable credential source).
+pub(crate) async fn try_resolve_passphrase_non_interactive_async(
+    opts: &GlobalOpts,
+) -> Option<&[u8]> {
+    if let Some(cached) = opts.resolved_passphrase.get() {
+        return Some(cached.as_bytes());
+    }
+    let snapshot = PassphraseResolveSnapshot::from_opts(opts);
+    let secret =
+        crate::blocking_io::run_blocking("resolve keystore passphrase best effort", move || {
+            let input = resolve_passphrase_input_fields(
+                snapshot.cli_passphrase_file,
+                snapshot.cli_passphrase_fd,
+                snapshot.env_passphrase_file_path.as_deref(),
+                snapshot.env_passphrase,
+                snapshot.use_keychain,
+                true,
+                snapshot.keystore_path,
+            )?;
+            let (secret, _src) = resolve_passphrase_with(&input, &OsKeychainBackend, &NeverPrompt)
+                .map_err(|e| bad_input(e.to_string()))?;
+            Ok(secret)
+        })
+        .await
+        .ok()?;
+    let cached = opts.resolved_passphrase.get_or_init(|| secret);
+    Some(cached.as_bytes())
+}
+
 /// The passphrase for a keystore that may not exist yet: `hgy init` and `hgy device recover`
 /// create one with it. Runs `HGY_PASSPHRASE_FILE` reads, OS keychain lookups, and `/dev/tty`
 /// prompts on a blocking worker.

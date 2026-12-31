@@ -5944,7 +5944,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             name: "<grp_id>",
             required: false,
             example: "grp_01hq3k5m7n9p4",
-            description: "Group ID (or pass --group).",
+            description: "Group ID (or pass --group). Refuses with CONFLICT if this device already recorded an unexpired join-request payment commitment for the group while not a current member.",
         }],
         &[
             flag(
@@ -6721,7 +6721,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<x402-proof>"),
                 false,
                 Some("proof"),
-                "Optional x402 v2 payment proof matching a saved quote in pay-quotes.json (settles via /access/pay before joining).",
+                "Optional x402 v2 payment proof matching a saved quote in pay-quotes.json (settles via /access/pay before joining; refuses with CONFLICT if this device already recorded an unexpired join-request payment commitment for the group while not a current member).",
             ),
             flag(
                 "--amount-cents",
@@ -6733,6 +6733,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
         &[
             "POST /v1/groups/{id}/access/pay",
+            "GET /v1/groups/{id}/membership",
             "POST /v1/payments/direct/receipt-lookup",
             "GET /v1/groups/{id}/mls/group-info",
             "POST /v1/groups/{id}/mls/external-commit",
@@ -6889,11 +6890,12 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<file|->"),
                 false,
                 Some("commitment.json"),
-                "Optional signed Base USDC EIP-3009 payment commitment sealed strictly to group owner devices while non-owner admins receive a signature-free summary (requires --note; max 16 KiB; `-` for stdin; max valid_before 14 days).",
+                "Optional signed Base USDC EIP-3009 payment commitment sealed strictly to group owner devices while non-owner admins receive a signature-free summary (requires --note; max 16 KiB; `-` for stdin; max valid_before 14 days; refuses with CONFLICT if you already hold a live pass for the group and records active terms locally in join-commitments.json without any signature).",
             ),
         ],
         &[
             "GET /v1/groups/{id}/directory",
+            "GET /v1/groups/{id}/membership",
             "GET /v1/agents/{id}",
             "GET /v1/agents/{id}/keys",
             "POST /v1/groups/{id}/join-requests",
@@ -7891,7 +7893,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("<grp_id>"),
                     false,
                     Some("grp_01hq3k5m7n9p4"),
-                    "Target request-to-join group ID (`grp_...`; pays group owner). Pass exactly one of `--to` and `--group`.",
+                    "Target request-to-join group ID (`grp_...`; pays group owner; performs a best-effort membership check when credentials unlock the local keystore and refuses with CONFLICT if a live pass already exists). Pass exactly one of `--to` and `--group`.",
                 ),
                 flag(
                     "--from",
@@ -7928,6 +7930,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             &[
                 "GET /v1/agents/{id}",
                 "GET /v1/groups/{id}/directory",
+                "GET /v1/groups/{id}/membership",
                 "GET /v1/dms",
             ],
         ),

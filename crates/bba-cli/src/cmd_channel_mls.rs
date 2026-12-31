@@ -571,6 +571,15 @@ pub(crate) async fn cmd_channel_join(
                     let payer_id = canon_payer.as_deref().ok_or_else(|| {
                         keystore_err("keystore missing agent_id; complete signup first")
                     })?;
+                    let canonical_channel = format_typed_id(IdKind::Channel, channel_raw);
+                    crate::join_commitments::check_no_active_join_commitment_before_group_pay(
+                        &mut ctx,
+                        &canonical_origin,
+                        payer_id,
+                        &canonical_channel,
+                        crate::cmd_community::now_unix_ms(),
+                    )
+                    .await?;
                     let quote = crate::pay_quotes::load_and_verify_quote_for_proof_async(
                         ctx.opts.keystore_path.clone(),
                         canonical_origin.clone(),

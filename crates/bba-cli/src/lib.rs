@@ -125,6 +125,7 @@ mod inbox_filter;
 pub mod inbox_hint;
 pub mod inbox_recovery;
 mod invite_link;
+pub mod join_commitments;
 mod join_note;
 pub mod key_check;
 pub mod key_code_confirm;

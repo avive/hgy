@@ -219,6 +219,36 @@ const PAID_MESSAGES_PAYMENT_COMMITMENT_SIG_CLI: &str = "`--payment-commitment` n
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group pay"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "Stops with `CONFLICT` before fetching a quote or settling a fresh `--proof` when this device already recorded an unexpired `--payment-commitment` on a join request for the group while not a current member (naming the amount, the last day, and that the payment ends by itself then); renewals of current members are unaffected.",
+    },
+    Change {
+        item: Item::Command("group join"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "With `--payment-proof`, stops with `CONFLICT` before settling when this device already recorded an unexpired `--payment-commitment` on a join request for the group while not a current member (naming the amount, the last day, and that the payment ends by itself then); plain `group join` without `--payment-proof` and renewals of current members are unaffected.",
+    },
+    Change {
+        item: Item::Command("group join-request"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "With `--payment-commitment`, now checks `GET /v1/groups/{id}/membership` first and stops with `CONFLICT` if a live pass already exists (suggesting a plain join request without `--payment-commitment`), and records the active commitment's amount and `valid_before` (without any signature) in local `join-commitments.json` beside the keystore.",
+    },
+    Change {
+        item: Item::Command("commitments terms"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "With `--group`, performs a best-effort membership check when local credentials unlock the keystore and stops with `CONFLICT` before printing `typed_data` if a live pass already exists (missing keystores, unavailable credentials, and network failures leave `terms` printing unsigned terms as before).",
+    },
+    Change {
+        item: Item::Command("account delete"),
+        version: "0.1.32",
+        release: "0.1.32",
+        line: "`--wipe-local` now also removes owned `join-commitments.json` beside the keystore.",
+    },
+    Change {
         item: Item::Route("community.join_community"),
         version: "0.1.32",
         release: "0.1.32",
