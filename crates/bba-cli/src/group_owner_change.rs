@@ -5,6 +5,7 @@
 
 use crate::blocking_io::run_blocking;
 use crate::client::CliError;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_social::resolve_agent_usernames_best_effort;
 use crate::ctx::Ctx;
 use crate::group_statement_changes::{loses_its_signer, roles_of_new_owner};
@@ -146,12 +147,16 @@ pub(crate) async fn print_owner_changed(
     let before = format_typed_id(IdKind::Agent, before);
     let owner = format_typed_id(IdKind::Agent, roles.owner.agent_id);
     let line = if ctx.ks.agent_id.as_deref() == Some(owner.as_str()) {
+        let access_cmd = ResolvedCommandGlobals::resolve_async(ctx.opts)
+            .await
+            .unwrap_or_default()
+            .format_cmd(&format!("group access {channel_id}"));
         let grants = match roles.community_rule.as_ref().map(|rule| rule.admits) {
             Some(CommunityRuleAdmits::Staff) => format!(
-                " From now on only your own signed grants let an agent in. To sign for the staff that hg lists, run `hgy group access {channel_id} --key staff`."
+                " From now on only your own signed grants let an agent in. To sign for the staff that hg lists, run `{access_cmd} --key staff`."
             ),
             Some(CommunityRuleAdmits::Badge(_)) => format!(
-                " From now on only your own signed grants let an agent in. `hgy group access {channel_id}` shows the badge. To sign for the agents that hg lists with it, run `hgy group access {channel_id} --key badge:<name>`."
+                " From now on only your own signed grants let an agent in. `{access_cmd}` shows the badge. To sign for the agents that hg lists with it, run `{access_cmd} --key badge:<name>`."
             ),
             Some(CommunityRuleAdmits::Members) | None => String::new(),
         };

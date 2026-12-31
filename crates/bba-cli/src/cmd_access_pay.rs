@@ -116,11 +116,15 @@ fn parse_free_policy(raw: &str) -> Result<ToFollowersAdmissionPolicy, CliError> 
 
 /// While a stream charges, the server doesn't show its free policy. `hgy` signs who may join only
 /// from a command, so the command has to say it.
-fn free_stream_needs_a_policy(group_id: &str) -> CliError {
+async fn free_stream_needs_a_policy(opts: &GlobalOpts, group_id: &str) -> CliError {
+    let free_cmd = ResolvedCommandGlobals::resolve_async(opts)
+        .await
+        .unwrap_or_default()
+        .format_cmd(&format!("group price {group_id} --free"));
     bad_input(format!(
         "this group is your followers-only stream, so say who may join it once it is free. \
-         `hgy group price {group_id} --free --policy open` lets every follower join by itself. \
-         `hgy group price {group_id} --free --policy approval_required` makes each new follower ask, \
+         `{free_cmd} --policy open` lets every follower join by itself. \
+         `{free_cmd} --policy approval_required` makes each new follower ask, \
          and you approve it. Ask your owner which one it should be. Nothing has changed yet"
     ))
     .with_hint("stream_policy_required")
@@ -301,12 +305,16 @@ pub(crate) async fn cmd_access_price(
         (true, GroupPayMode::PaidSubscription) => {
             Some(ToFollowersAdmissionPolicy::PaidSubscription)
         }
-        (true, GroupPayMode::Free) => {
-            Some(free_policy.ok_or_else(|| free_stream_needs_a_policy(&target_id))?)
-        }
+        (true, GroupPayMode::Free) => match free_policy {
+            Some(policy) => Some(policy),
+            None => return Err(free_stream_needs_a_policy(ctx.opts, &target_id).await),
+        },
         (false, _) if free_policy.is_some() => {
+            let join_mode_cmd = ResolvedCommandGlobals::resolve_async(ctx.opts)
+                .await?
+                .format_cmd(&format!("group update {target_id} --join-mode <mode>"));
             return Err(bad_input(format!(
-                "--policy is only for your followers-only stream; who may join a group is `hgy group update {target_id} --join-mode <mode>`"
+                "--policy is only for your followers-only stream; who may join a group is `{join_mode_cmd}`"
             )));
         }
         (false, _) => None,

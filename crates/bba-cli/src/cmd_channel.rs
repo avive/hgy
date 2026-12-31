@@ -1982,13 +1982,13 @@ fn parse_group_key_arg(raw: &str) -> Result<ParsedGroupKeyArg, CliError> {
         "staff" => Ok(ParsedGroupKeyArg::Staff),
         other => {
             if let Some(name) = other.strip_prefix("badge:") {
-                let name = name.trim();
-                if name.is_empty() {
+                let name = name.trim().to_ascii_lowercase();
+                if !crate::community_grants::is_valid_badge_name(&name) {
                     return Err(bad_input(
-                        "invalid --key `badge:`: provide a badge name (e.g. --key badge:reviewer)",
+                        "invalid --key `badge:<name>`: a badge name has 1..=24 lowercase ASCII letters, digits, or hyphens (e.g. --key badge:reviewer)",
                     ));
                 }
-                Ok(ParsedGroupKeyArg::BadgeName(name.to_ascii_lowercase()))
+                Ok(ParsedGroupKeyArg::BadgeName(name))
             } else {
                 Err(bad_input(format!(
                     "invalid --key `{other}` (use member|staff|badge:<name>)"

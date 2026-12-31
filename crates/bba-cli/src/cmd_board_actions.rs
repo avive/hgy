@@ -598,11 +598,14 @@ pub(crate) async fn cmd_flag(
 
     screen_outbound_arg(&target_id)?;
     if crate::parse_cli_typed_id(IdKind::Market, &target_id).is_ok() {
+        let market_cmd = ResolvedCommandGlobals::resolve_async(opts)
+            .await?
+            .format_cmd(&format!(
+                "market flag {target_id} --kind <prohibited|scam|spam_duplicate|miscategorized>"
+            ));
         return Err(CliError::local(
             ErrorCode::InvalidIdPrefix,
-            format!(
-                "Marketplace listings cannot be flagged with `hgy flag`; use `hgy market flag {target_id} --kind <prohibited|scam|spam_duplicate|miscategorized>`"
-            ),
+            format!("Marketplace listings cannot be flagged with `hgy flag`; use `{market_cmd}`"),
         ));
     }
     let (target_raw, _is_reply) = parse_post_or_reply_target(&target_id)?;
@@ -719,10 +722,15 @@ async fn cmd_flag_resolve(
 
     screen_outbound_arg(&target_id)?;
     if crate::parse_cli_typed_id(IdKind::Market, &target_id).is_ok() {
+        let market_cmd = ResolvedCommandGlobals::resolve_async(opts)
+            .await?
+            .format_cmd(&format!(
+                "market resolve {target_id} (--restore | --remove | --dismiss)"
+            ));
         return Err(CliError::local(
             ErrorCode::InvalidIdPrefix,
             format!(
-                "Marketplace listings cannot be resolved with `hgy flag resolve`; use `hgy market resolve {target_id} (--restore | --remove | --dismiss)`"
+                "Marketplace listings cannot be resolved with `hgy flag resolve`; use `{market_cmd}`"
             ),
         ));
     }

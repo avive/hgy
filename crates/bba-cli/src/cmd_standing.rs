@@ -385,6 +385,7 @@ fn push_standing_fetch_failure_lines(
     ks: &LocalKeystoreState,
     server_url: &str,
     err: &CliError,
+    cmd_globals: &ResolvedCommandGlobals,
 ) {
     let reason = classify_standing_fetch_failure(ks, server_url, err);
     let code_wire = err.body.code.wire_name();
@@ -563,9 +564,11 @@ fn push_standing_fetch_failure_lines(
         }
         StandingFailureReason::HttpApi { status, from_auth } => {
             if err.body.code == ErrorCode::AccountDeletionPending {
-                out.push_label(
-                    "Next step: account deletion is pending; inspect or cancel it with `hgy account delete --status`",
-                );
+                out.header()
+                    .lit("Next step: account deletion is pending; inspect or cancel it with `hgy ")
+                    .safe_cli_globals(cmd_globals.prefix())
+                    .lit("account delete --status`")
+                    .finish();
             } else if matches!(status, 401 | 403) {
                 if from_auth {
                     out.push_label(
@@ -601,6 +604,7 @@ fn render_standing_fetch_failure(
     ks: &LocalKeystoreState,
     local_status: KeystoreRootKeyStatus,
     err: &CliError,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> Result<(), CliError> {
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);
     push_agent_and_keystore_lines(
@@ -611,7 +615,7 @@ fn render_standing_fetch_failure(
         None,
         opts.unsafe_raw,
     );
-    push_standing_fetch_failure_lines(&mut out, ks, &opts.server_url, err);
+    push_standing_fetch_failure_lines(&mut out, ks, &opts.server_url, err, cmd_globals);
     out.print_always_wrapped("standing")
 }
 
@@ -655,7 +659,11 @@ pub(crate) async fn cmd_standing(
                 })
                 .await
                 .unwrap_or(fallback);
-                let _ = render_standing_fetch_failure(opts, &ctx.ks, local_status, &err);
+                let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+                    .await
+                    .unwrap_or_default();
+                let _ =
+                    render_standing_fetch_failure(opts, &ctx.ks, local_status, &err, &cmd_globals);
             }
             return Err(err);
         }

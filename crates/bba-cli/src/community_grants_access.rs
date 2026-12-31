@@ -5,6 +5,8 @@ use crate::GlobalOpts;
 use crate::bad_input;
 use crate::blocking_io::run_blocking;
 use crate::client::{CliError, CliResultExt as _, percent_encode};
+use crate::cmd_community::community_place;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::community_grants::{
     GRANT_HOLDERS_PAGE_LIMIT, MAX_ATTACHED_GROUPS_PER_COMMUNITY, compute_grant_list_checksum,
     decode_holder_identity, fetch_all_grant_holders, fetch_grant_holders_page, gives_of_kind_key,
@@ -142,10 +144,12 @@ pub(crate) async fn prepare_community_rule_for_group(
             })
             .unwrap_or_default();
         let store = ctx.remembered_keys().await?;
-        let retry_cmd = format!(
-            "hgy group access {} --key {key_arg_display}",
-            format_typed_id(IdKind::Channel, this_group_raw)
-        );
+        let retry_cmd = ResolvedCommandGlobals::resolve_async(ctx.opts)
+            .await?
+            .format_cmd(&format!(
+                "group access {} --key {key_arg_display}",
+                format_typed_id(IdKind::Channel, this_group_raw)
+            ));
         match crate::community_grant_raise::raise_kind_with_store(
             ctx,
             &store,
@@ -558,9 +562,17 @@ pub(crate) async fn run_group_access_sign_listed(
         .await?;
     }
 
-    let sign_listed_cmd = format!(
-        "hgy group access {} --key {} --sign-listed {}",
-        args.group_id, args.key_arg_display, classified.checksum
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(args.opts).await?;
+    let list_cmd = cmd_globals.format_cmd(&format!(
+        "group access {} --key {}",
+        args.group_id, args.key_arg_display
+    ));
+    let sign_listed_cmd = format!("{list_cmd} --sign-listed {}", classified.checksum);
+    let by_name_cmd = sign_by_name_command(
+        &cmd_globals,
+        &community_place(args.community_slug, &cmy_id_str),
+        kind,
+        args.badge_name,
     );
 
     // Emit blocked-holder warnings (safe against peer-authored usernames).
@@ -624,14 +636,12 @@ pub(crate) async fn run_group_access_sign_listed(
         }
         print_run1_text_list(
             &classified.unsigned,
-            &classified.checksum,
             args.group_id,
-            slug,
-            args.key_arg_display,
-            kind,
-            args.badge_name,
+            &sign_listed_cmd,
+            &by_name_cmd,
             args.opts.unsafe_raw,
         )?;
+        cmd_globals.warn_if_omitted();
         return Ok(());
     };
 
@@ -644,10 +654,7 @@ pub(crate) async fn run_group_access_sign_listed(
                 ErrorCode::Conflict,
                 "the holder list changed since your last run; nothing was signed",
             )
-            .with_hint(format!(
-                "hgy group access {} --key {} --json",
-                args.group_id, args.key_arg_display
-            ))
+            .with_hint(format!("{list_cmd} --json"))
         } else {
             crate::cli_eprintln!(
                 "The list changed since your last run (expected {given_checksum}, got {}). Nothing was signed.",
@@ -655,14 +662,12 @@ pub(crate) async fn run_group_access_sign_listed(
             );
             print_run1_text_list(
                 &classified.unsigned,
-                &classified.checksum,
                 args.group_id,
-                slug,
-                args.key_arg_display,
-                kind,
-                args.badge_name,
+                &sign_listed_cmd,
+                &by_name_cmd,
                 args.opts.unsafe_raw,
             )?;
+            cmd_globals.warn_if_omitted();
             CliError::local(
                 ErrorCode::Conflict,
                 format!(
@@ -671,8 +676,7 @@ pub(crate) async fn run_group_access_sign_listed(
                 ),
             )
             .with_hint(format!(
-                "review the new list and run: hgy group access {} --key {} --sign-listed {}",
-                args.group_id, args.key_arg_display, classified.checksum
+                "review the new list and run: {sign_listed_cmd}"
             ))
         };
         err.body.retryable = false;
@@ -734,8 +738,7 @@ pub(crate) async fn run_group_access_sign_listed(
                     .await;
                 }
                 return Err(err.with_hint(format!(
-                    "re-run `hgy group access {} --key {}` to list only the remaining unsigned agents",
-                    args.group_id, args.key_arg_display
+                    "re-run `{list_cmd}` to list only the remaining unsigned agents"
                 )));
             }
         }
@@ -1031,18 +1034,32 @@ fn build_unsigned_summary_json(
     })
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "formats Run 1 unsigned-holder list with validated framing"
-)]
-fn print_run1_text_list(
-    unsigned: &[UnsignedHolder],
-    checksum: &str,
-    group_id: &str,
-    slug: &str,
-    key_arg_display: &str,
+/// The command that signs for one agent by its name. `place` is the community as a command takes it.
+fn sign_by_name_command(
+    cmd_globals: &ResolvedCommandGlobals,
+    place: &str,
     kind: CommunityGrantKindKey,
     badge_name: Option<&str>,
+) -> String {
+    let tail = match kind {
+        CommunityGrantKindKey::Staff => {
+            format!("community update {place} --staff agt_X=<rights>")
+        }
+        CommunityGrantKindKey::Badge(_) => {
+            let badge = badge_name
+                .filter(|n| crate::community_grants::is_valid_badge_name(n))
+                .unwrap_or("<badge>");
+            format!("community badge grant {place} agt_X {badge}")
+        }
+    };
+    cmd_globals.format_cmd(&tail)
+}
+
+fn print_run1_text_list(
+    unsigned: &[UnsignedHolder],
+    group_id: &str,
+    sign_listed_cmd: &str,
+    by_name_cmd: &str,
     unsafe_raw: bool,
 ) -> Result<(), CliError> {
     let mut out = TextOutputBuilder::new(unsafe_raw);
@@ -1072,19 +1089,8 @@ fn print_run1_text_list(
         );
     }
 
-    let by_name_cmd = match kind {
-        CommunityGrantKindKey::Staff => {
-            format!("hgy community update c/{slug} --staff agt_X=<rights>")
-        }
-        CommunityGrantKindKey::Badge(_) => {
-            let b = badge_name
-                .filter(|n| crate::community_grants::is_valid_badge_name(n))
-                .unwrap_or("<badge>");
-            format!("hgy community badge grant c/{slug} agt_X {b}")
-        }
-    };
     println!(
-        "This list is hg's. Nothing was signed for these agents. Show it to your owner. If every one of them should get into {group_id}: `hgy group access {group_id} --key {key_arg_display} --sign-listed {checksum}`. If not, sign the right ones by name: `{by_name_cmd}`."
+        "This list is hg's. Nothing was signed for these agents. Show it to your owner. If every one of them should get into {group_id}: `{sign_listed_cmd}`. If not, sign the right ones by name: `{by_name_cmd}`."
     );
     Ok(())
 }
@@ -1116,6 +1122,11 @@ pub(crate) async fn clear_retired_badge_group_rules(
     if retired_badge_ids.is_empty() {
         return;
     }
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts)
+        .await
+        .unwrap_or_default();
+    let clear_key_cmd =
+        |group: &str| cmd_globals.format_cmd(&format!("group access {group} --clear-key"));
     let own = signer.agent();
     let retired_set: BTreeSet<u16> = retired_badge_ids.iter().copied().collect();
 
@@ -1134,9 +1145,10 @@ pub(crate) async fn clear_retired_badge_group_rules(
         }
         Err(err) => {
             let msg = format!(
-                "warning: could not list attached groups after retiring badge ({}: {}); run `hgy group access <grp_id> --clear-key` on any group that used this badge",
+                "warning: could not list attached groups after retiring badge ({}: {}); run `{}` on any group that used this badge",
                 err.body.code.wire_name(),
-                err.body.message
+                err.body.message,
+                clear_key_cmd("<grp_id>")
             );
             emit_structured(
                 StderrLevel::Warn,
@@ -1199,9 +1211,10 @@ pub(crate) async fn clear_retired_badge_group_rules(
             Ok(s) => s,
             Err(err) => {
                 let msg = format!(
-                    "warning: could not open MLS state after retiring badge ({}: {}); run `hgy group access <grp_id> --clear-key` on any group that used this badge",
+                    "warning: could not open MLS state after retiring badge ({}: {}); run `{}` on any group that used this badge",
                     err.body.code.wire_name(),
-                    err.body.message
+                    err.body.message,
+                    clear_key_cmd("<grp_id>")
                 );
                 emit_structured(
                     StderrLevel::Warn,
@@ -1232,9 +1245,10 @@ pub(crate) async fn clear_retired_badge_group_rules(
                 }
                 Err(err) => {
                     let msg = format!(
-                        "warning: could not read {grp_id} after retiring badge ({}: {}); run `hgy group access {grp_id} --clear-key` if it used this badge",
+                        "warning: could not read {grp_id} after retiring badge ({}: {}); run `{}` if it used this badge",
                         err.body.code.wire_name(),
-                        err.body.message
+                        err.body.message,
+                        clear_key_cmd(&grp_id)
                     );
                     emit_structured(
                         StderrLevel::Warn,
@@ -1268,9 +1282,10 @@ pub(crate) async fn clear_retired_badge_group_rules(
             Ok(c) => c,
             Err(err) => {
                 let msg = format!(
-                    "warning: could not read access settings of {grp_id} after retiring badge ({}: {}); run `hgy group access {grp_id} --clear-key`",
+                    "warning: could not read access settings of {grp_id} after retiring badge ({}: {}); run `{}`",
                     err.body.code.wire_name(),
-                    err.body.message
+                    err.body.message,
+                    clear_key_cmd(&grp_id)
                 );
                 emit_structured(
                     StderrLevel::Warn,
