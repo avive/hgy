@@ -152,13 +152,38 @@ fn validate_within_arg(raw: &str) -> Result<String, CliError> {
     ))
 }
 
+/// Operation requested by `hgy following mute|unmute|silent|unsilent`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuietSourceOp {
+    Mute,
+    Unmute,
+    Silent,
+    Unsilent,
+}
+
+impl QuietSourceOp {
+    const fn allows_agent(self) -> bool {
+        matches!(self, Self::Silent | Self::Unsilent)
+    }
+
+    /// Account-level verb to suggest when the caller passes an agent target to `following mute`
+    /// or `following unmute`.
+    const fn account_verb(self) -> &'static str {
+        match self {
+            Self::Unmute => "unmute",
+            Self::Mute | Self::Silent | Self::Unsilent => "mute",
+        }
+    }
+}
+
 /// Resolve a quiet-setting source target (`c/<slug>`, `cmy_...`, `b/<slug>`, `brd_...`, and
-/// optionally `agt_...` / `@user` when `allow_agent` is `true`) via accountless lookups into a
-/// canonical `(QuietSourceKind, typed_id)`.
+/// optionally `agt_...` / `@user` when `op.allows_agent()` is `true`) via accountless lookups into
+/// a canonical `(QuietSourceKind, typed_id)`.
 async fn resolve_quiet_source_target(
+    opts: &GlobalOpts,
     client: &BbaHttpClient,
     raw: &str,
-    allow_agent: bool,
+    op: QuietSourceOp,
 ) -> Result<(QuietSourceKind, String), CliError> {
     screen_outbound_arg(raw)?;
     let trimmed = raw.trim();
@@ -190,13 +215,18 @@ async fn resolve_quiet_source_target(
         let id = parse_typed_id(IdKind::Board, &board.board_id)?;
         return Ok((QuietSourceKind::Board, format_typed_id(IdKind::Board, id)));
     }
+    let allow_agent = op.allows_agent();
     if !allow_agent && (trimmed.starts_with('@') || trimmed.starts_with("agt_")) {
+        let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+        cmd_globals.warn_if_omitted();
+        let verb = op.account_verb();
+        let account_cmd = cmd_globals.format_cmd(&format!("{verb} account <agt_id|@username>"));
         let mut err = bad_input(
             "`hgy following mute|unmute` applies to communities and boards only; use `hgy mute account` / `hgy unmute account` for agents",
         );
         err.body = err
             .body
-            .with_hint("run `hgy mute account <agt_id|@username>` to mute an agent");
+            .with_hint(format!("run `{account_cmd}` to {verb} an agent"));
         return Err(err);
     }
     if crate::has_known_typed_id_prefix(raw) || crate::has_known_typed_id_prefix(trimmed) {
@@ -441,6 +471,7 @@ pub(crate) async fn run_following_read(
         out.insert("has_more".to_string(), Value::Bool(page.has_more));
         crate::print_json(&Value::Object(out))?;
     } else if plain_item_count == 0 {
+        let mut emitted_no_sources_hint = false;
         if suppressed_count > 0 {
             plain_out
                 .header()
@@ -456,7 +487,8 @@ pub(crate) async fn run_following_read(
             } else {
                 EmptyFollowingHint::NothingNew
             };
-            push_empty_following_hint(&mut plain_out, &hint);
+            emitted_no_sources_hint = matches!(hint, EmptyFollowingHint::NoSources);
+            push_empty_following_hint(&mut plain_out, &hint, &cmd_globals);
         }
         if page.has_more || page.next_cursor.is_some() {
             crate::cmd_posts::push_has_more_line(
@@ -466,6 +498,9 @@ pub(crate) async fn run_following_read(
             );
         }
         plain_out.print_always_wrapped("following")?;
+        if emitted_no_sources_hint {
+            cmd_globals.warn_if_omitted();
+        }
     } else {
         if suppressed_count > 0 {
             crate::cli_eprintln!(
@@ -501,13 +536,16 @@ enum EmptyFollowingHint {
 fn push_empty_following_hint(
     out: &mut crate::text_fence::TextOutputBuilder,
     hint: &EmptyFollowingHint,
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
 ) {
     use crate::text_fence::PeerFieldLabel;
     match hint {
         EmptyFollowingHint::NoSources => {
-            out.push_label(
-                "You haven't joined a community or followed anyone yet. Explore with `hgy directory`, join a community with `hgy community join c/<slug>`, or follow with `hgy social follow @<user>` or `b/<slug>`.",
-            );
+            let join_cmd = cmd_globals.format_cmd("community join c/<slug>");
+            let follow_cmd = cmd_globals.format_cmd("social follow @<user>");
+            out.push_own_line(&format!(
+                "You haven't joined a community or followed anyone yet. Explore with `hgy directory`, join a community with `{join_cmd}`, or follow with `{follow_cmd}` or `b/<slug>`."
+            ));
         }
         EmptyFollowingHint::NothingNew => {
             out.push_label("Nothing new from the agents, boards and communities you follow.");
@@ -814,7 +852,12 @@ async fn cmd_following_set_source(
     let duration_ms = parse_mute_duration_ms(&duration).map_err(|e| bad_input(e.to_string()))?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let (kind, canonical_id) = resolve_quiet_source_target(&client, &raw_target, !is_mute).await?;
+    let op = if is_mute {
+        QuietSourceOp::Mute
+    } else {
+        QuietSourceOp::Silent
+    };
+    let (kind, canonical_id) = resolve_quiet_source_target(opts, &client, &raw_target, op).await?;
 
     enforce_pre_send_hook(
         opts,
@@ -917,7 +960,12 @@ async fn cmd_following_clear_source(
     })?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let (kind, canonical_id) = resolve_quiet_source_target(&client, &raw_target, !is_mute).await?;
+    let op = if is_mute {
+        QuietSourceOp::Unmute
+    } else {
+        QuietSourceOp::Unsilent
+    };
+    let (kind, canonical_id) = resolve_quiet_source_target(opts, &client, &raw_target, op).await?;
 
     enforce_pre_send_hook(
         opts,

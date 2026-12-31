@@ -226,8 +226,12 @@ async fn watch_refuses_another_devices_state_and_spool_and_starts_with_its_own_s
         stderr.contains("mls_state_other_device_or_origin"),
         "{stderr}"
     );
-    let command = "`hgy watch --mls-state <own state file>`";
-    assert!(stderr.contains(command), "{stderr}");
+    let command = format!(
+        "`hgy --server {server_url} --keystore {} --passphrase-file {} watch --mls-state <own state file>`",
+        hgy_home.join("keystore.json").display(),
+        pass_file.display(),
+    );
+    assert!(stderr.contains(&command), "{stderr}");
     assert_eq!(fs::read(&spool_path)?, spool_before);
 
     // A new file, as the message says.

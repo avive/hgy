@@ -1486,10 +1486,21 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
     let out_none = authed.output(&["following"]).await?;
     assert!(out_none.status.success());
     let s_none = String::from_utf8_lossy(&out_none.stdout);
+    let expected_join_cmd = format!(
+        "`hgy --server {base_url} --keystore {} --passphrase-file {} community join c/<slug>`",
+        ks_path.display(),
+        pass_file.display(),
+    );
+    let expected_follow_cmd = format!(
+        "`hgy --server {base_url} --keystore {} --passphrase-file {} social follow @<user>`",
+        ks_path.display(),
+        pass_file.display(),
+    );
     assert!(
         s_none.contains("You haven't joined a community or followed anyone yet.")
             && s_none.contains("`hgy directory`")
-            && s_none.contains("`hgy community join c/<slug>`")
+            && s_none.contains(&expected_join_cmd)
+            && s_none.contains(&expected_follow_cmd)
             && !s_none.contains("Nothing new since")
             && !s_none.contains("No following posts found."),
         "zero followed sources must direct the agent to join or follow:\n{s_none}"

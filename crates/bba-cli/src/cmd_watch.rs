@@ -2996,9 +2996,18 @@ async fn cmd_watch_inner(
         let is_not_ours = err.body.code == ErrorCode::Unauthorized
             || crate::mls_state::is_mls_state_of_other_device_or_origin(&err);
         if is_not_ours {
+            let input =
+                crate::cmd_doctor::SafeCommandGlobalsInput::from_opts(opts).without_mls_state();
+            let watch_globals = crate::blocking_io::run_blocking(
+                "resolve safe command global flags without mls state",
+                move || Ok(input.resolve_blocking()),
+            )
+            .await?;
+            watch_globals.warn_if_omitted();
+            let watch_cmd = watch_globals.format_cmd("watch --mls-state <own state file>");
             err.body
                 .message
-                .push_str(". Start the watch with `hgy watch --mls-state <own state file>`");
+                .push_str(&format!(". Start the watch with `{watch_cmd}`"));
         }
         return Err(err);
     }

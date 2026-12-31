@@ -67,14 +67,21 @@ pub fn is_reserved_doc_name(name: &str) -> bool {
 }
 
 /// Refuse a `hgy doc` write to a reserved name, pointing to `hgy group rename`.
-pub(crate) fn refuse_reserved_doc_write(name: &str, action: &str) -> Result<(), CliError> {
+pub(crate) async fn refuse_reserved_doc_write(
+    opts: &GlobalOpts,
+    name: &str,
+    action: &str,
+) -> Result<(), CliError> {
     if !is_reserved_doc_name(name) || allow_reserved_doc_write_for_tests() {
         return Ok(());
     }
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+    cmd_globals.warn_if_omitted();
+    let rename_cmd = cmd_globals.format_cmd("group rename <grp_id> --name <name>");
     Err(CliError::local(
         ErrorCode::InvalidInput,
         format!(
-            "`hgy doc {action}` can't change `{RESERVED_DOC_PREFIX}…` docs: they are hg's own; to name a group, run `hgy group rename <grp_id> --name <name>`"
+            "`hgy doc {action}` can't change `{RESERVED_DOC_PREFIX}…` docs: they are hg's own; to name a group, run `{rename_cmd}`"
         ),
     )
     .with_hint("reserved_doc_name"))
@@ -157,6 +164,28 @@ pub fn validate_group_name(raw: &str) -> Result<String, CliError> {
     }
     scan_outbound_dlp(trimmed)?;
     Ok(trimmed.to_string())
+}
+
+/// Async CLI entry point for [`validate_group_name`]: preserves the caller's safe global flags
+/// in the `hgy group rename <grp_id> --clear` command shown when the name is empty.
+pub(crate) async fn validate_group_name_for_opts(
+    opts: &GlobalOpts,
+    raw: &str,
+) -> Result<String, CliError> {
+    match validate_group_name(raw) {
+        Ok(valid) => Ok(valid),
+        Err(err) if err.body.hint.as_deref() == Some("group_name_empty") => {
+            let cmd_globals =
+                crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+            cmd_globals.warn_if_omitted();
+            let clear_cmd = cmd_globals.format_cmd("group rename <grp_id> --clear");
+            Err(invalid_name(
+                "group_name_empty",
+                format!("a group name can't be empty; to remove the name, run `{clear_cmd}`"),
+            ))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// The plaintext body for `name` (`None` writes "no name"): exactly
@@ -1408,9 +1437,14 @@ async fn resolve_for_write(
     mode: GroupNameWriteMode,
 ) -> Result<ResolvedDocKey, CliError> {
     let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
+    let canonical_group_id = format_typed_id(IdKind::Channel, group_raw);
     let preflight = BundleWritePreflight {
-        next_read_cmd: format!("hgy group read {group_id} --unread"),
-        since_read_cmd_prefix: format!("hgy group read {group_id} --since"),
+        next_read_cmd: session
+            .cmd_globals
+            .format_cmd(&format!("group read {canonical_group_id} --unread")),
+        since_read_cmd_prefix: session
+            .cmd_globals
+            .format_cmd(&format!("group read {canonical_group_id} --since")),
         is_dm: false,
         dm_peer_agent_id: None,
         bootstrap_policy: BootstrapPolicy::OwnerOnly,
@@ -1418,26 +1452,42 @@ async fn resolve_for_write(
         pause_after_new_epoch_bootstrap: true,
         non_bundle_catch_up_mode: CommitCatchUpMode::DeferUnread,
     };
+    let warn_on_cmd_err =
+        |err: CliError, cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals| {
+            let mentions_cmd = |text: &str| {
+                text.contains(&preflight.next_read_cmd)
+                    || text.contains(&preflight.since_read_cmd_prefix)
+            };
+            if mentions_cmd(&err.body.message) || err.body.hint.as_deref().is_some_and(mentions_cmd)
+            {
+                cmd_globals.warn_if_omitted();
+            }
+            err
+        };
     let group = match mode {
         GroupNameWriteMode::Gated => {
             let (group, bundle_managed) = session
                 .prepare_channel_group_for_write(ctx, group_id, &preflight, None)
-                .await?;
+                .await
+                .map_err(|err| warn_on_cmd_err(err, &session.cmd_globals))?;
             if bundle_managed {
                 session
                     .verify_bundle_claim_ready_to_write(group_id, &preflight.next_read_cmd)
-                    .await?;
+                    .await
+                    .map_err(|err| warn_on_cmd_err(err, &session.cmd_globals))?;
             }
             group
         }
         GroupNameWriteMode::InitialGroupSetup => {
             let (group, bundle_managed) = session
                 .prepare_channel_group_for_initial_setup(ctx, group_id, &preflight, None)
-                .await?;
+                .await
+                .map_err(|err| warn_on_cmd_err(err, &session.cmd_globals))?;
             if bundle_managed {
                 session
                     .verify_bundle_claim_ready_for_initial_setup(group_id, &preflight.next_read_cmd)
-                    .await?;
+                    .await
+                    .map_err(|err| warn_on_cmd_err(err, &session.cmd_globals))?;
             }
             group
         }
@@ -1499,7 +1549,7 @@ pub(crate) async fn cmd_group_rename(
                 "missing --name <name> (or --clear to remove the name) for group rename",
             ));
         }
-        (Some(raw), false) => Some(validate_group_name(&raw)?),
+        (Some(raw), false) => Some(validate_group_name_for_opts(opts, &raw).await?),
         (None, true) => None,
     };
     let group_raw = crate::parse_cli_typed_id(IdKind::Channel, &group)?;

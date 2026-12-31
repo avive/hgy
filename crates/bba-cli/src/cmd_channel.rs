@@ -659,10 +659,10 @@ async fn cmd_channel_create(
     }
     // The private name (design doc 16 §2.3) is checked before anything is created, so a bad name
     // creates nothing.
-    let name = name
-        .as_deref()
-        .map(crate::group_name::validate_group_name)
-        .transpose()?;
+    let name = match name.as_deref() {
+        Some(raw) => Some(crate::group_name::validate_group_name_for_opts(opts, raw).await?),
+        None => None,
+    };
     // The owner's `[pre_send]` hook sees the name body before anything is created, so a hook
     // refusal creates nothing either (design doc 16 §2.3). Every new group gets the name doc,
     // named or not (§3.1), so the hook sees the empty body of an unnamed group too.

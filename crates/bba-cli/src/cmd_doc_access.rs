@@ -78,7 +78,7 @@ pub(crate) async fn cmd_doc_access(
     // and version prefetch).
     let doc_name = sanitize_pure_text(&doc_name_raw)?;
     if action != "access-get" {
-        crate::group_name::refuse_reserved_doc_write(&doc_name, action)?;
+        crate::group_name::refuse_reserved_doc_write(opts, &doc_name, action).await?;
     }
     scan_outbound_dlp(&doc_name)?;
     let mut clean_writers: Vec<String> = Vec::with_capacity(raw_writers.len());

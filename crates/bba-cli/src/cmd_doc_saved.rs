@@ -707,7 +707,7 @@ pub(crate) async fn cmd_doc(
     // on the name as the server will see it, after NFKC.
     if action_str != "get" {
         let as_sent = sanitize_pure_text(&name).unwrap_or_else(|_| name.clone());
-        crate::group_name::refuse_reserved_doc_write(&as_sent, &action_str)?;
+        crate::group_name::refuse_reserved_doc_write(opts, &as_sent, &action_str).await?;
     }
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
     let channel = format_typed_id(IdKind::Channel, channel_raw);
