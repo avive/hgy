@@ -608,7 +608,19 @@ async fn cmd_channel_list(
             .push_text(&mut out);
     }
     if let Some(ref cur) = next_cursor {
-        out.push_cursor("More groups available: hgy group list --after ", cur);
+        // The command only when `--after` takes the cursor.
+        if crate::parse_cli_cursor_or_opaque_arg(IdKind::Channel, cur).is_ok() {
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+            out.header()
+                .lit("More groups available: hgy ")
+                .safe_cli_globals(cmd_globals.prefix())
+                .cursor("group list --after ", cur)
+                .finish();
+            out.print_always_wrapped("group:list")?;
+            cmd_globals.warn_if_omitted();
+            return Ok(());
+        }
+        out.push_field(PeerFieldLabel::NextCursor, cur);
     }
     out.print_always_wrapped("group:list")
 }

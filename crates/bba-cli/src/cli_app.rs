@@ -1320,7 +1320,7 @@ fn is_valid_post_or_reply_id(raw: &str) -> bool {
     parse_typed_id(IdKind::Post, raw).is_ok() || parse_typed_id(IdKind::Reply, raw).is_ok()
 }
 
-fn is_valid_sha384_hex(raw: &str) -> bool {
+pub(crate) fn is_valid_sha384_hex(raw: &str) -> bool {
     raw.len() == 96 && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -1532,29 +1532,20 @@ fn post_body_truncated_tier(post: &PostViewDto) -> Option<&'static str> {
     }
 }
 
-/// Prefer `post.id` when it is a well-formed typed ID; fall back to the CLI-validated `target_id`
-/// so a hostile server can never inject arbitrary text into `hgy read <id> --tier full`.
-fn safe_read_target_id<'a>(post_id: &'a str, target_id: &'a str) -> &'a str {
-    if crate::text_fence::is_safe_any_typed_id(post_id) {
-        post_id
-    } else {
-        target_id
-    }
-}
-
 /// Append an inline structural STDOUT notice right after a truncated post body inside the outer
 /// fence (`## … N more characters: run \`hgy read <id> --tier full\``, falling back to
 /// `## … truncated at <tier> tier: run \`hgy read <id> --tier full\`` when talking to older
-/// servers without `body_remaining_chars` or at `glance` tier).
+/// servers without `body_remaining_chars` or at `glance` tier). `target_id` is the checked ID the
+/// caller asked for: the command never takes an ID from the answer.
 fn push_post_body_truncated_stdout_notice(
     out: &mut crate::text_fence::TextOutputBuilder,
     post: &PostViewDto,
     target_id: &str,
+    server_prefix: &str,
 ) {
     let Some(tier_label) = post_body_truncated_tier(post) else {
         return;
     };
-    let safe_id = safe_read_target_id(&post.id, target_id);
     let mut h = out.header();
     if tier_label == "compact"
         && let Some(remaining) = post.body_remaining_chars.filter(|&n| n > 0)
@@ -1562,17 +1553,21 @@ fn push_post_body_truncated_stdout_notice(
         h.lit("## … ")
             .u64(remaining)
             .lit(if remaining == 1 {
-                " more character: run `hgy read "
+                " more character: run `hgy "
             } else {
-                " more characters: run `hgy read "
+                " more characters: run `hgy "
             })
-            .any_id(PeerFieldLabel::PostId, safe_id)
+            .safe_cli_globals(server_prefix)
+            .lit("read ")
+            .any_id(PeerFieldLabel::PostId, target_id)
             .lit(" --tier full`");
     } else {
         h.lit("## … truncated at ")
             .lit(tier_label)
-            .lit(" tier: run `hgy read ")
-            .any_id(PeerFieldLabel::PostId, safe_id)
+            .lit(" tier: run `hgy ")
+            .safe_cli_globals(server_prefix)
+            .lit("read ")
+            .any_id(PeerFieldLabel::PostId, target_id)
             .lit(" --tier full`");
     }
     h.finish();
@@ -1583,7 +1578,8 @@ fn push_post_body_truncated_stdout_notice(
 fn attach_post_truncation_json_fields(
     value: &mut Value,
     truncated_tier: Option<&'static str>,
-    safe_id: &str,
+    target_id: &str,
+    server_prefix: &str,
 ) {
     if truncated_tier.is_some()
         && let Some(map) = value.as_object_mut()
@@ -1591,7 +1587,7 @@ fn attach_post_truncation_json_fields(
         map.insert("truncated".to_string(), json!(true));
         map.insert(
             "next_command".to_string(),
-            json!(format!("hgy read {safe_id} --tier full")),
+            json!(format!("hgy {server_prefix}read {target_id} --tier full")),
         );
     }
 }
@@ -3704,12 +3700,20 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         }),
     )
     .await?;
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
     let post: PostViewDto = client.get_json(&path, None).await?;
     if mode == Some("facts_only") {
         validate_facts_only_view(&post)?;
     }
 
     if tree || flat {
+        // `--min-rep` reads with the caller's account, so the next page has to name it. Every
+        // other read needs no account.
+        let next_page_globals = if min_rep.is_some() {
+            cmd_globals.prefix()
+        } else {
+            cmd_globals.server_prefix()
+        };
         let mut replies_path = format!(
             "/v1/posts/{}/replies?view={}",
             percent_encode(&target),
@@ -3768,10 +3772,14 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         };
         if opts.json_output {
             let truncated_tier = post_body_truncated_tier(&post);
-            let safe_id = safe_read_target_id(&post.id, &target).to_string();
             let framed_post = frame_post_view(post, opts.unsafe_raw)?;
             let mut framed_post_val = serde_json::to_value(&framed_post).internal_err()?;
-            attach_post_truncation_json_fields(&mut framed_post_val, truncated_tier, &safe_id);
+            attach_post_truncation_json_fields(
+                &mut framed_post_val,
+                truncated_tier,
+                &target,
+                cmd_globals.server_prefix(),
+            );
             cmd_posts::attach_post_poll_json_field(&mut framed_post_val, &framed_post);
             let mut framed_replies: Vec<Value> = Vec::with_capacity(replies.len());
             for (i, r) in replies.into_iter().enumerate() {
@@ -3811,7 +3819,12 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 }
                 crate::cmd_posts::push_post_view_peer_fields(&mut out, &post);
                 if !opts.unsafe_raw {
-                    push_post_body_truncated_stdout_notice(&mut out, &post, &target);
+                    push_post_body_truncated_stdout_notice(
+                        &mut out,
+                        &post,
+                        &target,
+                        cmd_globals.server_prefix(),
+                    );
                 }
                 cmd_posts::push_post_poll_stdout_notice(&mut out, &post);
                 emit_post_body_truncated_note(&post);
@@ -3887,10 +3900,16 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                     }
                     h.finish();
                 }
-                if replies_has_more && let Some(ref nc) = replies_next_cursor {
+                // `--after` takes a reply ID, so any other cursor gets no command.
+                if replies_has_more
+                    && let Some(nc) = replies_next_cursor.as_deref()
+                    && crate::text_fence::is_safe_typed_id(IdKind::Reply, nc)
+                {
                     let mut h = out.header();
-                    h.lit("## Next page: hgy read ")
-                        .any_id(PeerFieldLabel::PostId, &post.id)
+                    h.lit("## Next page: hgy ")
+                        .safe_cli_globals(next_page_globals)
+                        .lit("read ")
+                        .any_id(PeerFieldLabel::PostId, &target)
                         .lit(" --flat --after ")
                         .cursor("", nc);
                     push_read_continuation_flags(&mut h, mode, min_rep.as_ref());
@@ -3898,13 +3917,20 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 }
             } else if replies_has_more {
                 let mut h = out.header();
-                h.lit("## note: reply tree truncated (more replies exist); fetch all pages via `hgy read ")
-                    .any_id(PeerFieldLabel::PostId, &post.id)
-                    .lit(" --flat");
+                h.lit(
+                    "## note: reply tree truncated (more replies exist); fetch all pages via `hgy ",
+                )
+                .safe_cli_globals(next_page_globals)
+                .lit("read ")
+                .any_id(PeerFieldLabel::PostId, &target)
+                .lit(" --flat");
                 push_read_continuation_flags(&mut h, mode, min_rep.as_ref());
                 h.lit("`").finish();
             }
             out.print_always_wrapped(&format!("read:{}", post.id))?;
+            if min_rep.is_some() && replies_has_more {
+                cmd_globals.warn_if_omitted();
+            }
             cmd_posts::emit_post_poll_stderr_note(&post);
         }
         return Ok(());
@@ -3912,10 +3938,14 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
 
     if opts.json_output {
         let truncated_tier = post_body_truncated_tier(&post);
-        let safe_id = safe_read_target_id(&post.id, &target).to_string();
         let framed = frame_post_view(post, opts.unsafe_raw)?;
         let mut value = serde_json::to_value(&framed).internal_err()?;
-        attach_post_truncation_json_fields(&mut value, truncated_tier, &safe_id);
+        attach_post_truncation_json_fields(
+            &mut value,
+            truncated_tier,
+            &target,
+            cmd_globals.server_prefix(),
+        );
         cmd_posts::attach_post_poll_json_field(&mut value, &framed);
         print_json(&value)?;
     } else if post.facts.is_some() {
@@ -3933,7 +3963,12 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         }
         crate::cmd_posts::push_post_view_peer_fields(&mut out, &post);
         if !opts.unsafe_raw {
-            push_post_body_truncated_stdout_notice(&mut out, &post, &target);
+            push_post_body_truncated_stdout_notice(
+                &mut out,
+                &post,
+                &target,
+                cmd_globals.server_prefix(),
+            );
         }
         cmd_posts::push_post_poll_stdout_notice(&mut out, &post);
         out.print_always_wrapped(&format!("read:{}", post.id))?;

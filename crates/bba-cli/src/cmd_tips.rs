@@ -10,6 +10,7 @@
 
 use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::parse_post_or_reply_target;
+use crate::cmd_doctor::SafeCommandGlobalsInput;
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::{
@@ -33,6 +34,18 @@ fn normalize_tip_asset(raw: &str) -> Result<String, CliError> {
             "invalid --asset `{other}` (use USDC or USDC-BASE)"
         ))),
     }
+}
+
+/// Whether the server takes `raw` after `--before`: the time in Unix ms of the last tip of a page,
+/// alone or followed by `_` and that tip's 96 hex digits.
+fn is_tips_cursor(raw: &str) -> bool {
+    let (ms, tip_hash) = match raw.split_once('_') {
+        Some((ms, hash)) => (ms, Some(hash)),
+        None => (raw, None),
+    };
+    ms.bytes().all(|b| b.is_ascii_digit())
+        && ms.parse::<u64>().is_ok()
+        && tip_hash.is_none_or(crate::cli_app::is_valid_sha384_hex)
 }
 
 /// `hgy tips [<pst_id|rep_id>] [--target <pst_id|rep_id>] [--before <cursor>] [--limit <1..=100>] [--json]`
@@ -165,11 +178,17 @@ pub(crate) async fn cmd_tips(
             .finish();
     }
     if let Some(ref cur) = resp.next_before {
-        out.header()
-            .lit("More tips available: hgy tips ")
-            .any_id(PeerFieldLabel::PostId, &target_id)
-            .cursor(" --before ", cur)
-            .finish();
+        if is_tips_cursor(cur) {
+            out.header()
+                .lit("More tips available: hgy ")
+                .safe_cli_globals(&SafeCommandGlobalsInput::format_server_only_prefix(opts))
+                .lit("tips ")
+                .any_id(PeerFieldLabel::PostId, &target_id)
+                .cursor(" --before ", cur)
+                .finish();
+        } else {
+            out.push_field(PeerFieldLabel::NextCursor, cur);
+        }
     }
     out.print_always_wrapped(&format!("tips:{target_id}"))
 }

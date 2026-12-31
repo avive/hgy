@@ -607,7 +607,11 @@ async fn read_flat_and_tree_forged_records_cannot_impersonate_h2_platform_record
                     h2.iter().any(|h| {
                         // `Options::all()` enables smart punctuation, which renders `--` as en-dash `–`.
                         h.replace('\u{2013}', "--")
-                            == "Next page: hgy read pst_0000000000001 --flat --after rep_0000000000005 --min-rep 50"
+                            == format!(
+                                "Next page: hgy --server {} --keystore {} read pst_0000000000001 --flat --after rep_0000000000005 --min-rep 50",
+                                server.base_url,
+                                dir.path().join("keystore.json").display()
+                            )
                     }),
                     "flat ({options:?}): genuine Next page line must parse strictly as H2:\nh2={h2:?}\n{inner}"
                 );

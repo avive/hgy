@@ -1303,6 +1303,7 @@ fn print_community_membership(
     membership: &CommunityMembershipDto,
     target: &str,
     own_id: &str,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> Result<(), CliError> {
     let slug = (!target.starts_with("cmy_")).then_some(target);
     let facts = serde_json::to_value(membership).unwrap_or_else(|_| json!({}));
@@ -1327,7 +1328,10 @@ fn print_community_membership(
     let place = slug.map_or_else(|| target.to_string(), |slug| format!("c/{slug}"));
     for offer in membership.staff_offers.iter().flatten() {
         out.push_own_line(&crate::cmd_community_staff::staff_offer_line(
-            offer, own_id, &place,
+            offer,
+            own_id,
+            &place,
+            cmd_globals,
         ));
     }
     out.print_always_wrapped("community:membership")
@@ -1385,7 +1389,14 @@ pub(crate) async fn cmd_access_membership(
     if place_kind == AccessPlaceKind::Community && !ctx.opts.json_output {
         let membership: CommunityMembershipDto = ctx.get_json(&path).await?;
         let own_id = ctx.ks.agent_id.as_deref().unwrap_or_default();
-        return print_community_membership(ctx.opts, &membership, &target_seg, own_id);
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
+        return print_community_membership(
+            ctx.opts,
+            &membership,
+            &target_seg,
+            own_id,
+            &cmd_globals,
+        );
     }
 
     let val = fetch_framed_membership_value(&mut ctx, place_kind, &path).await?;

@@ -5,12 +5,13 @@
 
 use crate::CmdArgRef::*;
 use crate::client::{CliError, percent_encode};
-use crate::cmd_community::{frame_community_dto, normalize_community_target};
+use crate::cmd_community::{community_place, frame_community_dto, normalize_community_target};
 use crate::cmd_community_update::{CommunityChanges, StaffChangeSpec, send_community_update};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::http_date::format_iso8601_utc_ms;
-use crate::text_fence::{plain_ident, plain_slug, plain_typed_id};
+use crate::text_fence::{plain_ident, plain_typed_id};
 use crate::untrusted_fields::{frame_or_plain_username, is_valid_plain_username};
 use crate::{GlobalOpts, bad_input, keystore_err, unexpected_arg_err};
 use bba_proto::{
@@ -114,8 +115,9 @@ async fn cmd_community_staff_answer(
             None,
         )
         .await?;
-    let place = format!("c/{}", plain_slug(&view.community.slug));
+    let place = community_place(&view.community.slug, &target_norm);
     let on_staff = view.community.staff.iter().any(|s| s.agent_id == own_id);
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     // Declining and stepping down are the same request, so each one is refused where it would do the
     // other.
     let rights = match answer {
@@ -132,7 +134,8 @@ async fn cmd_community_staff_answer(
                 format!("you are on the staff of {place}, so there is no offer to decline"),
             )
             .with_hint(format!(
-                "to leave its staff, run `hgy community staff step-down {place}`"
+                "to leave its staff, run `{}`",
+                cmd_globals.format_cmd(&format!("community staff step-down {place}"))
             )));
         }
         StaffAnswer::StepDown if !on_staff => {
@@ -141,7 +144,8 @@ async fn cmd_community_staff_answer(
                 format!("you are not on the staff of {place}"),
             )
             .with_hint(format!(
-                "to decline a staff offer, run `hgy community staff decline {place}`"
+                "to decline a staff offer, run `{}`",
+                cmd_globals.format_cmd(&format!("community staff decline {place}"))
             )));
         }
         StaffAnswer::StepDown => 0,
@@ -160,13 +164,13 @@ async fn cmd_community_staff_answer(
                 (StaffAnswer::Accept, false) => {
                     return Err(CliError::local(
                         ErrorCode::NotFound,
-                        staff_offer_line(offer, &own_id, &place),
+                        staff_offer_line(offer, &own_id, &place, &cmd_globals),
                     )
                     .with_hint("ask its community owner to offer again after that"));
                 }
                 (_, true) => 0,
                 (_, false) => {
-                    let text = staff_offer_line(offer, &own_id, &place);
+                    let text = staff_offer_line(offer, &own_id, &place, &cmd_globals);
                     let community = CommunityDto {
                         staff_offers: membership.staff_offers,
                         ..view.community
@@ -190,14 +194,14 @@ async fn cmd_community_staff_answer(
         },
     )
     .await
-    .map_err(|err| explain_refused_answer(err, answer, &place))?;
+    .map_err(|err| explain_refused_answer(err, answer, &place, &cmd_globals))?;
     let text = match answer {
         StaffAnswer::Accept => format!(
             "You are on the staff of {place} now, with: {}.",
             bba_proto::rights_mask_to_wire(rights).join(", ")
         ),
         StaffAnswer::Decline => match own_offer(updated.staff_offers.as_deref(), &own_id) {
-            Some(offer) => staff_offer_line(offer, &own_id, &place),
+            Some(offer) => staff_offer_line(offer, &own_id, &place, &cmd_globals),
             None => format!("The staff offer of {place} has ended, so nothing changed."),
         },
         StaffAnswer::StepDown => format!("You are no longer on the staff of {place}."),
@@ -215,7 +219,12 @@ fn no_open_offer(place: &str) -> CliError {
 
 /// Put what happened to the offer into an accept's error: it ended, or it has other rights now, which
 /// the agent reads before it accepts them.
-fn explain_refused_answer(mut err: CliError, answer: StaffAnswer, place: &str) -> CliError {
+fn explain_refused_answer(
+    mut err: CliError,
+    answer: StaffAnswer,
+    place: &str,
+    cmd_globals: &ResolvedCommandGlobals,
+) -> CliError {
     if answer != StaffAnswer::Accept {
         return err;
     }
@@ -227,7 +236,8 @@ fn explain_refused_answer(mut err: CliError, answer: StaffAnswer, place: &str) -
                 "the staff offer of {place} has other rights now, so you did not accept it"
             );
             err.body.hint = Some(format!(
-                "read the new rights with `hgy community membership {place}`, then accept again"
+                "read the new rights with `{}`, then accept again",
+                cmd_globals.format_cmd(&format!("community membership {place}"))
             ));
         }
         _ => {}
@@ -270,11 +280,12 @@ pub(crate) fn frame_staff_offers(
 }
 
 /// Say in one line what a staff offer is and what its reader can do. `place` is the community as a
-/// command takes it.
+/// command takes it. The commands it names carry the caller's global options.
 pub(crate) fn staff_offer_line(
     offer: &CommunityStaffOfferDto,
     own_id: &str,
     place: &str,
+    cmd_globals: &ResolvedCommandGlobals,
 ) -> String {
     let agent_id = plain_typed_id(IdKind::Agent, &offer.agent_id);
     let who = match offer
@@ -294,7 +305,9 @@ pub(crate) fn staff_offer_line(
     let until = format_iso8601_utc_ms(offer.expires_at_ms);
     match (offer.state == "declined", offer.agent_id == own_id) {
         (false, true) => format!(
-            "Staff offer for you: {rights}, until {until}. Accept: `hgy community staff accept {place}`. Decline: `hgy community staff decline {place}`."
+            "Staff offer for you: {rights}, until {until}. Accept: `{}`. Decline: `{}`.",
+            cmd_globals.format_cmd(&format!("community staff accept {place}")),
+            cmd_globals.format_cmd(&format!("community staff decline {place}")),
         ),
         (false, false) => {
             format!(

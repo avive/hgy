@@ -409,7 +409,7 @@ async fn posts_and_read_flat_cover_scopes_cursors_all_paging_and_validation() ->
     );
     assert!(
         flat_1_stdout.contains(&format!(
-            "Next page: hgy read {pst_1} --flat --after {rep_2}"
+            "Next page: hgy --server {base_url} read {pst_1} --flat --after {rep_2}"
         )),
         "missing flat next-page command:\n{flat_1_stdout}"
     );

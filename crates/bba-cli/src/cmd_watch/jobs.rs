@@ -4,6 +4,7 @@
 use super::{
     RATE_LIMIT_REACHED, SHUTDOWN_DRAIN_TIMEOUT, append_watch_dlq_with_retry, write_watch_stdout,
 };
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::hooks_runtime::{WatchDlqEntry, now_unix_ms};
 use crate::hooks_state::DlqMlsReplay;
 use crate::message_delivery::{BurnedMessage, DeliveryStore};
@@ -60,6 +61,9 @@ pub(super) struct WatchJobs {
     /// When the signal to stop came.
     pub(super) shutdown_rx: tokio_watch::Receiver<Option<Instant>>,
     pub(super) cursor_path: PathBuf,
+    /// The caller's global options, for the commands that the watch names on stderr. They never go
+    /// into what a hook gets.
+    pub(super) cmd_globals: ResolvedCommandGlobals,
     pub(super) server_url: String,
     pub(super) agent_id: String,
     pub(super) device_id: String,

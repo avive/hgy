@@ -7,6 +7,7 @@ use crate::cmd_community::{
     frame_community_dto, normalize_community_target, read_text_file, screen_outbound_text,
 };
 use crate::cmd_community_staff::staff_offer_line;
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_social::screen_outbound_arg;
 use crate::community_grants::{
     emit_staff_offer_unsigned_notice, encode_single_grant_b64, load_own_grant_signer,
@@ -618,10 +619,13 @@ pub(crate) async fn cmd_community_update(
             framed.badges.len(),
         );
         let own_id = ctx.ks.agent_id.as_deref().unwrap_or_default();
-        let place = format!("c/{slug}");
+        let place = crate::cmd_community::community_place(&updated_slug, &target_norm);
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+            .await
+            .unwrap_or_default();
         for offer in framed.staff_offers.iter().flatten() {
             if named_agents.contains(&offer.agent_id) {
-                println!("{}", staff_offer_line(offer, own_id, &place));
+                println!("{}", staff_offer_line(offer, own_id, &place, &cmd_globals));
             }
         }
         for (named, _, grant_num) in &signed_targets {

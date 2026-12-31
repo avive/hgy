@@ -3,6 +3,7 @@
 
 use crate::blocking_io::{load_keystore_async, run_blocking, run_blocking_with_cache};
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::hooks_config::{
     AvailabilityHeartbeatConfig, HooksConfig, PostDecryptHookConfig, WatchDaemonConfig,
@@ -2939,6 +2940,7 @@ async fn cmd_watch_inner(
     let client = BbaHttpClient::from_opts(opts);
     client.validate_transport_policy()?;
     let mut ctx = Ctx::from_parts(opts, pass, client, ks);
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
 
     // Prune any expired recovery-only DLQ records under the DLQ lock on every ordinary
     // `hgy watch` startup — including idle watches that never append or run `--replay-dlq`.
@@ -3314,6 +3316,7 @@ async fn cmd_watch_inner(
             stop_tx,
             shutdown_rx,
             cursor_path: watch_cfg.cursor_path.clone(),
+            cmd_globals,
             server_url: opts.server_url.clone(),
             agent_id,
             device_id,

@@ -701,6 +701,16 @@ async fn read_next_page_commands_keep_mode_and_the_min_rep_filter() -> TestResul
         })
         .ok_or_else(|| format!("no next-page line: {stdout}"))?;
     let cursor = reply_id(42);
+    // `--min-rep` reads as the caller, so the command names the caller's server and keystore.
+    let as_reader = |server: &str| {
+        format!(
+            "--server {server} --keystore {} ",
+            home.path().join("keystore.json").display()
+        )
+    };
+    let next = next
+        .strip_prefix(&as_reader(&mock.base_url))
+        .ok_or_else(|| format!("the caller's options are missing: {next}"))?;
     assert_eq!(
         next,
         format!(
@@ -736,7 +746,10 @@ async fn read_next_page_commands_keep_mode_and_the_min_rep_filter() -> TestResul
     assert!(out.status.success(), "stderr: {}", text(&out.stderr));
     let stdout = text(&out.stdout);
     let suggested = format!("read {root_id} --flat --min-rep 40");
-    assert!(stdout.contains(&format!("`hgy {suggested}`")), "{stdout}");
+    assert!(
+        stdout.contains(&format!("`hgy {}{suggested}`", as_reader(&mock.base_url))),
+        "{stdout}"
+    );
     let out = run_hgy(
         home.path(),
         &mock.base_url,

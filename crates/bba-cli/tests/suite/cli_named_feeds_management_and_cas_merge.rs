@@ -1030,7 +1030,12 @@ async fn named_feeds_crud_folder_import_cas_merge_guards_and_mark_read() -> Test
         let create_s = String::from_utf8_lossy(&create_txt.stdout);
         assert!(
             create_s.trim()
-                == "Created feed `named-ref-check` (1 source) — read with `hgy feed read named-ref-check`."
+                == format!(
+                    "Created feed `named-ref-check` (1 source) — read with `hgy --server {server_url} --keystore {} --mls-state {} --passphrase-file {} feed read named-ref-check`.",
+                    ks_path.display(),
+                    mls_path.display(),
+                    pass_file.display()
+                )
                 && !create_s.contains("id="),
             "feed create text must name the feed with no bare-hex id:\n{create_s}"
         );

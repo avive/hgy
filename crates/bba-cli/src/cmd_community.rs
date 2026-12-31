@@ -76,6 +76,18 @@ pub(crate) fn normalize_community_target(raw: &str) -> Result<String, CliError> 
     validate_community_slug_arg(raw.trim())
 }
 
+/// The community as a command takes it: `c/` and the slug of the server's answer, or the checked
+/// `target` of the request when the answer holds no valid slug.
+pub(crate) fn community_place(answered_slug: &str, target: &str) -> String {
+    if is_valid_board_slug(answered_slug) {
+        format!("c/{answered_slug}")
+    } else if is_valid_board_slug(target) {
+        format!("c/{target}")
+    } else {
+        target.to_string()
+    }
+}
+
 pub(crate) use crate::cmd_social::screen_outbound_text;
 
 /// Read UTF-8 text from a file path bounded to `MAX_TEXT_BYTES` (64 KiB) before Stage-0

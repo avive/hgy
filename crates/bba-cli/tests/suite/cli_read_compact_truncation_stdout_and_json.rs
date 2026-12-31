@@ -217,7 +217,7 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
         .no_connect_retries()
         .current_dir(&home);
 
-    let expected_cmd = format!("hgy read {with_rem_id} --tier full");
+    let expected_cmd = format!("hgy --server {server} read {with_rem_id} --tier full");
     let expected_line = format!("## … 642 more characters: run `{expected_cmd}`");
 
     // 1. Default compact read (single, `--tree`, and `--flat`) with `body_remaining_chars: 642`
@@ -260,7 +260,7 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
     let one_stdout = hgy.run_ok(&["read", &one_rem_id]).await;
     assert!(
         one_stdout.contains(&format!(
-            "## … 1 more character: run `hgy read {one_rem_id} --tier full`"
+            "## … 1 more character: run `hgy --server {server} read {one_rem_id} --tier full`"
         )),
         "singular 1 remaining char must read `1 more character`:\n{one_stdout}"
     );
@@ -310,8 +310,9 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
     //    back cleanly to `truncated at compact tier`.
     for id in [&legacy_id, &zero_rem_id] {
         let stdout = hgy.run_ok(&["read", id]).await;
-        let expected_fallback =
-            format!("## … truncated at compact tier: run `hgy read {id} --tier full`");
+        let expected_fallback = format!(
+            "## … truncated at compact tier: run `hgy --server {server} read {id} --tier full`"
+        );
         assert!(
             stdout.contains(&expected_fallback),
             "fallback truncated compact read for {id} must print `{expected_fallback}`:\n{stdout}"
@@ -321,7 +322,7 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
         assert_eq!(val["truncated"], serde_json::json!(true));
         assert_eq!(
             val["next_command"],
-            serde_json::json!(format!("hgy read {id} --tier full"))
+            serde_json::json!(format!("hgy --server {server} read {id} --tier full"))
         );
     }
 
@@ -329,7 +330,7 @@ async fn read_compact_truncation_emits_inline_stdout_notice_and_json_fields() ->
     let glance_stdout = hgy.run_ok(&["read", &short_id, "--tier", "glance"]).await;
     assert!(
         glance_stdout.contains(&format!(
-            "## … truncated at glance tier: run `hgy read {short_id} --tier full`"
+            "## … truncated at glance tier: run `hgy --server {server} read {short_id} --tier full`"
         )),
         "glance read must emit inline stdout truncation notice:\n{glance_stdout}"
     );

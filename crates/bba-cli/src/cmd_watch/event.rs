@@ -776,22 +776,35 @@ impl WatchRun<'_> {
         let is_kept = match saved {
             Ok(outcome) => {
                 if !outcome.capacity_dropped_ids.is_empty() {
+                    let known_lane = InboxLane::from_name(&item.lane).map(InboxLane::as_name);
+                    let lane_label = known_lane.unwrap_or("unknown lane");
                     let fallback_src = item
                         .dm_initiator_agent_id
                         .as_deref()
                         .or(item.context_id.as_deref())
-                        .unwrap_or(&item.lane);
+                        .unwrap_or(lane_label);
+                    let next_step = known_lane.map_or_else(
+                        || {
+                            "this hgy does not know the lane, so update it to read the item"
+                                .to_string()
+                        },
+                        |lane| {
+                            format!(
+                                "run `{}` to inspect & drain retained items",
+                                self.jobs
+                                    .cmd_globals
+                                    .format_cmd(&format!("inbox --lane {lane} --include-filtered"))
+                            )
+                        },
+                    );
                     crate::cli_eprintln!(
                         "{}",
                         crate::inbox_recovery::format_capacity_drop_stderr(
                             "hgy watch: ",
-                            &format!("item(s) ({})", item.lane),
+                            &format!("item(s) ({lane_label})"),
                             &outcome,
                             fallback_src,
-                            &format!(
-                                "run `hgy inbox --lane {} --include-filtered` to inspect & drain retained items",
-                                item.lane
-                            ),
+                            &next_step,
                         )
                     );
                 }
@@ -1175,8 +1188,9 @@ impl WatchRun<'_> {
                 }
                 if let Some(unopened) = delivery.unopened {
                     crate::cli_eprintln!(
-                        "hgy watch: {}, so the hook did not get burn-on-read message {event_id}; `hgy watch --replay-dlq` sends it, within 15 minutes",
-                        unopened.cause()
+                        "hgy watch: {}, so the hook did not get burn-on-read message {event_id}; `{}` sends it, within 15 minutes",
+                        unopened.cause(),
+                        self.jobs.cmd_globals.format_cmd("watch --replay-dlq")
                     );
                 }
                 Ok(false)

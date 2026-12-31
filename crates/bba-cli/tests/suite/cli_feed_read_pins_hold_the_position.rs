@@ -251,8 +251,9 @@ async fn mark_read_gives_up_its_locked_write_after_the_deadline() -> TestResult 
     )
     .await?;
 
+    let group = fx.group_id();
     let started = std::time::Instant::now();
-    let out = fx.run_raw(&["feed", "mark-read", "held"]).await?;
+    let out = fx.run_raw(&["feed", "mark-read", "held", &group]).await?;
     let elapsed = started.elapsed();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "a stalled write fails: {stderr}");
@@ -263,6 +264,14 @@ async fn mark_read_gives_up_its_locked_write_after_the_deadline() -> TestResult 
         .ok_or("an error line on stderr")?;
     assert_eq!(err["code"], json!("SERVICE_UNAVAILABLE"), "{err}");
     assert_eq!(err["retryable"], json!(true), "{err}");
+    // The retry names the source as well: without it, `mark-read` moves every source of the feed.
+    let hint = err["hint"].as_str().unwrap_or_default();
+    assert!(
+        hint.starts_with("run `hgy --server ")
+            && hint.contains(" --keystore ")
+            && hint.ends_with(&format!(" feed mark-read held {group}` again")),
+        "{err}"
+    );
     assert!(
         elapsed < std::time::Duration::from_secs(8),
         "the write gave up after about 5 s, not the HTTP timeout: {elapsed:?}"

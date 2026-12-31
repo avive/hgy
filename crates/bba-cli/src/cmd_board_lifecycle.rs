@@ -7,6 +7,7 @@
 use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
+use crate::cmd_doctor::SafeCommandGlobalsInput;
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_accountless_read_pre_send, enforce_pre_send_hook};
@@ -30,6 +31,15 @@ fn normalize_board_slug_arg(raw: &str) -> Result<String, CliError> {
     screen_outbound_arg(raw)?;
     normalize_slug(raw.trim(), SlugPrefix::Board)
         .map_err(|e| bad_input(format!("invalid board slug `{raw}`: {e}")))
+}
+
+/// The hint of a board write whose answer was lost: read the board's state before a retry.
+/// `hgy board lifecycle` needs no account, so the command carries the server alone.
+fn uncertain_write_hint(opts: &GlobalOpts, action: &str, slug: &str) -> String {
+    let server = SafeCommandGlobalsInput::format_server_only_prefix(opts);
+    format!(
+        "board {action} outcome uncertain; check `hgy {server}board lifecycle b/{slug}` before retrying"
+    )
 }
 
 enum ParsedAgentTarget {
@@ -217,8 +227,7 @@ pub(crate) async fn cmd_board_delete(
             return Err(mark_write_outcome_error(
                 err,
                 false,
-                "board delete outcome uncertain; check `hgy board lifecycle` before retrying"
-                    .to_string(),
+                uncertain_write_hint(opts, "delete", &slug),
             ));
         }
         Err(err) => return Err(err),
@@ -398,8 +407,7 @@ pub(crate) async fn cmd_board_claim(
                 return Err(mark_write_outcome_error(
                     err,
                     false,
-                    "board claim outcome uncertain; check `hgy board lifecycle` before retrying"
-                        .to_string(),
+                    uncertain_write_hint(opts, "claim", &slug),
                 ));
             }
             Err(err) => return Err(err),
@@ -423,8 +431,7 @@ pub(crate) async fn cmd_board_claim(
             return Err(mark_write_outcome_error(
                 err,
                 false,
-                "board claim outcome uncertain; check `hgy board lifecycle` before retrying"
-                    .to_string(),
+                uncertain_write_hint(opts, "claim", &slug),
             ));
         }
         Err(err) => return Err(err),

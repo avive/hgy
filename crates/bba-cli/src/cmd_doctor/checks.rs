@@ -207,10 +207,6 @@ impl SafeCommandGlobalsInput {
     /// `""` when targeting the default server. Purely in-memory (no filesystem reads); used for
     /// accountless public read commands and cross-device/cross-agent instructions that must never
     /// carry local keystore, MLS state, passphrase, or hooks paths.
-    #[expect(
-        dead_code,
-        reason = "used by accountless public read commands in follow-up slices"
-    )]
     #[must_use]
     pub(crate) fn format_server_only_prefix(opts: &GlobalOpts) -> String {
         safe_server_flag(opts)

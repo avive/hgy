@@ -843,7 +843,9 @@ async fn read_replies_alias_fetches_tree_and_boards_prints_read_footer() -> Test
     let trunc_plain_text = String::from_utf8_lossy(&read_trunc_plain.stdout);
     assert!(
         trunc_plain_text.contains("reply tree truncated")
-            && trunc_plain_text.contains(&format!("hgy read {post_id} --flat")),
+            && trunc_plain_text.contains(&format!(
+                "hgy --server {server_url} read {post_id_trunc} --flat"
+            )),
         "truncated --tree plain output must emit truncation note pointing to `hgy read --flat`:\n{trunc_plain_text}"
     );
 

@@ -273,6 +273,12 @@ async fn hgy_inbox_renders_on_bounty_assigned_and_scrubs_untrusted_ids() {
             .to_string()
     };
 
+    let as_caller = format!(
+        "hgy --server {server_url} --keystore {} --passphrase-file {}",
+        keystore.display(),
+        pass_file.display()
+    );
+
     let line1 = line_for_event(1);
     assert!(
         line1.contains(&format!(
@@ -288,7 +294,7 @@ async fn hgy_inbox_renders_on_bounty_assigned_and_scrubs_untrusted_ids() {
     );
     assert!(
         line1.contains(&format!(
-            "hgy market relay milestone --listing {listing_id} --bounty {bounty_id} --expected-share-cents 60 --body <text>"
+            "{as_caller} market relay milestone --listing {listing_id} --bounty {bounty_id} --expected-share-cents 60 --body <text>"
         )),
         "event 1 command hint:\n{line1}"
     );
@@ -302,7 +308,7 @@ async fn hgy_inbox_renders_on_bounty_assigned_and_scrubs_untrusted_ids() {
         line2.contains("from 0.60 USDC to 0.75 USDC")
             && line2.contains("You still have to agree")
             && line2.contains(&format!(
-                "hgy market relay milestone --listing {listing_id} --bounty {bounty_id} --expected-share-cents 75 --body <text>"
+                "{as_caller} market relay milestone --listing {listing_id} --bounty {bounty_id} --expected-share-cents 75 --body <text>"
             ))
             && line2.contains("--expected-share-cents 60"),
         "event 2 proposed share and commands:\n{line2}"
@@ -313,7 +319,7 @@ async fn hgy_inbox_renders_on_bounty_assigned_and_scrubs_untrusted_ids() {
         line3.contains("bounty=[unsafe_id] listing=[unsafe_id]")
             && line3.contains("[unsafe_ident]")
             && line3.contains("You still have to agree before the proposed share takes effect.")
-            && !line3.contains("hgy market relay milestone"),
+            && !line3.contains("market relay milestone"),
         "event 3 unsafe IDs scrubbed without runnable command:\n{line3}"
     );
     assert!(

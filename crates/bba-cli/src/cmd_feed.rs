@@ -23,7 +23,9 @@
 //!   `feeds_slot_foreign`).
 
 use crate::CmdArgRef::{Long, Value};
+use crate::cli_app::posix_shell_quote_if_needed;
 use crate::client::{CliError, percent_encode};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_feed_resolve::{
     FEED_LOCKED_NETWORK_DEADLINE, FEEDS_SLOT, HGY_DM_GROUP_ID_EXTRA_KEY, ResolvedFeedSource,
     commit_feed_mutation, commit_feed_mutation_after_pre_send, fetch_feeds_doc, fresh_feed_hex_id,
@@ -377,10 +379,15 @@ async fn cmd_feed_create(
     } else if let Some(feed) = created_feed {
         let n = feed.sources.len();
         let noun = if n == 1 { "source" } else { "sources" };
+        let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+            .await
+            .unwrap_or_default();
         println!(
-            "Created feed `{}` ({n} {noun}) — read with `hgy feed read {}`.",
-            feed.name, feed.name
+            "Created feed `{}` ({n} {noun}) — read with `{}`.",
+            feed.name,
+            cmd_globals.format_cmd(&format!("feed read {}", feed.name))
         );
+        cmd_globals.warn_if_omitted();
         if skipped_folder_tags > 0 {
             crate::cli_eprintln!(
                 "note: skipped {skipped_folder_tags} folder tag(s) (tags are not sources)"
@@ -757,7 +764,7 @@ async fn cmd_feed_delete(
 /// The error `feed mark-read` returns when its write didn't finish within
 /// [`FEED_LOCKED_NETWORK_DEADLINE`] while it held the MLS state lock. It is retryable: a later
 /// `mark-read` writes the same capped positions, and positions only move forward.
-fn locked_write_timed_out() -> CliError {
+fn locked_write_timed_out(mark_read_cmd: &str) -> CliError {
     let mut err = CliError::local(
         ErrorCode::ServiceUnavailable,
         format!(
@@ -767,8 +774,22 @@ fn locked_write_timed_out() -> CliError {
     );
     err.body.retryable = true;
     err.delivery_uncertain = true;
-    err.body = err.body.with_hint("run `hgy feed mark-read` again");
+    err.body = err.body.with_hint(format!("run `{mark_read_cmd}` again"));
     err
+}
+
+/// The `feed mark-read` command to run again. It repeats the sources the caller named, because
+/// without them it moves every source of the feed.
+async fn mark_read_command(opts: &GlobalOpts, name: &str, sources: &[String]) -> String {
+    let mut tail = format!("feed mark-read {name}");
+    for source in sources {
+        tail.push(' ');
+        tail.push_str(&posix_shell_quote_if_needed(source));
+    }
+    ResolvedCommandGlobals::resolve_async(opts)
+        .await
+        .unwrap_or_default()
+        .format_cmd(&tail)
 }
 
 /// `hgy feed mark-read <name> [<source>]... [--json]`
@@ -997,9 +1018,12 @@ async fn cmd_feed_mark_read(
     };
     let write = commit_feed_mutation_after_pre_send(&mut ctx, Some((doc, version)), &op);
     let committed = if locked.is_some() {
-        tokio::time::timeout(FEED_LOCKED_NETWORK_DEADLINE, write)
-            .await
-            .unwrap_or_else(|_| Err(locked_write_timed_out()))
+        match tokio::time::timeout(FEED_LOCKED_NETWORK_DEADLINE, write).await {
+            Ok(written) => written,
+            Err(_) => Err(locked_write_timed_out(
+                &mark_read_command(opts, &name, &raw_sources).await,
+            )),
+        }
     } else {
         write.await
     };

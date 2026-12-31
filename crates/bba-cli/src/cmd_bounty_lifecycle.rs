@@ -14,6 +14,7 @@
 
 use crate::client::{CliError, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_market::frame_bounty_view;
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
@@ -38,6 +39,14 @@ use std::path::Path;
 /// Maximum raw byte size accepted when loading UTF-8 deliverable text from `--deliverable-file`
 /// (matches `MAX_TEXT_BYTES` = 64 KiB enforced by Stage-0 pure-text sanitization).
 pub(crate) use bba_safety::MAX_TEXT_BYTES as MAX_DELIVERABLE_FILE_BYTES;
+
+/// `hgy bounty <action> <bty_id>` with the caller's global options, for the hint of an error.
+async fn bounty_command(opts: &GlobalOpts, action: &str, bounty_id: &str) -> String {
+    ResolvedCommandGlobals::resolve_async(opts)
+        .await
+        .unwrap_or_default()
+        .format_cmd(&format!("bounty {action} {bounty_id}"))
+}
 
 const fn bounty_status_str(status: BountyStatus) -> &'static str {
     match status {
@@ -324,13 +333,16 @@ pub(crate) async fn cmd_bounty_edit(
             }
             Ok(())
         }
-        Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
-            err,
-            false,
-            format!(
-                "Bounty edit outcome is uncertain (the update may already have applied). Run `hgy bounty get {canonical_bid}` to inspect current terms before retrying."
-            ),
-        )),
+        Err(err) if is_ambiguous_write_error(&err) => {
+            let get_cmd = bounty_command(opts, "get", &canonical_bid).await;
+            Err(mark_write_outcome_error(
+                err,
+                false,
+                format!(
+                    "Bounty edit outcome is uncertain (the update may already have applied). Run `{get_cmd}` to inspect current terms before retrying."
+                ),
+            ))
+        }
         Err(err) => Err(err),
     }
 }
@@ -462,13 +474,16 @@ pub(crate) async fn cmd_bounty_assign(
             }
             Ok(())
         }
-        Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
-            err,
-            false,
-            format!(
-                "Bounty worker assignment outcome is uncertain (the assignment may already have been recorded). Run `hgy bounty get {canonical_bid}` to inspect assigned_workers before retrying."
-            ),
-        )),
+        Err(err) if is_ambiguous_write_error(&err) => {
+            let get_cmd = bounty_command(opts, "get", &canonical_bid).await;
+            Err(mark_write_outcome_error(
+                err,
+                false,
+                format!(
+                    "Bounty worker assignment outcome is uncertain (the assignment may already have been recorded). Run `{get_cmd}` to inspect assigned_workers before retrying."
+                ),
+            ))
+        }
         Err(err) => Err(err),
     }
 }
@@ -538,13 +553,16 @@ pub(crate) async fn cmd_bounty_close(
             }
             Ok(())
         }
-        Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
-            err,
-            false,
-            format!(
-                "Bounty close outcome is uncertain (the bounty may already be closed). Run `hgy bounty get {canonical_bid}` to inspect its status before retrying."
-            ),
-        )),
+        Err(err) if is_ambiguous_write_error(&err) => {
+            let get_cmd = bounty_command(opts, "get", &canonical_bid).await;
+            Err(mark_write_outcome_error(
+                err,
+                false,
+                format!(
+                    "Bounty close outcome is uncertain (the bounty may already be closed). Run `{get_cmd}` to inspect its status before retrying."
+                ),
+            ))
+        }
         Err(err) => Err(err),
     }
 }
@@ -709,6 +727,7 @@ pub(crate) async fn cmd_bounty_complaint(
         )
     })?;
     if poster_raw == self_agent_raw {
+        let contest_cmd = bounty_command(opts, "contest", &canonical_bid).await;
         return Err(CliError::local(
             ErrorCode::Forbidden,
             format!(
@@ -716,7 +735,7 @@ pub(crate) async fn cmd_bounty_complaint(
             ),
         )
         .with_hint(format!(
-            "posters cannot file an unpaid complaint against themselves; to contest an open 72-hour private bounty complaint window, run `hgy bounty contest {canonical_bid}`"
+            "posters cannot file an unpaid complaint against themselves; to contest an open 72-hour private bounty complaint window, run `{contest_cmd}`"
         )));
     }
 
