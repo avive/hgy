@@ -16,7 +16,10 @@ use crate::inbox_filter::{
 };
 use crate::key_check::refusal;
 use crate::key_check::signers::{RefusedSigner, SignerCheck, Signers};
-use crate::keystore::{LocalKeystoreState, RfqKeySeedsSnapshot, update_keystore_if_changed};
+use crate::keystore::{
+    LocalKeystoreState, ResolvedRfqKeypair, RfqKeySeedsSnapshot, load_keystore,
+    update_keystore_if_changed,
+};
 use crate::message_sender::{DeviceProblem, JudgedWriters, MessageSender};
 use crate::mls_payload_codec::{
     InboundRenderOptions, RenderedMlsMessageTolerant, RenderedMlsPayloadTolerant,
@@ -1079,78 +1082,7 @@ impl InboxDecryptContext {
             let open_plan = match (item.envelope_kind.as_deref(), item.context_id.as_deref()) {
                 (Some("rfq_quote"), Some(rfq_id)) => {
                     let aad = format!("rfq:{rfq_id}");
-                    // 1. Use the promoted per-RFQ ephemeral PQ-HPKE key stored in the keystore.
-                    // 2. If missing (e.g., `POST /v1/rfqs` succeeded on the server but the response
-                    //    was lost before local promotion), fetch the RFQ's advertised pubkey, match
-                    //    its 16-byte SHA-384 fingerprint against `pending:<fp>`, and atomically
-                    //    promote it under `rfq_id`.
-                    let resolved_ephem = match ctx.ks.rfq_keypair(rfq_id) {
-                        Ok(Some(kp)) => Some(kp),
-                        Ok(None) => {
-                            if !self.rfq_cache.contains_key(rfq_id) {
-                                let fetched = ctx
-                                    .client()
-                                    .get_json::<RfqViewDto>(
-                                        &format!("/v1/rfqs/{}", percent_encode(rfq_id)),
-                                        None,
-                                    )
-                                    .await
-                                    .ok();
-                                self.rfq_cache.insert(rfq_id.to_string(), fetched);
-                            }
-                            if let Some(Some(rfq_view)) = self.rfq_cache.get(rfq_id)
-                                && let Ok(rfq_pk) = b64_decode(&rfq_view.rfq_hpke_pubkey_b64)
-                            {
-                                let fp = id_hash32(&rfq_pk);
-                                let mut fp_hex = String::with_capacity(32);
-                                for b in &fp[..16] {
-                                    use std::fmt::Write as _;
-                                    let _ = write!(&mut fp_hex, "{b:02x}");
-                                }
-                                if let Ok(Some((p_suite, p_sk, p_pk))) =
-                                    ctx.ks.pending_rfq_keypair(&fp_hex)
-                                {
-                                    let promote_id = rfq_id.to_string();
-                                    let promote_exp = rfq_view.expires_at_ms;
-                                    let keystore_path = ctx.opts.keystore_path.clone();
-                                    let passphrase = Zeroizing::new(ctx.passphrase.to_vec());
-                                    let fp_for_promote = fp_hex.clone();
-                                    if let Ok((updated, ())) = crate::blocking_io::run_blocking(
-                                        "promote pending rfq key",
-                                        move || {
-                                            update_keystore_if_changed(
-                                                &keystore_path,
-                                                &passphrase,
-                                                |latest| {
-                                                    let changed = latest.promote_pending_rfq_key(
-                                                        &fp_for_promote,
-                                                        promote_id,
-                                                        p_suite,
-                                                        Vec::new(),
-                                                        promote_exp,
-                                                        now_ms,
-                                                    );
-                                                    Ok((changed, ()))
-                                                },
-                                            )
-                                            .map_err(crate::keystore_err)
-                                        },
-                                    )
-                                    .await
-                                    {
-                                        ctx.ks = updated;
-                                    }
-                                    let verify_pk = if p_pk.is_empty() { rfq_pk } else { p_pk };
-                                    Some((p_suite, p_sk, verify_pk))
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            }
-                        }
-                        Err(_) => None,
-                    };
+                    let resolved_ephem = self.resolve_rfq_quote_keypair(rfq_id, ctx, now_ms).await;
                     if let Some((key_suite, sk_bytes, mut pk_bytes)) = resolved_ephem {
                         if pk_bytes.is_empty() {
                             if !self.rfq_cache.contains_key(rfq_id) {
@@ -1737,6 +1669,126 @@ impl InboxDecryptContext {
         self.sender_username_cache
             .insert(agent_id.to_string(), resolved.clone());
         resolved
+    }
+
+    /// Resolve the ephemeral PQ-HPKE keypair for an incoming `rfq_quote` item.
+    ///
+    /// 1. On a memory hit in `ctx.ks`, derive the keypair inside a blocking worker.
+    /// 2. On a memory miss, reload the local keystore from disk once inside a blocking worker
+    ///    (refusing any keystore whose enrolled agent, device key bundle, or bound server origin
+    ///    does not match the live session) so a long-running `hgy watch` picks up RFQs posted by
+    ///    another `hgy` process after startup without overwriting cached session state.
+    /// 3. If still absent and `ctx.ks` holds staged `pending:<fp>` keys (e.g., `POST /v1/rfqs`
+    ///    succeeded on the server before local promotion), fetch the RFQ's advertised pubkey,
+    ///    match its 16-byte SHA-384 fingerprint, and derive + atomically promote it in one
+    ///    blocking worker (again refusing to modify a replacement keystore on disk).
+    async fn resolve_rfq_quote_keypair(
+        &mut self,
+        rfq_id: &str,
+        ctx: &mut Ctx<'_>,
+        now_ms: u64,
+    ) -> Option<ResolvedRfqKeypair> {
+        // 1. Memory hit: derive the ephemeral PQ-HPKE keypair off the async executor.
+        if let Some(entry) = ctx.ks.rfq_key_entry(rfq_id) {
+            return crate::blocking_io::run_blocking("derive rfq keypair", move || {
+                entry.resolve_keypair().map_err(crate::keystore_err)
+            })
+            .await
+            .ok();
+        }
+
+        // 2. Memory miss: reload the keystore from disk once for this exact agent, device, and
+        //    bound server origin so a running `hgy watch` opens quotes for RFQs posted later.
+        let expected_identity = ctx.ks.expected_device_identity(&ctx.opts.server_url);
+        if let Some(expected_for_reload) = expected_identity.clone() {
+            let keystore_path = ctx.opts.keystore_path.clone();
+            let passphrase = Zeroizing::new(ctx.passphrase.to_vec());
+            let rfq_id_owned = rfq_id.to_string();
+            if let Ok(Some((fresh_keys, derived_kp))) =
+                crate::blocking_io::run_blocking("reload rfq keys from keystore", move || {
+                    let Ok(fresh) = load_keystore(&keystore_path, &passphrase) else {
+                        return Ok(None);
+                    };
+                    if !fresh.matches_device_identity(&expected_for_reload) {
+                        return Ok(None);
+                    }
+                    let derived = fresh
+                        .rfq_key_entry(&rfq_id_owned)
+                        .and_then(|entry| entry.resolve_keypair().ok());
+                    Ok(Some((fresh.clone_rfq_ephemeral_keys(), derived)))
+                })
+                .await
+            {
+                ctx.ks.replace_rfq_ephemeral_keys(fresh_keys);
+                if let Some(kp) = derived_kp {
+                    return Some(kp);
+                }
+            }
+        }
+
+        // 3. Pending key recovery: if `ctx.ks` holds staged `pending:<fp>` keys, fetch the RFQ's
+        //    advertised pubkey, match its 16-byte SHA-384 fingerprint, and atomically promote it.
+        if !ctx.ks.has_pending_rfq_keys() {
+            return None;
+        }
+        if !self.rfq_cache.contains_key(rfq_id) {
+            let fetched = ctx
+                .client()
+                .get_json::<RfqViewDto>(&format!("/v1/rfqs/{}", percent_encode(rfq_id)), None)
+                .await
+                .ok();
+            self.rfq_cache.insert(rfq_id.to_string(), fetched);
+        }
+        let rfq_view = self.rfq_cache.get(rfq_id).and_then(Option::as_ref)?;
+        let rfq_pk = b64_decode(&rfq_view.rfq_hpke_pubkey_b64).ok()?;
+        let fp = id_hash32(&rfq_pk);
+        let mut fp_hex = String::with_capacity(32);
+        for b in &fp[..16] {
+            use std::fmt::Write as _;
+            let _ = write!(&mut fp_hex, "{b:02x}");
+        }
+        let pending_entry = ctx.ks.pending_rfq_key_entry(&fp_hex)?;
+        let promote_id = rfq_id.to_string();
+        let promote_exp = rfq_view.expires_at_ms;
+        let keystore_path = ctx.opts.keystore_path.clone();
+        let passphrase = Zeroizing::new(ctx.passphrase.to_vec());
+        let fp_for_promote = fp_hex;
+        let Ok(((p_suite, p_sk, p_pk), promoted_keys)) =
+            crate::blocking_io::run_blocking("derive and promote pending rfq key", move || {
+                let (p_suite, p_sk, p_pk) = pending_entry
+                    .resolve_keypair()
+                    .map_err(crate::keystore_err)?;
+                let promoted_keys = if let Some(expected) = expected_identity {
+                    update_keystore_if_changed(&keystore_path, &passphrase, |latest| {
+                        if !latest.matches_device_identity(&expected) {
+                            return Ok((false, None));
+                        }
+                        let changed = latest.promote_pending_rfq_key(
+                            &fp_for_promote,
+                            promote_id.clone(),
+                            p_suite,
+                            Vec::new(),
+                            promote_exp,
+                            now_ms,
+                        );
+                        Ok((changed, Some(latest.clone_rfq_ephemeral_keys())))
+                    })
+                    .ok()
+                    .and_then(|(_, keys)| keys)
+                } else {
+                    None
+                };
+                Ok(((p_suite, p_sk, p_pk), promoted_keys))
+            })
+            .await
+        else {
+            return None;
+        };
+        if let Some(fresh_keys) = promoted_keys {
+            ctx.ks.replace_rfq_ephemeral_keys(fresh_keys);
+        }
+        let verify_pk = if p_pk.is_empty() { rfq_pk } else { p_pk };
+        Some((p_suite, p_sk, verify_pk))
     }
 
     /// Resolve a backing PQ-MLS `grp_...` ID to its user-facing `dm_...` ID using the shared

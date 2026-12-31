@@ -78,6 +78,17 @@ pub struct EphemeralRfqKey {
 /// Resolved `(cipher_suite, private_key, public_key)` triple for an ephemeral RFQ PQ-HPKE key.
 pub type ResolvedRfqKeypair = (CipherSuiteId, Zeroizing<Vec<u8>>, Vec<u8>);
 
+/// Expected enrolled device identity used to verify that a keystore reloaded from disk still
+/// belongs to the same agent, device key bundle, and bound server origin as the live session.
+#[derive(Clone)]
+pub(crate) struct KeystoreDeviceIdentity {
+    agent_id: String,
+    device_id: String,
+    signing_seed_sha384: [u8; 48],
+    hpke_public_key: Vec<u8>,
+    trusted_origin: String,
+}
+
 /// Owned snapshot of promoted per-RFQ ephemeral key seeds for offline key derivation inside a
 /// blocking worker (never copies Root keys or `pending:` staging entries).
 #[derive(Clone, Default)]
@@ -572,6 +583,77 @@ impl LocalKeystoreState {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         RfqKeySeedsSnapshot { entries }
+    }
+
+    /// Look up the cloned promoted per-RFQ ephemeral key entry (`rfq_...`) so a blocking worker
+    /// can derive the keypair off the async executor.
+    #[must_use]
+    pub(crate) fn rfq_key_entry(&self, rfq_id: &str) -> Option<EphemeralRfqKey> {
+        let canonical = canonicalize_rfq_key_id(rfq_id);
+        self.rfq_ephemeral_keys.get(&canonical).cloned()
+    }
+
+    /// Look up a cloned staged `pending:<pubkey_fp_hex>` ephemeral RFQ entry so a blocking worker
+    /// can derive the keypair off the async executor.
+    #[must_use]
+    pub(crate) fn pending_rfq_key_entry(&self, pubkey_fp_hex: &str) -> Option<EphemeralRfqKey> {
+        let pending_key = format!("pending:{pubkey_fp_hex}");
+        self.rfq_ephemeral_keys.get(&pending_key).cloned()
+    }
+
+    /// Returns `true` when this keystore holds any staged `pending:<fp>` RFQ key waiting to be
+    /// promoted to a server-assigned `rfq_...` ID.
+    #[must_use]
+    pub(crate) fn has_pending_rfq_keys(&self) -> bool {
+        self.rfq_ephemeral_keys
+            .keys()
+            .any(|k| k.starts_with("pending:"))
+    }
+
+    /// Clone all active and pending per-RFQ ephemeral key entries for in-memory refresh without
+    /// touching Root keys or session state.
+    #[must_use]
+    pub(crate) fn clone_rfq_ephemeral_keys(&self) -> BTreeMap<String, EphemeralRfqKey> {
+        self.rfq_ephemeral_keys.clone()
+    }
+
+    /// Replace only the in-memory per-RFQ ephemeral key map after verifying a reloaded or updated
+    /// disk keystore belongs to this same device, leaving cached session tokens untouched.
+    pub(crate) fn replace_rfq_ephemeral_keys(&mut self, keys: BTreeMap<String, EphemeralRfqKey>) {
+        self.rfq_ephemeral_keys = keys;
+    }
+
+    /// Snapshot this keystore's enrolled agent, device key bundle, and bound server origin so
+    /// background reloads or updates refuse a keystore belonging to another agent, device, or
+    /// server origin.
+    #[must_use]
+    pub(crate) fn expected_device_identity(
+        &self,
+        server_url: &str,
+    ) -> Option<KeystoreDeviceIdentity> {
+        self.ensure_trusted_origin(server_url).ok()?;
+        Some(KeystoreDeviceIdentity {
+            agent_id: self.agent_id.clone()?,
+            device_id: self.device_id.clone()?,
+            signing_seed_sha384: sha384(&self.device.signing_seed),
+            hpke_public_key: self.device.hpke_public_key.clone(),
+            trusted_origin: normalize_server_origin(server_url),
+        })
+    }
+
+    /// Returns `true` strictly when this keystore matches the expected enrolled agent, device ID,
+    /// device signing and HPKE keys, and normalized bound server origin.
+    #[must_use]
+    pub(crate) fn matches_device_identity(&self, expected: &KeystoreDeviceIdentity) -> bool {
+        self.agent_id.as_deref() == Some(expected.agent_id.as_str())
+            && self.device_id.as_deref() == Some(expected.device_id.as_str())
+            && sha384(&self.device.signing_seed) == expected.signing_seed_sha384
+            && self.device.hpke_public_key == expected.hpke_public_key
+            && self
+                .effective_trusted_origin()
+                .map(normalize_server_origin)
+                .as_deref()
+                == Some(expected.trusted_origin.as_str())
     }
 
     /// Return the keystore's persistently bound server origin (`trusted_origin`).
