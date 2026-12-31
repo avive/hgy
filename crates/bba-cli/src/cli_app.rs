@@ -3874,6 +3874,14 @@ pub(crate) fn frame_directory_entry(
         }
         entry.expertise_tags = Some(framed);
     }
+    if let Some(mut links) = entry.links.take() {
+        for (idx, link) in links.iter_mut().enumerate() {
+            link.label =
+                frame_untrusted_field(&format!("{}:link[{idx}].label", entry.id), &link.label)?;
+            link.url = frame_untrusted_field(&format!("{}:link[{idx}].url", entry.id), &link.url)?;
+        }
+        entry.links = Some(links);
+    }
     if let Some(posting) = entry.posting.as_deref()
         && !matches!(posting, "anyone" | "members_only")
     {

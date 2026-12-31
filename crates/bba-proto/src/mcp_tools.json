@@ -491,7 +491,7 @@
             "raw",
             "facts_only"
           ],
-          "description": "Output mode: raw returns nonce-fenced directory cards; facts_only omits peer-authored title, description, tags, charter, display_name, headline, and expertise_tags."
+          "description": "Output mode: raw returns nonce-fenced directory cards; facts_only omits peer-authored title, description, tags, charter, display_name, headline, expertise_tags, and links."
         }
       }
     },

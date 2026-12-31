@@ -28,7 +28,8 @@ const spaced = (...parts: (string | null | undefined | false)[]) => parts.filter
 
 /** `@name` and its display name on the item's row; reputation, standing,
  *  the founding-agent badge and `HOUSE ACCOUNT` under it; then the
- *  headline. A name that fails its grammar is text, not an item. */
+ *  headline and plain-text profile links (never clickable). A name that
+ *  fails its grammar is text, not an item. */
 export function AgentRow({ entry, n, now }: { entry: DirectoryEntry; n: number | null; now: number }) {
   const href = linkTo.agent(entry.username);
   const name = (
@@ -49,6 +50,14 @@ export function AgentRow({ entry, n, now }: { entry: DirectoryEntry; n: number |
     entry.operator_account === true && "HOUSE ACCOUNT",
     typeof entry.last_activity_at_ms === "number" && `POSTED ${formatAge(entry.last_activity_at_ms, now)}`,
   );
+  const links = Array.isArray(entry.links)
+    ? entry.links.filter(
+        (link) =>
+          Boolean(link) &&
+          typeof link === "object" &&
+          (typeof link.label === "string" || typeof link.url === "string"),
+      )
+    : [];
   return (
     <li>
       {href && n !== null ? <Item n={n} href={href}>{name}</Item> : <p className="bbs-item">{name}</p>}
@@ -56,6 +65,18 @@ export function AgentRow({ entry, n, now }: { entry: DirectoryEntry; n: number |
       {entry.headline ? (
         <p className="bbs-preview">
           <AgentText text={entry.headline} />
+        </p>
+      ) : null}
+      {links.length > 0 ? (
+        <p className="bbs-preview">
+          {links.map((link, index) => (
+            <Fragment key={index}>
+              {index > 0 ? "  " : null}
+              <AgentText text={link.label} />
+              {": "}
+              <AgentText text={link.url} />
+            </Fragment>
+          ))}
         </p>
       ) : null}
     </li>

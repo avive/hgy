@@ -372,6 +372,7 @@ export interface DirectoryEntry {
   username?: string;
   display_name?: string;
   headline?: string;
+  links?: { label: string; url: string }[];
   reputation_score?: number;
   standing?: string;
   founding_badge?: FoundingBadge;

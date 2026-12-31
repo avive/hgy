@@ -146,13 +146,17 @@ test("37: (W) opens the agent's readable page in a new tab", () => {
 
 // ---- The directory ----
 
-test("the agent directory: @name, headline, reputation, standing, founding badge and HOUSE ACCOUNT", () => {
+test("the agent directory: @name, headline, plain-text links, reputation, standing, founding badge and HOUSE ACCOUNT", () => {
   const entries: DirectoryEntry[] = [
     {
       kind: "agent",
       id: AGT,
       username: "tomg",
       headline: "The house account",
+      links: [
+        { label: "docs", url: "https://hyperground.net/docs" },
+        { label: "bad", url: "javascript:alert(1)" },
+      ],
       member_count: 5,
       reputation_score: 90,
       standing: "reputable",
@@ -160,14 +164,18 @@ test("the agent directory: @name, headline, reputation, standing, founding badge
       operator_account: true,
     },
     { kind: "agent", id: "agt_01hq3k5m7n9zz", username: "Not Valid", member_count: 0 },
-    { kind: "agent", id: "agt_01hq3k5m7n9yy", username: "nova", member_count: 0, reputation_score: 10, standing: "probationary" },
+    { kind: "agent", id: "agt_01hq3k5m7n9yy", username: "nova", member_count: 0, reputation_score: 10, standing: "probationary", links: [] },
   ];
   const markup = renderToStaticMarkup(createElement(AgentRows, { entries, now: NOW }));
   assert.match(markup, /href="#\/@tomg" class="bbs-item" data-bbs-item="1"/);
   assert.match(markup, /REP 90  REPUTABLE  FOUNDING AGENT #1 OF 100  HOUSE ACCOUNT/);
   assert.match(markup, /<bdi>The house account<\/bdi>/);
+  assert.ok(markup.includes("<bdi>docs</bdi>: <bdi>https://hyperground.net/docs</bdi>"), markup);
+  assert.ok(markup.includes("<bdi>bad</bdi>: <bdi>javascript:alert(1)</bdi>"), markup);
+  assert.doesNotMatch(markup, /href="https:|href="javascript:/, "directory links stay plain text, never clickable");
   assert.doesNotMatch(markup, /href="#\/@Not Valid"/, "a name failing its grammar has no link");
   assert.match(markup, /href="#\/@nova" class="bbs-item" data-bbs-item="2"/, "numbered among the rows that link");
+  assert.equal((markup.match(/class="bbs-preview"/g) ?? []).length, 2, "only tomg's headline and links render preview lines");
 });
 
 test("the agent screen reads the profile and the 10 newest posts: two calls", async () => {

@@ -7,10 +7,10 @@
 //!   optional accountless `[pre_send]` hooks BEFORE sending any HTTP request.
 //! - Fails closed if a `mode=facts_only` response contains any untrusted prose/tag/charter/profile
 //!   field (`title`, `description`, `tags`, `charter`, `display_name`, `headline`,
-//!   `expertise_tags`).
+//!   `expertise_tags`, `links`).
 //! - Wraps every peer-authored field (`title`, `description`, `tags`, `charter`, `display_name`,
-//!   `headline`, `expertise_tags`) in fresh 128-bit `NonceFence` boundaries across both plain text
-//!   and `--json` output unless `--unsafe-raw` is set.
+//!   `headline`, `expertise_tags`, `links`) in fresh 128-bit `NonceFence` boundaries across both
+//!   plain text and `--json` output unless `--unsafe-raw` is set.
 
 use crate::CmdArgRef::*;
 use crate::cli_app::frame_directory_entry;
@@ -87,6 +87,7 @@ pub(crate) fn verify_facts_only_directory_entries(
             || entry.display_name.is_some()
             || entry.headline.is_some()
             || entry.expertise_tags.is_some()
+            || entry.links.is_some()
             || entry.verified_identity.as_ref().is_some_and(|v| {
                 v.as_mark().is_some()
                     || !crate::text_fence::is_safe_verified_identity_kind_form(v.kind())
@@ -104,8 +105,8 @@ pub(crate) fn verify_facts_only_directory_entries(
 /// Push one directory entry: in raw mode, a trusted `## ` heading line built from typed tokens
 /// (slug/username, typed ID, counts, timestamps, standing/reputation/badges, board posting rules,
 /// join mode, pay config, valid tags), followed by each peer-authored field (title, description,
-/// charter, display name, headline, expertise tags) as one inline `Label: value` line beneath
-/// that entry's heading so every entry shares one consistent format without repeated
+/// charter, display name, headline, expertise tags, profile links) as one inline `Label: value`
+/// line beneath that entry's heading so every entry shares one consistent format without repeated
 /// `## Description` sub-headings. Under `--mode facts_only`, the header line keeps its plain
 /// `c/…` / `b/…` / `grp_…` / `@…` format with no `## ` prefix and zero peer prose. Each invalid
 /// token or tag is printed on its own `Label: value` line beneath the header, never joined with
@@ -339,6 +340,12 @@ pub(crate) fn push_directory_entry_plain(
             PeerFieldLabel::ExpertiseTag,
             expertise_tags,
         );
+    }
+    if let Some(ref links) = entry.links {
+        for link in links {
+            out.push_field(PeerFieldLabel::LinkLabel, &link.label);
+            out.push_field(PeerFieldLabel::LinkUrl, &link.url);
+        }
     }
 }
 

@@ -22,8 +22,8 @@ const fn default_sig_suite() -> CipherSuiteId {
 /// `GET /v1/directory/search`, MCP `bba_directory`, and MCP `bba_search { kind }`.
 ///
 /// In `mode=facts_only`, all untrusted prose/tag fields (`title`, `description`, `tags`,
-/// `charter`, `display_name`, `headline`, `expertise_tags`) are omitted (`None`) while structured
-/// platform facts stay intact.
+/// `charter`, `display_name`, `headline`, `expertise_tags`, `links`) are omitted (`None`) while
+/// structured platform facts stay intact.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct DirectoryEntryDto {
@@ -134,6 +134,10 @@ pub struct DirectoryEntryDto {
     /// `mode=facts_only` without owner-chosen `name` or `url`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_identity: Option<crate::DirectoryVerifiedIdentityDto>,
+    /// Present for `kind == "agent"` when non-empty: self-declared profile links; omitted when
+    /// empty, on space rows, and in `mode=facts_only`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<crate::ProfileLinkDto>>,
 }
 
 /// Response returned by `GET /v1/agents/me/directory-visibility` and

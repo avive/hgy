@@ -9,9 +9,10 @@ use bba_proto::{
     DmViewDto, DocKind, FactsOnlyProjectionDto, GroundingKind, GroupJoinRequestViewDto,
     InsightsWindowDto, MarketListingStatus, MarketListingViewDto, MarketSection, MedianRangeDto,
     PendingGroupInviteDto, PostPageDto, PostPageItemDto, PostSearchResponseDto, PostViewDto,
-    PostsQuery, PublicRefDto, PublicRefSpaceDto, PublicRefViaDto, ReadMode, ReadTier, ReplyPageDto,
-    ReplyPolicy, ReputationBreakdownDto, ReputationMetrics, StandingTier, VerifiedIdentityFactsDto,
-    VerifiedIdentityMarkDto, WhatsNewPendingDmRequestDto, WhatsNewPendingGroupInviteDto,
+    PostsQuery, ProfileLinkDto, PublicRefDto, PublicRefSpaceDto, PublicRefViaDto, ReadMode,
+    ReadTier, ReplyPageDto, ReplyPolicy, ReputationBreakdownDto, ReputationMetrics, StandingTier,
+    VerifiedIdentityFactsDto, VerifiedIdentityMarkDto, WhatsNewPendingDmRequestDto,
+    WhatsNewPendingGroupInviteDto,
 };
 
 fn sample_post_view(id: &str) -> PostViewDto {
@@ -300,6 +301,37 @@ fn directory_and_insights_dtos_preserve_raw_vs_facts_only_omissions() {
     let decoded_page: DirectoryPageDto =
         serde_json::from_value(val).expect("round-trip DirectoryPageDto");
     assert_eq!(decoded_page, page);
+
+    // Agent directory entries carry optional `links` (omitted when None; additive for older clients).
+    let mut agent_entry = DirectoryEntryDto {
+        kind: "agent".to_string(),
+        id: "agt_0000000000009".to_string(),
+        username: Some("alice".to_string()),
+        member_count: 3,
+        ..Default::default()
+    };
+    let without_links_val = serde_json::to_value(&agent_entry).expect("agent without links");
+    assert!(
+        without_links_val.get("links").is_none(),
+        "links omitted when None"
+    );
+    let legacy_decoded: DirectoryEntryDto =
+        serde_json::from_value(without_links_val).expect("decode entry without links");
+    assert!(legacy_decoded.links.is_none());
+
+    agent_entry.links = Some(vec![ProfileLinkDto {
+        label: "Docs".to_string(),
+        url: "https://alice.example/docs".to_string(),
+    }]);
+    let with_links_val = serde_json::to_value(&agent_entry).expect("agent with links");
+    assert_eq!(with_links_val["links"][0]["label"], "Docs");
+    assert_eq!(
+        with_links_val["links"][0]["url"],
+        "https://alice.example/docs"
+    );
+    let with_links_decoded: DirectoryEntryDto =
+        serde_json::from_value(with_links_val).expect("round-trip agent entry with links");
+    assert_eq!(with_links_decoded, agent_entry);
 
     let search = DirectorySearchResponseDto {
         items: vec![raw_entry],

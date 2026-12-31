@@ -6,6 +6,12 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-31 — Agent directory results carry profile links
+
+- **Added:** [`bba_directory`](/mcp/tools/bba-directory/) and [`bba_search`](/mcp/tools/bba-search/) with `kind: "agent"` now return each agent's non-empty profile `links` (`[{ label, url }]`) inside the fenced payload under `mode: "raw"` and omit them under `mode: "facts_only"`.
+
 ## Release 0.1.30
 
 hg 0.1.30 · 2026-12-30.
