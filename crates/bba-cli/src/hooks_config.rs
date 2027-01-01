@@ -554,6 +554,7 @@ pub struct HooksConfig {
     /// Ordered fail-closed `[pre_delete]` hooks (owner floor first, then tightened override).
     pub pre_delete: Vec<PreDeleteHookConfig>,
     pub post_decrypt: Option<PostDecryptHookConfig>,
+    pub public_read: Option<PostDecryptHookConfig>,
     pub on_availability_heartbeat: Option<AvailabilityHeartbeatConfig>,
     pub watch: WatchDaemonConfig,
     /// Privileged device lifecycle actions explicitly permitted by the trusted owner floor
@@ -587,6 +588,7 @@ impl HooksConfig {
             pre_pay: None,
             pre_delete: Vec::new(),
             post_decrypt: None,
+            public_read: None,
             on_availability_heartbeat: None,
             watch: WatchDaemonConfig::with_default_state_dir(watch_default_dir),
             devices: None,
@@ -600,8 +602,8 @@ impl HooksConfig {
     }
 
     /// Return `true` when any security guardrail hook section (`[pre_send]`, `[pre_pay]`,
-    /// `[pre_delete]`, or `[post_decrypt]`) is configured. Guardrail configs loaded without a
-    /// trusted owner floor always emit the no-owner-floor warning even when
+    /// `[pre_delete]`, `[post_decrypt]`, or `[public_read]`) is configured. Guardrail configs
+    /// loaded without a trusted owner floor always emit the no-owner-floor warning even when
     /// `[watch].acknowledge_no_owner_floor = true` is set.
     #[must_use]
     pub fn has_guardrail_hooks(&self) -> bool {
@@ -609,6 +611,7 @@ impl HooksConfig {
             || self.pre_pay.is_some()
             || !self.pre_delete.is_empty()
             || self.post_decrypt.is_some()
+            || self.public_read.is_some()
     }
 
     /// Propagate active Layer 1 system-floor metadata across this config and every child hook table.
@@ -619,6 +622,10 @@ impl HooksConfig {
         if let Some(ref mut pd) = self.post_decrypt {
             pd.system_floor_loaded = loaded;
             pd.system_floor = ctx.clone();
+        }
+        if let Some(ref mut pr) = self.public_read {
+            pr.system_floor_loaded = loaded;
+            pr.system_floor = ctx.clone();
         }
         if let Some(ref mut hb) = self.on_availability_heartbeat {
             hb.system_floor_loaded = loaded;
@@ -674,6 +681,12 @@ impl HooksConfig {
                         .find(|h| h.command.as_slice() == argv)
                         .map(|h| h.timeout_ms)
                 }),
+                HookKind::PublicRead => self.public_read.as_ref().and_then(|pr| {
+                    pr.hooks
+                        .iter()
+                        .find(|h| h.command.as_slice() == argv)
+                        .map(|h| h.timeout_ms)
+                }),
                 HookKind::Watch => self.watch.routes.values().find_map(|r| match &r.target {
                     WatchRouteTarget::Command(cmd) if cmd.as_slice() == argv => Some(r.timeout_ms),
                     _ => None,
@@ -688,7 +701,7 @@ impl HooksConfig {
             HookKind::PreSend => DEFAULT_PRE_SEND_TIMEOUT_MS,
             HookKind::PrePay => DEFAULT_PRE_PAY_TIMEOUT_MS,
             HookKind::PreDelete => DEFAULT_PRE_DELETE_TIMEOUT_MS,
-            HookKind::PostDecrypt => DEFAULT_POST_DECRYPT_TIMEOUT_MS,
+            HookKind::PostDecrypt | HookKind::PublicRead => DEFAULT_POST_DECRYPT_TIMEOUT_MS,
             HookKind::Watch => DEFAULT_WATCH_ROUTE_TIMEOUT_MS,
             HookKind::Heartbeat => DEFAULT_HEARTBEAT_TIMEOUT_MS,
         };
@@ -698,6 +711,7 @@ impl HooksConfig {
                 .or_else(|| find_timeout(HookKind::PrePay))
                 .or_else(|| find_timeout(HookKind::PreDelete))
                 .or_else(|| find_timeout(HookKind::PostDecrypt))
+                .or_else(|| find_timeout(HookKind::PublicRead))
                 .or_else(|| find_timeout(HookKind::Watch))
                 .or_else(|| find_timeout(HookKind::Heartbeat))
                 .unwrap_or_else(|| default_timeout(kind));
@@ -709,6 +723,7 @@ impl HooksConfig {
             HookKind::PrePay,
             HookKind::PreDelete,
             HookKind::PostDecrypt,
+            HookKind::PublicRead,
             HookKind::Watch,
             HookKind::Heartbeat,
         ] {
@@ -719,7 +734,7 @@ impl HooksConfig {
         if matched.len() > 1 {
             let sections: Vec<&'static str> = matched.iter().map(|(k, _)| k.as_str()).collect();
             return Err(bad_input(format!(
-                "hook-test command matches multiple hooks.toml sections ({}); pass `--kind <pre_send|pre_pay|pre_delete|post_decrypt|watch|heartbeat>` explicitly",
+                "hook-test command matches multiple hooks.toml sections ({}); pass `--kind <pre_send|pre_pay|pre_delete|post_decrypt|public_read|watch|heartbeat>` explicitly",
                 sections.join(", ")
             )));
         }
@@ -1751,6 +1766,29 @@ enum Layer4Source {
     EnvHome,
 }
 
+/// Return the expanded path named by `HGY_HOOKS_CONFIG`, when set and non-empty.
+pub(crate) fn explicit_env_hooks_config_path() -> Option<PathBuf> {
+    explicit_env_hooks_config_path_with_home(env_home_dir().as_deref())
+}
+
+fn explicit_env_hooks_config_path_with_home(env_home: Option<&Path>) -> Option<PathBuf> {
+    let env_path = std::env::var("HGY_HOOKS_CONFIG").ok()?;
+    let trimmed = env_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let expanded = if is_expandable_tilde_path(std::ffi::OsStr::new(trimmed)) {
+        if valid_expansion_home(env_home).is_some() {
+            expand_user_path_with_homes(trimmed, env_home, None)
+        } else {
+            expand_user_path_with_homes(trimmed, None, os_passwd_home_dir().as_deref())
+        }
+    } else {
+        PathBuf::from(trimmed)
+    };
+    Some(expanded)
+}
+
 fn resolve_hooks_config_path_with_source(
     explicit_cli: Option<&Path>,
     env_home: Option<&Path>,
@@ -1758,20 +1796,8 @@ fn resolve_hooks_config_path_with_source(
     if let Some(p) = explicit_cli {
         return Some((p.to_path_buf(), true, Layer4Source::ExplicitCli));
     }
-    if let Ok(env_path) = std::env::var("HGY_HOOKS_CONFIG") {
-        let trimmed = env_path.trim();
-        if !trimmed.is_empty() {
-            let expanded = if is_expandable_tilde_path(std::ffi::OsStr::new(trimmed)) {
-                if valid_expansion_home(env_home).is_some() {
-                    expand_user_path_with_homes(trimmed, env_home, None)
-                } else {
-                    expand_user_path_with_homes(trimmed, None, os_passwd_home_dir().as_deref())
-                }
-            } else {
-                PathBuf::from(trimmed)
-            };
-            return Some((expanded, true, Layer4Source::EnvHooksConfig));
-        }
+    if let Some(expanded) = explicit_env_hooks_config_path_with_home(env_home) {
+        return Some((expanded, true, Layer4Source::EnvHooksConfig));
     }
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         let trimmed = xdg.trim();
@@ -1959,9 +1985,10 @@ fn merge_pre_send_strict_override(
     Ok(floor)
 }
 
-fn merge_post_decrypt_strict_override(
+fn merge_screen_hook_strict_override(
+    section: &str,
     floor: Option<PostDecryptHookConfig>,
-    override_pd: Option<PostDecryptHookConfig>,
+    override_cfg: Option<PostDecryptHookConfig>,
     owner_floor_loaded: bool,
 ) -> Result<Option<PostDecryptHookConfig>, CliError> {
     let base = if owner_floor_loaded {
@@ -1969,21 +1996,21 @@ fn merge_post_decrypt_strict_override(
     } else {
         "a higher-precedence hooks config"
     };
-    match (floor, override_pd) {
+    match (floor, override_cfg) {
         (Some(mut fl), Some(ov)) => {
             for entry in ov.hooks {
                 if let Some(existing) = fl.hooks.iter_mut().find(|h| h.command == entry.command) {
                     existing.timeout_ms = existing.timeout_ms.min(entry.timeout_ms);
                 } else {
                     return Err(bad_input(format!(
-                        "override hooks config cannot add or replace [post_decrypt].command when {base} is active"
+                        "override hooks config cannot add or replace [{section}].command when {base} is active"
                     )));
                 }
             }
             Ok(Some(fl))
         }
         (None, Some(_)) => Err(bad_input(format!(
-            "override hooks config cannot add [post_decrypt].command when {base} is active"
+            "override hooks config cannot add [{section}].command when {base} is active"
         ))),
         (fl, None) => Ok(fl),
     }
@@ -2310,9 +2337,16 @@ fn merge_floor_and_override(
         override_cfg.pre_delete,
         owner_floor_loaded,
     )?;
-    let post_decrypt = merge_post_decrypt_strict_override(
+    let post_decrypt = merge_screen_hook_strict_override(
+        "post_decrypt",
         floor.post_decrypt,
         override_cfg.post_decrypt,
+        owner_floor_loaded,
+    )?;
+    let public_read = merge_screen_hook_strict_override(
+        "public_read",
+        floor.public_read,
+        override_cfg.public_read,
         owner_floor_loaded,
     )?;
     let on_availability_heartbeat = merge_heartbeat_strict_override(
@@ -2336,6 +2370,7 @@ fn merge_floor_and_override(
         pre_pay,
         pre_delete,
         post_decrypt,
+        public_read,
         on_availability_heartbeat,
         watch,
         devices,
@@ -2942,6 +2977,7 @@ enum SectionId {
     PrePay,
     PreDelete,
     PostDecrypt,
+    PublicRead,
     OnAvailabilityHeartbeat,
     Devices,
     Account,
@@ -3054,7 +3090,10 @@ fn parse_hooks_toml_with_dirs(
         cfg.pre_delete.push(build_pre_delete(table)?);
     }
     if let Some(table) = sections.remove(&SectionId::PostDecrypt) {
-        cfg.post_decrypt = Some(build_post_decrypt(table)?);
+        cfg.post_decrypt = Some(build_screen_hook("post_decrypt", table)?);
+    }
+    if let Some(table) = sections.remove(&SectionId::PublicRead) {
+        cfg.public_read = Some(build_screen_hook("public_read", table)?);
     }
     if let Some(table) = sections.remove(&SectionId::OnAvailabilityHeartbeat) {
         cfg.on_availability_heartbeat = Some(build_heartbeat(table)?);
@@ -3151,6 +3190,11 @@ pub(crate) fn collect_configured_commands(cfg: &HooksConfig) -> Vec<Vec<String>>
             push_unique(&hook.command);
         }
     }
+    if let Some(ref pr) = cfg.public_read {
+        for hook in &pr.hooks {
+            push_unique(&hook.command);
+        }
+    }
     if let Some(ref hb) = cfg.on_availability_heartbeat
         && let Some(ref argv) = hb.command
     {
@@ -3170,6 +3214,7 @@ fn parse_section_header(header: &str, line_no: usize) -> Result<SectionId, Strin
         "pre_pay" => Ok(SectionId::PrePay),
         "pre_delete" => Ok(SectionId::PreDelete),
         "post_decrypt" => Ok(SectionId::PostDecrypt),
+        "public_read" => Ok(SectionId::PublicRead),
         "on_availability_heartbeat" => Ok(SectionId::OnAvailabilityHeartbeat),
         "devices" => Ok(SectionId::Devices),
         "account" => Ok(SectionId::Account),
@@ -3600,16 +3645,17 @@ fn build_pre_pay(
     })
 }
 
-fn build_post_decrypt(
+fn build_screen_hook(
+    section: &str,
     mut table: BTreeMap<String, TomlValue>,
 ) -> Result<PostDecryptHookConfig, String> {
-    expect_known_keys("post_decrypt", &table, &["command", "timeout_ms"])?;
-    let argv = take_str_array(&mut table, "post_decrypt", "command")?
-        .ok_or_else(|| "`[post_decrypt].command` is required".to_string())?;
-    let command = validate_command_argv("post_decrypt", argv)?;
+    expect_known_keys(section, &table, &["command", "timeout_ms"])?;
+    let argv = take_str_array(&mut table, section, "command")?
+        .ok_or_else(|| format!("`[{section}].command` is required"))?;
+    let command = validate_command_argv(section, argv)?;
     let timeout_ms = validate_timeout_ms(
-        "post_decrypt",
-        take_int(&mut table, "post_decrypt", "timeout_ms")?,
+        section,
+        take_int(&mut table, section, "timeout_ms")?,
         DEFAULT_POST_DECRYPT_TIMEOUT_MS,
     )?;
     Ok(PostDecryptHookConfig {

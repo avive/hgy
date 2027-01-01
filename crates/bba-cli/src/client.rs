@@ -1195,6 +1195,7 @@ struct UnauthedHttpGuard {
     #[cfg(feature = "test-doubles")]
     floor_paths: crate::hooks_config::FloorPaths,
     pre_screened_origin: std::sync::Arc<std::sync::OnceLock<String>>,
+    floor_warning_handled_by_opts: bool,
 }
 
 impl UnauthedHttpGuard {
@@ -1204,6 +1205,7 @@ impl UnauthedHttpGuard {
             #[cfg(feature = "test-doubles")]
             floor_paths: crate::hooks_config::FloorPaths::production(),
             pre_screened_origin: std::sync::Arc::new(std::sync::OnceLock::new()),
+            floor_warning_handled_by_opts: false,
         }
     }
 }
@@ -1220,6 +1222,13 @@ pub(crate) struct SharedHttpsClient {
 }
 
 impl SharedHttpsClient {
+    pub(crate) fn seed_public_read_config(
+        &self,
+        cfg: Option<crate::hooks_config::PostDecryptHookConfig>,
+    ) {
+        self.public_read.seed_config(cfg);
+    }
+
     fn request(&self, req: Request<Full<Bytes>>) -> hyper_util::client::legacy::ResponseFuture {
         self.inner.request(req)
     }
@@ -2001,18 +2010,27 @@ impl BbaHttpClient {
     }
 
     pub(crate) fn from_opts(opts: &crate::GlobalOpts) -> Self {
+        let client = opts
+            .shared_http_client
+            .get_or_init(build_cli_https_client)
+            .clone();
+        if let Some(cached) = opts.cached_hooks_config.get()
+            && let Ok(ref shared) = client
+        {
+            shared
+                .public_read
+                .seed_config(cached.as_ref().and_then(|c| c.public_read.clone()));
+        }
         Self {
             base_url: opts.server_url.clone(),
-            client: opts
-                .shared_http_client
-                .get_or_init(build_cli_https_client)
-                .clone(),
+            client,
             timeout: DEFAULT_REQUEST_TIMEOUT,
             unauthed_guard: UnauthedHttpGuard {
                 hooks_config: opts.hooks_config.clone(),
                 #[cfg(feature = "test-doubles")]
                 floor_paths: opts.floor_paths.clone(),
                 pre_screened_origin: std::sync::Arc::clone(&opts.pre_screened_unauthed_origin),
+                floor_warning_handled_by_opts: opts.no_owner_floor_warning.get().is_some(),
             },
             inbox_hint_tracker: Some(std::sync::Arc::clone(&opts.inbox_hint_tracker)),
             cmd_globals_input: Some(std::sync::Arc::new(
@@ -2179,6 +2197,7 @@ impl BbaHttpClient {
         path_and_query: &str,
         bearer: Option<&str>,
     ) -> Result<T, CliError> {
+        self.ensure_public_read_config().await?;
         let mut value: T = self.get_json(path_and_query, bearer).await?;
         self.screen_for_display(path_and_query, &mut value).await?;
         Ok(value)
@@ -2205,6 +2224,50 @@ impl BbaHttpClient {
     pub fn begin_public_read_pass(&self) {
         if let Ok(ref shared) = self.client {
             shared.public_read.reset_pass_budget();
+        }
+    }
+
+    pub(crate) fn public_read_state(
+        &self,
+    ) -> Result<&std::sync::Arc<crate::public_read::PublicReadState>, CliError> {
+        self.client
+            .as_ref()
+            .map(|shared| &shared.public_read)
+            .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.clone()))
+    }
+
+    pub(crate) fn hooks_config_path(&self) -> Option<&Path> {
+        self.unauthed_guard.hooks_config.as_deref()
+    }
+
+    #[cfg(feature = "test-doubles")]
+    pub(crate) fn floor_paths(&self) -> &crate::hooks_config::FloorPaths {
+        &self.unauthed_guard.floor_paths
+    }
+
+    /// Configure isolated hooks file and floor paths on a client built for integration tests.
+    #[cfg(feature = "test-doubles")]
+    #[must_use]
+    pub fn with_hooks_for_test(
+        mut self,
+        hooks_config: Option<PathBuf>,
+        floor_paths: crate::hooks_config::FloorPaths,
+    ) -> Self {
+        self.unauthed_guard.hooks_config = hooks_config;
+        self.unauthed_guard.floor_paths = floor_paths;
+        self
+    }
+
+    pub(crate) fn floor_warning_handled_by_opts(&self) -> bool {
+        self.unauthed_guard.floor_warning_handled_by_opts
+    }
+
+    pub(crate) fn seed_public_read_config(
+        &self,
+        cfg: Option<crate::hooks_config::PostDecryptHookConfig>,
+    ) {
+        if let Ok(ref shared) = self.client {
+            shared.public_read.seed_config(cfg);
         }
     }
 
@@ -3239,6 +3302,7 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<T, CliError> {
+        self.ensure_public_read_config().await?;
         let mut value: T = self
             .authed_get_json(path_and_query, ks, ks_path, passphrase)
             .await?;

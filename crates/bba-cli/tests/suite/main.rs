@@ -337,6 +337,8 @@ mod printed_commands_part5_group_leave_default_bare_and_errors;
 mod printed_commands_part7_invalid_ids_omit_commands;
 mod profile_set_price_prints_promise_saves_price_and_shows_it_in_profile_and_directory;
 mod profile_unhide_pre_send_and_dlp_guardrails;
+#[cfg(all(unix, feature = "test-doubles"))]
+mod public_read_batching_rows_and_config;
 mod read_facts_only_rejects_bounty_prose;
 mod read_plain_text_metadata_and_edit_accepted_hint;
 mod read_poll_omits_command_for_non_live_or_malformed_id;

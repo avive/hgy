@@ -101,6 +101,14 @@ impl<'a> Ctx<'a> {
         &mut self,
         path_and_query: &str,
     ) -> Result<T, CliError> {
+        if self.opts.cached_hooks_config.get().is_none() {
+            let loaded =
+                crate::hooks_runtime::load_hooks_config_for_opts_inner_async(self.opts, false)
+                    .await?;
+            if let Some(ref client) = self.client {
+                client.seed_public_read_config(loaded.and_then(|c| c.public_read));
+            }
+        }
         let (client, ks, ks_path, pass) = self.parts();
         client
             .authed_get_json_for_display(path_and_query, ks, ks_path, pass)

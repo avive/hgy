@@ -490,6 +490,24 @@ pub(crate) async fn run_json_hook_command(
     system_floor: Option<&SystemFloorContext>,
 ) -> Result<HookCommandOutput, HookCommandError> {
     let payload_bytes = encode_bounded_hook_payload(payload)?;
+    run_encoded_hook_command(program, args, &payload_bytes, timeout, system_floor).await
+}
+
+/// Variant of [`run_json_hook_command`] that accepts already-encoded UTF-8 JSON bytes (for
+/// example prepared on a blocking worker) while sharing the `4 MiB` size cap, scrubbed
+/// environment, process-group isolation, timeout, and bounded `64 KiB` stdout checks.
+pub(crate) async fn run_encoded_hook_command(
+    program: &str,
+    args: &[String],
+    payload_bytes: &[u8],
+    timeout: Option<Duration>,
+    system_floor: Option<&SystemFloorContext>,
+) -> Result<HookCommandOutput, HookCommandError> {
+    if payload_bytes.len() > MAX_HOOK_INPUT_BYTES {
+        return Err(HookCommandError::InputTooLarge {
+            limit_bytes: MAX_HOOK_INPUT_BYTES,
+        });
+    }
 
     let owned_floor = system_floor.cloned();
     let prepared_env = crate::blocking_io::run_blocking("prepare hook environment", move || {
@@ -573,7 +591,7 @@ pub(crate) async fn run_json_hook_command(
         let write_fut = async {
             if let Some(mut stdin) = stdin_pipe {
                 // Ignore BrokenPipe if the child intentionally exits without reading all stdin.
-                if let Err(e) = stdin.write_all(&payload_bytes).await
+                if let Err(e) = stdin.write_all(payload_bytes).await
                     && e.kind() != std::io::ErrorKind::BrokenPipe
                 {
                     return Err(e);

@@ -113,6 +113,9 @@ fn store_loaded_hooks_config(
             .store(true, std::sync::atomic::Ordering::Release);
     }
     let _ = opts.cached_hooks_config.set(loaded.config.clone());
+    if let Some(Ok(shared)) = opts.shared_http_client.get() {
+        shared.seed_public_read_config(loaded.config.as_ref().and_then(|c| c.public_read.clone()));
+    }
     loaded.config
 }
 
@@ -332,6 +335,7 @@ pub enum HookKind {
     PrePay,
     PreDelete,
     PostDecrypt,
+    PublicRead,
     Watch,
     Heartbeat,
 }
@@ -344,6 +348,7 @@ impl HookKind {
             Self::PrePay => "pre_pay",
             Self::PreDelete => "pre_delete",
             Self::PostDecrypt => "post_decrypt",
+            Self::PublicRead => "public_read",
             Self::Watch => "watch",
             Self::Heartbeat => "heartbeat",
         }
@@ -356,6 +361,7 @@ impl HookKind {
             "pre_pay" => Some(Self::PrePay),
             "pre_delete" => Some(Self::PreDelete),
             "post_decrypt" => Some(Self::PostDecrypt),
+            "public_read" => Some(Self::PublicRead),
             "watch" => Some(Self::Watch),
             "heartbeat" => Some(Self::Heartbeat),
             _ => None,
@@ -497,25 +503,212 @@ pub(crate) fn parse_strict_unique_json(input: &str) -> Result<Value, serde_json:
     serde_json::from_str::<UniqueKeyJsonValue>(input).map(|v| v.0)
 }
 
-/// Single authoritative hook-output classifier shared across `[pre_send]`, `[pre_pay]`,
-/// `[post_decrypt]`, and `bba hook-test` (with `[watch]` mirroring [`dispatch_watch_route`],
-/// which checks only exit status `0`).
+/// Structured batch decision returned by [`classify_public_read_batch_output`] for `[public_read]`
+/// runtime screening and `hgy hook-test --kind public_read`.
 ///
-/// For guardrail kinds (`PreSend`, `PrePay`, `PostDecrypt`), always checks `stdout_truncated`
-/// (`> 64 KiB`) BEFORE `exit_code` so a hook terminated by `BrokenPipe` after overflowing the cap
-/// is classified as truncation rather than policy refusal.
+/// Reasons are strictly `hgy`-authored diagnostic phrases; the hook program's own stdout/stderr
+/// is never echoed into any variant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PublicReadBatchVerdict {
+    Allow,
+    QuarantineAll { reason: String },
+    QuarantineItems { indices: Vec<usize>, reason: String },
+    FailClosed { reason: String, is_hang: bool },
+}
+
+/// Authoritative output classifier for `[public_read]` batches and `hgy hook-test --kind public_read`.
+///
+/// Applies the `[post_decrypt]` rules plus optional `quarantine_items` (an array of zero-based
+/// row numbers strictly less than `batch_len`). Non-zero exit codes quarantine the entire batch;
+/// timeouts, signals, launch errors, truncated/invalid UTF-8/malformed JSON output, missing
+/// boolean `quarantine` (except `{"allow": false}`), or invalid `quarantine_items` fail closed
+/// without echoing program output.
+#[must_use]
+pub(crate) fn classify_public_read_batch_output(
+    res: Result<&HookCommandOutput, &HookCommandError>,
+    batch_len: usize,
+) -> PublicReadBatchVerdict {
+    let out = match res {
+        Ok(o) => o,
+        Err(HookCommandError::InputTooLarge { .. }) => {
+            return PublicReadBatchVerdict::FailClosed {
+                reason: "hook input exceeded 4 MiB cap".to_string(),
+                is_hang: false,
+            };
+        }
+        Err(HookCommandError::TimedOut { .. }) => {
+            return PublicReadBatchVerdict::FailClosed {
+                reason: "program timed out".to_string(),
+                is_hang: true,
+            };
+        }
+        Err(HookCommandError::Runtime(_)) => {
+            return PublicReadBatchVerdict::FailClosed {
+                reason: "program failed to start or run".to_string(),
+                is_hang: true,
+            };
+        }
+    };
+    if out.stdout_truncated {
+        return PublicReadBatchVerdict::FailClosed {
+            reason: "program output exceeded 64 KiB cap".to_string(),
+            is_hang: false,
+        };
+    }
+    match out.exit_code {
+        Some(0) => {}
+        None => {
+            return PublicReadBatchVerdict::FailClosed {
+                reason: "program terminated by signal".to_string(),
+                is_hang: true,
+            };
+        }
+        Some(code) => {
+            return PublicReadBatchVerdict::QuarantineAll {
+                reason: format!("exit_code=Some({code})"),
+            };
+        }
+    }
+    if out.stdout_invalid_utf8 {
+        return PublicReadBatchVerdict::FailClosed {
+            reason: "program output is not valid UTF-8".to_string(),
+            is_hang: false,
+        };
+    }
+    let trimmed = out.stdout.trim();
+    if trimmed.is_empty() {
+        return PublicReadBatchVerdict::Allow;
+    }
+    let val: Value = match parse_strict_unique_json(trimmed) {
+        Ok(v) => v,
+        Err(_) => {
+            return PublicReadBatchVerdict::FailClosed {
+                reason: "program output is not valid unique-key JSON".to_string(),
+                is_hang: false,
+            };
+        }
+    };
+    let Some(obj) = val.as_object() else {
+        return PublicReadBatchVerdict::FailClosed {
+            reason: "program output must be a JSON object".to_string(),
+            is_hang: false,
+        };
+    };
+    let q_val = match obj.get("quarantine") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => {
+            return PublicReadBatchVerdict::FailClosed {
+                reason: "program output `quarantine` field must be a boolean".to_string(),
+                is_hang: false,
+            };
+        }
+    };
+    let allow_val = match obj.get("allow") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => {
+            return PublicReadBatchVerdict::FailClosed {
+                reason: "program output `allow` field must be a boolean".to_string(),
+                is_hang: false,
+            };
+        }
+    };
+    let q_items = match obj.get("quarantine_items") {
+        None => None,
+        Some(Value::Array(arr)) => {
+            let mut parsed = Vec::with_capacity(arr.len());
+            for elem in arr {
+                let Some(raw) = elem.as_u64() else {
+                    return PublicReadBatchVerdict::FailClosed {
+                        reason: "program output `quarantine_items` must contain row numbers for this call"
+                            .to_string(),
+                        is_hang: false,
+                    };
+                };
+                let Ok(idx) = usize::try_from(raw) else {
+                    return PublicReadBatchVerdict::FailClosed {
+                        reason:
+                            "program output `quarantine_items` contains an out-of-range row number"
+                                .to_string(),
+                        is_hang: false,
+                    };
+                };
+                if idx >= batch_len {
+                    return PublicReadBatchVerdict::FailClosed {
+                        reason:
+                            "program output `quarantine_items` contains an out-of-range row number"
+                                .to_string(),
+                        is_hang: false,
+                    };
+                }
+                if !parsed.contains(&idx) {
+                    parsed.push(idx);
+                }
+            }
+            Some(parsed)
+        }
+        Some(_) => {
+            return PublicReadBatchVerdict::FailClosed {
+                reason: "program output `quarantine_items` must be an array of row numbers"
+                    .to_string(),
+                is_hang: false,
+            };
+        }
+    };
+    if q_val == Some(true) || allow_val == Some(false) {
+        PublicReadBatchVerdict::QuarantineAll {
+            reason: "owner policy quarantined public read".to_string(),
+        }
+    } else if q_val.is_none() {
+        PublicReadBatchVerdict::FailClosed {
+            reason: "program output JSON object must include boolean `quarantine`".to_string(),
+            is_hang: false,
+        }
+    } else if let Some(indices) = q_items
+        && !indices.is_empty()
+    {
+        PublicReadBatchVerdict::QuarantineItems {
+            indices,
+            reason: "owner policy quarantined selected public read rows".to_string(),
+        }
+    } else {
+        PublicReadBatchVerdict::Allow
+    }
+}
+
+/// Single authoritative hook-output classifier shared across `[pre_send]`, `[pre_pay]`,
+/// `[post_decrypt]`, `[public_read]`, and `bba hook-test` (with `[watch]` mirroring
+/// [`dispatch_watch_route`], which checks only exit status `0`).
+///
+/// For guardrail kinds (`PreSend`, `PrePay`, `PostDecrypt`, `PublicRead`), always checks
+/// `stdout_truncated` (`> 64 KiB`) BEFORE `exit_code` so a hook terminated by `BrokenPipe` after
+/// overflowing the cap is classified as truncation rather than policy refusal.
 /// - `PreSend` / `PrePay`: non-empty exit-0 stdout MUST be a single UTF-8 JSON object with unique
 ///   keys carrying a boolean `allow` key.
 /// - `PostDecrypt`: non-empty exit-0 stdout MUST be a single UTF-8 JSON object with unique keys
 ///   carrying boolean `quarantine` (and optional boolean `allow`); `quarantine: true` or
 ///   `allow: false` quarantines, and non-boolean values, duplicate keys, or a missing `quarantine`
 ///   key (including `{"allow": true}` alone) fail closed.
+/// - `PublicRead`: delegates to [`classify_public_read_batch_output`] with a 1-item batch.
 /// - `Watch`: mirrors `dispatch_watch_route`, accepting exit `0` regardless of stdout content.
 #[must_use]
 pub fn classify_hook_output(
     kind: HookKind,
     res: Result<&HookCommandOutput, &HookCommandError>,
 ) -> HookVerdict {
+    if kind == HookKind::PublicRead {
+        return match classify_public_read_batch_output(res, 1) {
+            PublicReadBatchVerdict::Allow => HookVerdict::Allow,
+            PublicReadBatchVerdict::QuarantineAll { reason }
+            | PublicReadBatchVerdict::QuarantineItems { reason, .. } => {
+                HookVerdict::Quarantine { reason }
+            }
+            PublicReadBatchVerdict::FailClosed { reason, is_hang } => {
+                HookVerdict::FailClosed { reason, is_hang }
+            }
+        };
+    }
     let out = match res {
         Ok(o) => o,
         Err(err) => {
@@ -554,7 +747,7 @@ pub fn classify_hook_output(
         Some(code) => {
             let reason = format!("exit_code=Some({code})");
             return match kind {
-                HookKind::PostDecrypt => HookVerdict::Quarantine { reason },
+                HookKind::PostDecrypt | HookKind::PublicRead => HookVerdict::Quarantine { reason },
                 HookKind::PreSend
                 | HookKind::PrePay
                 | HookKind::PreDelete
@@ -651,7 +844,7 @@ pub fn classify_hook_output(
                 HookVerdict::Allow
             }
         }
-        HookKind::Watch | HookKind::Heartbeat => HookVerdict::Allow,
+        HookKind::PublicRead | HookKind::Watch | HookKind::Heartbeat => HookVerdict::Allow,
     }
 }
 
@@ -700,14 +893,24 @@ pub async fn run_hook_test_invocation(
             ));
         }
     }
-    let (cleaned_body, pure_text_err) = match sanitize_pure_text(body) {
-        Ok(cleaned) => (cleaned, None),
-        Err(e) => (
-            "[quarantined: payload failed pure-text validation]".to_string(),
-            Some(e.to_string()),
-        ),
+    let (cleaned_body, pure_text_err) = {
+        let res = if kind == HookKind::PublicRead {
+            bba_safety::sanitize_pure_text_for_read(body)
+        } else {
+            sanitize_pure_text(body)
+        };
+        match res {
+            Ok(cleaned) => (cleaned, None),
+            Err(e) => (
+                "[quarantined: payload failed pure-text validation]".to_string(),
+                Some(e.to_string()),
+            ),
+        }
     };
-    let body_replaced_reason = if matches!(kind, HookKind::PostDecrypt | HookKind::Watch) {
+    let body_replaced_reason = if matches!(
+        kind,
+        HookKind::PostDecrypt | HookKind::PublicRead | HookKind::Watch
+    ) {
         pure_text_err
     } else {
         None
@@ -763,6 +966,27 @@ pub async fn run_hook_test_invocation(
                 "prompt_injection_warnings": pi_warnings,
                 "fenced_body": fenced_body,
             }),
+            HookKind::PublicRead => {
+                let field_fence = NonceFence::generate()?;
+                let fenced_markdown_body =
+                    field_fence.wrap("public:pst_0000000000001:markdown_body", &cleaned_body);
+                json!({
+                    "test": true,
+                    "hook": "public_read",
+                    "route": "/v1/posts",
+                    "items": [
+                        {
+                            "n": 0,
+                            "kind": "post",
+                            "id": "pst_0000000000001",
+                            "prompt_injection_warnings": pi_warnings,
+                            "fields": {
+                                "markdown_body": fenced_markdown_body,
+                            },
+                        }
+                    ],
+                })
+            }
             HookKind::Watch => json!({
                 "test": true,
                 "event_id": "evt_0000000000001",
