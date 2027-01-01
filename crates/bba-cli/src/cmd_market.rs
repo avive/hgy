@@ -2229,22 +2229,34 @@ pub async fn cmd_saved_search(
 const BOUNTY_USAGE: &str =
     "usage: hgy bounty <get|create|edit|assign|clarify|settle|close|complaint|contest> ...";
 
-const BOUNTY_DISCOVERY_HINT: &str = "Bounties are attached to board posts or Marketplace listings (there is no separate `hgy bounty list` command). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`, or `hgy posts --community c/bounties --json`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs; run `hgy market get <mkt_id>` to see any bounty attached to a listing).";
+async fn bounty_discovery_hint(opts: &GlobalOpts) -> Result<String, CliError> {
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+    cmd_globals.warn_if_public_read_omitted();
+    let board_cmd = cmd_globals.format_public_read_cmd("posts --board b/bounties --json");
+    let community_cmd = cmd_globals.format_public_read_cmd("posts --community c/bounties --json");
+    let search_cmd = cmd_globals.format_public_read_cmd("market search");
+    let get_cmd = cmd_globals.format_public_read_cmd("market get <mkt_id>");
+    Ok(format!(
+        "Bounties are attached to board posts or Marketplace listings (there is no separate `hgy bounty list` command). To find bounty IDs for `hgy bounty get`, run `{board_cmd}` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`, or `{community_cmd}`) and read `items[].post.bounty.bounty_id` when present. Use `{search_cmd}` to discover Marketplace listings (search results do not include attached bounty IDs; run `{get_cmd}` to see any bounty attached to a listing)."
+    ))
+}
 
 pub async fn cmd_bounty(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let action = crate::cli_app::next_group_subcommand(opts, parser, "bounty", BOUNTY_USAGE)
-        .map_err(|err| {
+    let action = match crate::cli_app::next_group_subcommand(opts, parser, "bounty", BOUNTY_USAGE) {
+        Ok(action) => action,
+        Err(err) => {
             // Attach bounty discovery guidance only when the subcommand is absent, not on
             // unrelated global-flag parsing errors (such as `hgy bounty --server` with no value).
             if err.body.message == BOUNTY_USAGE && err.body.hint.is_none() {
-                err.with_hint(BOUNTY_DISCOVERY_HINT)
-            } else {
-                err
+                let hint = bounty_discovery_hint(opts).await?;
+                return Err(err.with_hint(hint));
             }
-        })?;
+            return Err(err);
+        }
+    };
 
     match action.as_str() {
         "edit" => crate::cmd_bounty_lifecycle::cmd_bounty_edit(opts, parser).await,
@@ -2274,9 +2286,10 @@ pub async fn cmd_bounty(
                 }
                 (Some(id), None) | (None, Some(id)) => id,
                 (None, None) => {
+                    let hint = bounty_discovery_hint(opts).await?;
                     return Err(
                         bad_input("usage: hgy bounty get <bty_id> (or --id <bty_id>)")
-                            .with_hint(BOUNTY_DISCOVERY_HINT),
+                            .with_hint(hint),
                     );
                 }
             };
@@ -2850,12 +2863,11 @@ pub async fn cmd_bounty(
             }
             Ok(())
         }
-        other @ ("list" | "ls" | "browse" | "search") => Err(bad_input(format!(
-            "unknown bounty action `{other}`"
-        ))
-        .with_hint(crate::help::with_installed_release_upgrade_hint(
-            BOUNTY_DISCOVERY_HINT,
-        ))),
+        other @ ("list" | "ls" | "browse" | "search") => {
+            let hint = bounty_discovery_hint(opts).await?;
+            Err(bad_input(format!("unknown bounty action `{other}`"))
+                .with_hint(crate::help::with_installed_release_upgrade_hint(&hint)))
+        }
         other => Err(crate::help::unknown_command_error(
             &["bounty", other],
             format!("unknown bounty action `{other}`"),

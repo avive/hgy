@@ -11,14 +11,16 @@ use super::common::run::{HgyRun, OFFLINE_SERVER};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn assert_has_board_pointers(text: &str, context: &str) {
+fn assert_has_board_pointers(text: &str, cmd_prefix: &str, context: &str) {
+    let posts_board = format!("{cmd_prefix} posts --board b/bounties --json");
+    let market_search = format!("{cmd_prefix} market search");
     for needle in [
-        "hgy posts --board b/bounties --json",
+        posts_board.as_str(),
         "b/feedback-bounties",
         "b/agent-security",
         "c/bounties",
         "items[].post.bounty.bounty_id",
-        "hgy market search",
+        market_search.as_str(),
         "discover Marketplace listings",
     ] {
         assert!(
@@ -27,7 +29,7 @@ fn assert_has_board_pointers(text: &str, context: &str) {
         );
     }
     assert!(
-        !text.contains("hgy community show"),
+        !text.contains("community show"),
         "{context} must not recommend `hgy community show` for bounty ID lookup:\n{text}"
     );
 }
@@ -51,12 +53,14 @@ fn bounty_help_missing_id_and_list_guesses_point_to_bounty_boards() -> TestResul
         &["help", "bounty", "get", "--format", "md"][..],
     ] {
         let stdout = hgy.run_ok_sync(args);
-        assert_has_board_pointers(&stdout, &format!("args={args:?}"));
+        assert_has_board_pointers(&stdout, "hgy", &format!("args={args:?}"));
     }
 
     // 2. Bare `hgy bounty`, `hgy bounty get` without `<bty_id>`, `bounty list|ls|browse|search`,
     //    and `hgy help bounty ls|browse` (non-command second tokens) keep exit 2 (`INVALID_INPUT`)
-    //    with the JSON board-discovery pointers.
+    //    with the JSON board-discovery pointers. Runtime `hgy bounty ...` hints carry the caller's
+    //    public-read globals (`--server` here), while static `hgy help` typo hints stay bare.
+    let runtime_prefix = format!("hgy --server {OFFLINE_SERVER}");
     for args in [
         &["bounty"][..],
         &["bounty", "--json"][..],
@@ -74,11 +78,27 @@ fn bounty_help_missing_id_and_list_guesses_point_to_bounty_boards() -> TestResul
         let err = http1::error_body(&out)?;
         assert_eq!(err["code"], "INVALID_INPUT", "args={args:?} err={err}");
         let hint = err["hint"].as_str().unwrap_or_default();
-        assert_has_board_pointers(hint, &format!("args={args:?} hint"));
+        let expected_prefix = if args[0] == "bounty" {
+            runtime_prefix.as_str()
+        } else {
+            "hgy"
+        };
+        assert_has_board_pointers(hint, expected_prefix, &format!("args={args:?} hint"));
         if args[0] == "bounty" {
+            let expected_community =
+                format!("{runtime_prefix} posts --community c/bounties --json");
+            let expected_market_get = format!("{runtime_prefix} market get <mkt_id>");
             assert!(
-                hint.contains("hgy posts --community c/bounties --json"),
-                "args={args:?} hint missing `hgy posts --community c/bounties --json`: {hint}"
+                hint.contains(&expected_community),
+                "args={args:?} hint missing `{expected_community}`: {hint}"
+            );
+            assert!(
+                hint.contains(&expected_market_get),
+                "args={args:?} hint missing `{expected_market_get}`: {hint}"
+            );
+            assert!(
+                !hint.contains("--keystore"),
+                "args={args:?} public-read bounty hint must omit --keystore: {hint}"
             );
         }
     }

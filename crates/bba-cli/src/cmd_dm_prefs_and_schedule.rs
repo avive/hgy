@@ -331,7 +331,8 @@ pub(crate) async fn cmd_dm_schedule(
     };
 
     // Validate outbound payload, strict CLI IDs, and local DLP exit 4 BEFORE any network round-trip.
-    let (payload, payload_bytes) = crate::mls_chat::prepare_validated_mls_send_args(&args)?;
+    let (payload, payload_bytes) =
+        crate::mls_chat::prepare_validated_mls_send_args(opts, &args).await?;
 
     // Enforce owner `[pre_send]` hook strictly BEFORE encrypting or transmitting.
     crate::hooks_runtime::enforce_pre_send_hook(

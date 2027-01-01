@@ -2053,11 +2053,15 @@ async fn f18_f30_f31_f32_f37_inbox_limits_link_url_read_community_and_item_creat
         assert!(seen_rx.try_recv().is_err(), "F31 must not hit network");
     }
 
-    // 3. F37: `hgy read c/<slug>` and `hgy read cmy_...` point to `hgy community show`.
+    // 3. F37: `hgy read c/<slug>` and `hgy read cmy_...` point to qualified `community show` & `posts --community`.
+    let pub_prefix = format!("hgy --server {base_url}");
+    let expected_c_welcome = format!("{pub_prefix} community show c/welcome");
+    let expected_cmy = format!("{pub_prefix} community show {cmy_id}");
+    let expected_posts_c = format!("{pub_prefix} posts --community");
     for (target, expected_cmd) in [
-        ("c/welcome", "hgy community show c/welcome"),
-        ("C/Welcome", "hgy community show c/welcome"),
-        (cmy_id.as_str(), &format!("hgy community show {cmy_id}")),
+        ("c/welcome", expected_c_welcome.as_str()),
+        ("C/Welcome", expected_c_welcome.as_str()),
+        (cmy_id.as_str(), expected_cmy.as_str()),
     ] {
         let out = reader.output(&["read", target]).await?;
         assert_eq!(
@@ -2076,8 +2080,8 @@ async fn f18_f30_f31_f32_f37_inbox_limits_link_url_read_community_and_item_creat
             err["hint"]
                 .as_str()
                 .unwrap_or("")
-                .contains("hgy posts --community"),
-            "F37 read {target} hint must mention `hgy posts --community`: {err}"
+                .contains(&expected_posts_c),
+            "F37 read {target} hint must mention `{expected_posts_c}`: {err}"
         );
         assert!(seen_rx.try_recv().is_err(), "F37 must not hit network");
     }

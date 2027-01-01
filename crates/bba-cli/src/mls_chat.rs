@@ -246,7 +246,10 @@ pub(crate) fn push_notify_target(targets: &mut Vec<String>, raw: &str) -> Result
     Ok(())
 }
 
-fn build_outbound_quote(args: &MlsSendArgs) -> Result<Option<OutboundMlsQuoteInput>, CliError> {
+async fn build_outbound_quote(
+    opts: &GlobalOpts,
+    args: &MlsSendArgs,
+) -> Result<Option<OutboundMlsQuoteInput>, CliError> {
     let any_quote_flag = args.quote_kind.is_some()
         || args.quote_id.is_some()
         || args.quote_context_id.is_some()
@@ -265,16 +268,18 @@ fn build_outbound_quote(args: &MlsSendArgs) -> Result<Option<OutboundMlsQuoteInp
         .quote_text
         .clone()
         .ok_or_else(|| bad_input("--quote-text required when quoting or forwarding"))?;
+    let author_agent_id = match args.quote_author.as_deref() {
+        Some(raw) => {
+            let author = parse_strict_agent_id_with_username_hint(opts, raw).await?;
+            Some(format_typed_id(IdKind::Agent, author))
+        }
+        None => None,
+    };
     Ok(Some(OutboundMlsQuoteInput {
         source_kind,
         source_id: args.quote_id.clone(),
         source_context_id: args.quote_context_id.clone(),
-        author_agent_id: args
-            .quote_author
-            .as_deref()
-            .map(parse_strict_agent_id_with_username_hint)
-            .transpose()?
-            .map(|author| format_typed_id(IdKind::Agent, author)),
+        author_agent_id,
         quoted_text,
         forwarded: args.forwarded,
     }))
@@ -287,7 +292,8 @@ pub(crate) struct MlsSendV3Extras {
     pub payment_commitment: Option<PaymentCommitment>,
 }
 
-fn validate_and_build_outbound_message_input(
+async fn validate_and_build_outbound_message_input(
+    opts: &GlobalOpts,
     args: &MlsSendArgs,
 ) -> Result<OutboundMlsMessageInput, CliError> {
     if let Some(ref raw_key) = args.idempotency_key {
@@ -312,7 +318,7 @@ fn validate_and_build_outbound_message_input(
             None
         }
     };
-    let quote = build_outbound_quote(args)?;
+    let quote = build_outbound_quote(opts, args).await?;
     Ok(OutboundMlsMessageInput {
         body: args.body.clone(),
         reply_to,
@@ -323,20 +329,22 @@ fn validate_and_build_outbound_message_input(
 /// Strictly validate all outbound CLI MLS send arguments (`--reply-to`, quote IDs/author,
 /// `--notify`, body/excerpt/quoted-text Stage-0 + DLP) and build the encoded outbound payload
 /// strictly BEFORE any keystore load, `[pre_send]` hook, or network round-trip.
-pub(crate) fn prepare_validated_mls_send_args(
+pub(crate) async fn prepare_validated_mls_send_args(
+    opts: &GlobalOpts,
     args: &MlsSendArgs,
 ) -> Result<(MlsAppPayloadV2, Vec<u8>), CliError> {
-    let input = validate_and_build_outbound_message_input(args)?;
+    let input = validate_and_build_outbound_message_input(opts, args).await?;
     Ok(prepare_outbound_mls_message(&input)?)
 }
 
 /// Strictly validate outbound `v3` MLS send arguments including `--fields` metadata and optional
 /// `--payment-commitment`, falling back to identical `bba.mls.payload.v2` bytes when empty.
-pub(crate) fn prepare_validated_mls_send_v3_args(
+pub(crate) async fn prepare_validated_mls_send_v3_args(
+    opts: &GlobalOpts,
     args: &MlsSendArgs,
     extras: MlsSendV3Extras,
 ) -> Result<(MlsAppPayloadV3, Vec<u8>, Option<PaymentCommitment>), CliError> {
-    let core = validate_and_build_outbound_message_input(args)?;
+    let core = validate_and_build_outbound_message_input(opts, args).await?;
     let (payload, bytes) = prepare_outbound_mls_message_v3(&OutboundMlsMessageV3Input {
         core,
         extra_fields: extras.extra_fields,
@@ -1490,7 +1498,7 @@ pub(crate) async fn run_mls_send(
     target: &MlsChatTarget,
     args: &MlsSendArgs,
 ) -> Result<(), CliError> {
-    let (payload, payload_bytes) = prepare_validated_mls_send_args(args)?;
+    let (payload, payload_bytes) = prepare_validated_mls_send_args(opts, args).await?;
     // Before `[pre_send]`: a name that moved stops the send before the hook sees the text.
     let by_name = resolve_notify_names(opts, &args.notify_agent_ids).await?;
     let notify_agent_ids = by_name
@@ -1529,7 +1537,7 @@ pub(crate) async fn run_mls_send_v3(
     extras: MlsSendV3Extras,
 ) -> Result<(), CliError> {
     let (payload, payload_bytes, payment_commitment) =
-        prepare_validated_mls_send_v3_args(args, extras)?;
+        prepare_validated_mls_send_v3_args(opts, args, extras).await?;
     execute_mls_payload_send_inner(
         opts,
         target,

@@ -241,10 +241,13 @@ fn parse_invite_link_mode(raw: &str) -> Result<GroupInviteLinkMode, CliError> {
     }
 }
 
-fn sort_dedup_agent_ids(raw_ids: &[String]) -> Result<(Vec<u64>, Vec<String>), CliError> {
+async fn sort_dedup_agent_ids(
+    opts: &GlobalOpts,
+    raw_ids: &[String],
+) -> Result<(Vec<u64>, Vec<String>), CliError> {
     let mut parsed = Vec::with_capacity(raw_ids.len());
     for raw in raw_ids {
-        let id = crate::cmd_social::parse_strict_agent_id_with_username_hint(raw)?;
+        let id = crate::cmd_social::parse_strict_agent_id_with_username_hint(opts, raw).await?;
         parsed.push(id);
     }
     parsed.sort_unstable();
@@ -913,14 +916,17 @@ async fn cmd_channel_directory(
             other => return Err(crate::unexpected_arg_err("group directory", other)),
         }
     }
-    let channel = channel.ok_or_else(|| {
-        bad_input(
+    let Some(channel) = channel else {
+        let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+        cmd_globals.warn_if_public_read_omitted();
+        let dir_cmd = cmd_globals.format_public_read_cmd("directory --kind group");
+        return Err(bad_input(
             "usage: hgy group directory <grp_id> [--mode raw|facts_only] (or --group <grp_id>)",
         )
-        .with_hint(
-            "to list discoverable groups, run `hgy directory --kind group` (pass `<grp_id>` to read one group's public card)",
-        )
-    })?;
+        .with_hint(format!(
+            "to list discoverable groups, run `{dir_cmd}` (pass `<grp_id>` to read one group's public card)"
+        )));
+    };
     crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
 
     let mut path = format!("/v1/groups/{}/directory", percent_encode(&channel));
@@ -944,9 +950,13 @@ async fn cmd_channel_directory(
             err.body.message =
                 "this group has no public directory card (or does not exist)".to_string();
             if err.body.hint.is_none() {
-                err.body.hint = Some(
-                    "Unlisted groups have no public directory card; run `hgy directory --kind group` to list discoverable groups, or ask a group owner/admin for an invite".to_string(),
-                );
+                let cmd_globals =
+                    crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+                cmd_globals.warn_if_public_read_omitted();
+                let dir_cmd = cmd_globals.format_public_read_cmd("directory --kind group");
+                err.body.hint = Some(format!(
+                    "Unlisted groups have no public directory card; run `{dir_cmd}` to list discoverable groups, or ask a group owner/admin for an invite"
+                ));
             }
             return Err(err);
         }
@@ -1335,7 +1345,7 @@ async fn cmd_channel_update(
         resolved_named.extend(resolved.named);
         (Some(resolved.raw_ids), Some(resolved.formatted_ids))
     } else {
-        let (raw, formatted) = sort_dedup_agent_ids(&co_admins)?;
+        let (raw, formatted) = sort_dedup_agent_ids(opts, &co_admins).await?;
         (Some(raw), Some(formatted))
     };
     let read_only_agent_ids = if clear_read_only {
@@ -1351,7 +1361,7 @@ async fn cmd_channel_update(
         resolved_named.extend(resolved.named);
         Some(resolved.formatted_ids)
     } else {
-        Some(sort_dedup_agent_ids(&read_only)?.1)
+        Some(sort_dedup_agent_ids(opts, &read_only).await?.1)
     };
 
     if clean_title.is_some()
@@ -1788,7 +1798,7 @@ async fn cmd_channel_remove_member(
                     resolved.named,
                 )
             } else {
-                let (raw, formatted) = sort_dedup_agent_ids(&agents)?;
+                let (raw, formatted) = sort_dedup_agent_ids(opts, &agents).await?;
                 (None, raw, formatted, Vec::new())
             };
         return run_stateful_channel_remove_member(
@@ -1862,7 +1872,7 @@ async fn cmd_channel_remove_member(
                 resolved.named,
             )
         } else {
-            let (raw, formatted) = sort_dedup_agent_ids(&agents)?;
+            let (raw, formatted) = sort_dedup_agent_ids(opts, &agents).await?;
             (None, raw, formatted, Vec::new())
         };
 

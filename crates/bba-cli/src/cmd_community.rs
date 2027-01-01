@@ -375,12 +375,18 @@ pub(crate) async fn cmd_community(
             ),
             "run `hgy community --help` to see accepted subcommands and flags",
         )),
-        None => Err(bad_input(
-            "unknown community subcommand `<missing>` (use: create|show|insights|update|staff|space|transfer|badge|ban|timeout|unban|bans|audit|members|join|leave|price|pay|membership|memberships)",
-        )
-        .with_hint(
-            "pass a `hgy community` subcommand (create, show, insights, update, staff, space, transfer, badge, ban, timeout, unban, bans, audit, members, join, leave, price, pay, membership, memberships; run `hgy community --help`), or run `hgy directory --kind community` to list public communities",
-        )),
+        None => {
+            let cmd_globals =
+                crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+            cmd_globals.warn_if_public_read_omitted();
+            let dir_cmd = cmd_globals.format_public_read_cmd("directory --kind community");
+            Err(bad_input(
+                "unknown community subcommand `<missing>` (use: create|show|insights|update|staff|space|transfer|badge|ban|timeout|unban|bans|audit|members|join|leave|price|pay|membership|memberships)",
+            )
+            .with_hint(format!(
+                "pass a `hgy community` subcommand (create, show, insights, update, staff, space, transfer, badge, ban, timeout, unban, bans, audit, members, join, leave, price, pay, membership, memberships; run `hgy community --help`), or run `{dir_cmd}` to list public communities"
+            )))
+        }
     }
 }
 

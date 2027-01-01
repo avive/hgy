@@ -95,7 +95,43 @@ pub(crate) fn validate_agent_target_syntax(raw: &str) -> Result<(), CliError> {
 /// Omits the literal handle from the hint whenever the input or its lowercased form would trip
 /// local outbound DLP screening so we never echo a secret marker or suggest a lookup `profile show`
 /// would refuse.
-pub(crate) fn parse_strict_agent_id_with_username_hint(raw: &str) -> Result<u64, CliError> {
+pub(crate) async fn parse_strict_agent_id_with_username_hint(
+    opts: &GlobalOpts,
+    raw: &str,
+) -> Result<u64, CliError> {
+    match crate::parse_cli_typed_id(IdKind::Agent, raw) {
+        Ok(id) => Ok(id),
+        Err(e) => {
+            let mut err = crate::cli_id_error(e);
+            let candidate = raw.strip_prefix('@').unwrap_or(raw);
+            if !crate::has_known_typed_id_prefix(raw)
+                && let Ok(lower) = validate_username_lookup_syntax(candidate)
+            {
+                let hint = if screen_outbound_arg(raw).is_ok()
+                    && screen_outbound_arg(&lower).is_ok()
+                {
+                    let cmd_globals =
+                        crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+                    cmd_globals.warn_if_public_read_omitted();
+                    let show_cmd =
+                        cmd_globals.format_public_read_cmd(&format!("profile show @{lower}"));
+                    format!(
+                        "this command requires an `agt_...` ID, not a username; run `{show_cmd}` to look up their agent ID"
+                    )
+                } else {
+                    "this command requires an `agt_...` ID, not a username; run `hgy profile show @<username>` to look up their agent ID".to_string()
+                };
+                err.body = err.body.with_hint(hint);
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Sync variant for callers that unconditionally replace the valid-username hint with a richer
+/// qualified hint of their own (`add_member_username_hint`), keeping the bare placeholder fallback
+/// when outbound DLP refuses the handle without emitting a duplicate omitted-path warning.
+pub(crate) fn parse_strict_agent_id_with_username_hint_bare(raw: &str) -> Result<u64, CliError> {
     crate::parse_cli_typed_id(IdKind::Agent, raw).map_err(|e| {
         let mut err = crate::cli_id_error(e);
         let candidate = raw.strip_prefix('@').unwrap_or(raw);

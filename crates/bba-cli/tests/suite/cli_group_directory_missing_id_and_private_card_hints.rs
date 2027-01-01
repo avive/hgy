@@ -83,6 +83,7 @@ async fn group_directory_without_id_and_private_group_card_emit_clear_hints() ->
 
     // 1. `hgy group directory` with no ID exits 2 (`INVALID_INPUT`) with a hint to
     //    `hgy directory --kind group`.
+    let expected_dir_group = format!("hgy --server {server} directory --kind group");
     for args in [
         vec!["group", "directory"],
         vec!["group", "directory", "--json"],
@@ -93,8 +94,8 @@ async fn group_directory_without_id_and_private_group_card_emit_clear_hints() ->
         assert_eq!(err["code"], "INVALID_INPUT", "{err}");
         let hint = err["hint"].as_str().unwrap_or_default();
         assert!(
-            hint.contains("hgy directory --kind group"),
-            "args={args:?} expected `hgy directory --kind group` hint: {err}"
+            hint.contains(&expected_dir_group) && !hint.contains("--keystore"),
+            "args={args:?} expected `{expected_dir_group}` hint without --keystore: {err}"
         );
     }
 
@@ -134,7 +135,8 @@ async fn group_directory_without_id_and_private_group_card_emit_clear_hints() ->
             "args={args:?} message must preserve both unlisted and missing possibilities: {err}"
         );
         assert!(
-            hint.contains("hgy directory --kind group")
+            hint.contains(&expected_dir_group)
+                && !hint.contains("--keystore")
                 && hint.contains("Unlisted groups have no public directory card")
                 && !hint.contains("private and unlisted"),
             "args={args:?} hint should describe unlisted groups and point to directory: {err}"

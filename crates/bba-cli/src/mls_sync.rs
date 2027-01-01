@@ -2772,6 +2772,7 @@ impl MlsSession {
         let path = self.path.clone();
         let keystore_path = self.keystore_path.clone();
         let passphrase = Zeroizing::new(passphrase.to_vec());
+        let recovery_globals = self.group_store.recovery_globals().cloned();
         let canon_worker = canon.clone();
         let gid_worker = gid.clone();
         let state = std::mem::take(&mut self.state);
@@ -2784,6 +2785,7 @@ impl MlsSession {
                         &path,
                         &keystore_path,
                         &passphrase,
+                        recovery_globals.as_ref(),
                         state,
                         &canon_worker,
                         &gid_worker,
@@ -8523,6 +8525,7 @@ fn absorb_staged_burned_for_group_sync(
     path: &std::path::Path,
     keystore_path: &std::path::Path,
     passphrase: &[u8],
+    recovery_globals: Option<&crate::mls_state::StateRecoveryGlobals>,
     state: &mut LocalMlsStateV2,
     canon: &str,
     gid: &[u8],
@@ -8575,7 +8578,9 @@ fn absorb_staged_burned_for_group_sync(
             state.pending_undecrypted_messages = prev_pending;
             state.pending_forward_distance_msg_ids = prev_fd;
         }
-        return Err(crate::mls_state::no_room_for_waiting_messages(canon).into());
+        return Err(
+            crate::mls_state::no_room_for_waiting_messages(canon, path, recovery_globals).into(),
+        );
     }
     Ok(!absorbed.watch_event_ids.is_empty()
         || !absorbed.filtered_event_ids.is_empty()

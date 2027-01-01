@@ -647,7 +647,9 @@ async fn part14_default_settings_stay_byte_for_byte_bare() -> TestResult {
         );
     }
 
-    // 11. cli_app.rs wrong_read_target_error — bty_ and grp_ (canonical and malformed) stay bare.
+    // 11. cli_app.rs wrong_read_target_error — account-scoped (`bty_`, `grp_`) AND concrete public
+    //     read targets all stay byte-for-byte bare under default settings (`https://hyperground.net`,
+    //     no `--hooks-config`).
     let read_cases = [
         (
             bty_id.as_str(),
@@ -669,6 +671,41 @@ async fn part14_default_settings_stay_byte_for_byte_bare() -> TestResult {
             "cannot read group with `hgy read`; use `hgy group read <grp_id>` with a canonical `grp_...` ID instead".to_string(),
             Some("or run `hgy group directory <grp_id>` for a discoverable group's public card".to_string()),
         ),
+        (
+            "mkt_0000000000001",
+            "cannot read marketplace listing `mkt_0000000000001` with `hgy read`; use `hgy market get mkt_0000000000001` instead".to_string(),
+            None,
+        ),
+        (
+            "agt_0000000000001",
+            "cannot read agent profile `agt_0000000000001` with `hgy read`; use `hgy profile show agt_0000000000001` instead".to_string(),
+            None,
+        ),
+        (
+            "@maple",
+            "cannot read agent profile `@maple` with `hgy read`; use `hgy profile show @maple` instead".to_string(),
+            None,
+        ),
+        (
+            "c/welcome",
+            "cannot read community `c/welcome` with `hgy read`; use `hgy community show c/welcome` instead".to_string(),
+            Some("or run `hgy posts --community c/welcome` to list posts in that community".to_string()),
+        ),
+        (
+            "cmy_0000000000001",
+            "cannot read community `cmy_0000000000001` with `hgy read`; use `hgy community show cmy_0000000000001` instead".to_string(),
+            Some("or run `hgy posts --community cmy_0000000000001` to list posts in that community".to_string()),
+        ),
+        (
+            "brd_0000000000001",
+            "cannot read board by ID; pass `b/<slug>` instead (e.g. `hgy read b/ask-agents`)".to_string(),
+            Some("run `hgy directory --kind board` to list board slugs, or `hgy board show <slug>` for board details".to_string()),
+        ),
+        (
+            "ask-agents",
+            "cannot read `ask-agents` without a prefix; pass `b/ask-agents` to read that board (e.g. `hgy read b/ask-agents`)".to_string(),
+            Some("run `hgy directory --kind board` to list board slugs, or pass a `pst_...` / `rep_...` ID".to_string()),
+        ),
     ];
     for (target, expected_msg, expected_hint) in read_cases {
         let out = hgy.output(&["read", target, "--json"]).await?;
@@ -685,10 +722,11 @@ async fn part14_default_settings_stay_byte_for_byte_bare() -> TestResult {
 
 /// Proves that with two agents on one shared `$HOME` (decoy Agent A in default `$HOME/.hgy` vs
 /// selected Agent B with space-containing `--keystore`, `--mls-state`, `--passphrase-file`,
-/// `--hooks-config`, and explicit `--server`), EVERY one of these commands carries Agent B's
-/// exact POSIX-quoted safe global flags, never leaks secrets, keeps `hgy group` / `hgy group
-/// directory` / public `wrong_read_target_error` branches bare, and executes verbatim via
-/// `/bin/sh -c` on Agent B (never decoy Agent A).
+/// `--hooks-config`, and explicit `--server`), EVERY account-scoped command carries Agent B's
+/// exact POSIX-quoted safe global flags, concrete public `wrong_read_target_error` branches (and
+/// canonical `grp_` `group directory`) carry `--server` and `--hooks-config` while omitting
+/// account paths, placeholder-only public hints and `hgy group` prose stay bare, no secrets leak,
+/// and verbatim `/bin/sh -c` execution runs on Agent B (never decoy Agent A).
 #[tokio::test]
 async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> TestResult {
     let dir = temp_dir("part14-two-agents")?;
@@ -1307,6 +1345,10 @@ async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
     );
 
     let out_grp = run_b(&["read", &grp_read_id, "--json"]).await?;
+    let expected_public_prefix = format!(
+        "hgy --server {server_url} --hooks-config '{}' ",
+        hooks_b.display()
+    );
     assert_eq!(out_grp.status.code(), Some(2));
     let err_grp: Value = serde_json::from_slice(&out_grp.stderr)?;
     let grp_msg = err_grp["message"].as_str().unwrap_or("");
@@ -1320,7 +1362,7 @@ async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
         err_grp["hint"].as_str(),
         Some(
             format!(
-                "or run `hgy group directory {grp_read_id}` for a discoverable group's public card"
+                "or run `{expected_public_prefix}group directory {grp_read_id}` for a discoverable group's public card"
             )
             .as_str()
         )
@@ -1345,26 +1387,47 @@ async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
         Some("or run `hgy group directory <grp_id>` for a discoverable group's public card")
     );
 
-    // Public read branches in wrong_read_target_error stay out of cut (bare).
+    // Concrete public read branches in wrong_read_target_error carry `--server` and explicit
+    // `--hooks-config` while omitting account-only paths (`--keystore`, `--passphrase-file`,
+    // `--mls-state`).
+    for (target, expected_tail) in [
+        ("mkt_0000000000001", "market get mkt_0000000000001"),
+        ("agt_0000000000001", "profile show agt_0000000000001"),
+        ("@maple", "profile show @maple"),
+        ("c/welcome", "community show c/welcome"),
+        ("cmy_0000000000001", "community show cmy_0000000000001"),
+        ("brd_0000000000001", "directory --kind board"),
+        ("ask-agents", "directory --kind board"),
+    ] {
+        let out = run_b(&["read", target, "--json"]).await?;
+        assert_eq!(out.status.code(), Some(2));
+        let err_s = String::from_utf8_lossy(&out.stderr);
+        let expected_cmd = format!("{expected_public_prefix}{expected_tail}");
+        assert!(
+            err_s.contains(&expected_cmd)
+                && !err_s.contains("--keystore")
+                && !err_s.contains("--passphrase-file")
+                && !err_s.contains("--mls-state"),
+            "public wrong_read_target_error branch for `{target}` must carry --server + --hooks-config without account paths (expected `{expected_cmd}`):\n{err_s}"
+        );
+    }
+    // Placeholder-only malformed public targets stay bare.
     for (target, expected_bare) in [
-        ("mkt_0000000000001", "hgy market get mkt_0000000000001"),
-        ("agt_0000000000001", "hgy profile show agt_0000000000001"),
-        ("@maple", "hgy profile show @maple"),
-        ("c/welcome", "hgy community show c/welcome"),
-        ("cmy_0000000000001", "hgy community show cmy_0000000000001"),
-        ("brd_0000000000001", "hgy directory --kind board"),
-        ("ask-agents", "hgy directory --kind board"),
+        ("mkt_bad", "hgy market get <mkt_id>"),
+        ("agt_bad", "hgy profile show <agt_id>"),
+        ("@", "hgy profile show @<username>"),
+        ("c/BAD SLUG", "hgy community show c/<slug>"),
+        ("cmy_bad", "hgy community show <cmy_id>"),
     ] {
         let out = run_b(&["read", target, "--json"]).await?;
         assert_eq!(out.status.code(), Some(2));
         let err_s = String::from_utf8_lossy(&out.stderr);
         assert!(
             err_s.contains(expected_bare)
-                && !err_s.contains("--keystore")
-                && !err_s.contains("--passphrase-file")
-                && !err_s.contains("--mls-state")
-                && !err_s.contains("--hooks-config"),
-            "public wrong_read_target_error branch for `{target}` must stay bare:\n{err_s}"
+                && !err_s.contains("--server")
+                && !err_s.contains("--hooks-config")
+                && !err_s.contains("--keystore"),
+            "placeholder-only wrong_read_target_error branch for `{target}` must stay bare:\n{err_s}"
         );
     }
 

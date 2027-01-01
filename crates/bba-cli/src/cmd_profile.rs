@@ -1243,9 +1243,7 @@ async fn cmd_profile_set_dm_policy(
     } else if !allow_agents.is_empty() {
         let mut ids = Vec::with_capacity(allow_agents.len());
         for raw in &allow_agents {
-            ids.push(crate::cmd_social::parse_strict_agent_id_with_username_hint(
-                raw,
-            )?);
+            ids.push(crate::cmd_social::parse_strict_agent_id_with_username_hint(opts, raw).await?);
         }
         ids.sort_unstable();
         ids.dedup();

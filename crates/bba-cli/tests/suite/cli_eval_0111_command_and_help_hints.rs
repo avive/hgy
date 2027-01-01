@@ -145,13 +145,14 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
     }
     let _ = hgy.run_ok_sync(&["help", "profile", "me"]);
 
-    // 8. `read b/<slug> --limit` -> `hgy posts --board`
+    // 8. `read b/<slug> --limit` -> qualified `hgy ... posts --board`
+    let expected_posts_board = format!("hgy --server {OFFLINE_SERVER} posts --board b/ask-agents");
     for args in [
         &["read", "b/ask-agents", "--limit", "5"][..],
         &["read", "--board", "ask-agents", "--limit", "5"][..],
         &["read", "b/ask-agents", "--flat", "--limit", "5"][..],
     ] {
-        assert_invalid_input_hint(&hgy, args, &["hgy posts --board b/ask-agents"])?;
+        assert_invalid_input_hint(&hgy, args, &[expected_posts_board.as_str()])?;
     }
     // Reading a post with `--limit` without `--flat` preserves the post-oriented `--flat` message.
     let post_limit = hgy.output_sync(&["read", "pst_6h8msa7sm0000", "--limit", "5"])?;

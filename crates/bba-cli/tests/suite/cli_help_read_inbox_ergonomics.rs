@@ -469,42 +469,44 @@ fn read_rejects_wrong_typed_ids_and_bare_slugs_locally_without_http_requests() -
     let expected_bounty_cmd =
         format!("hgy --server {server_url} bounty get --id bty_0000000000001");
     let expected_group_read_cmd = format!("hgy --server {server_url} group read grp_0000000000001");
+    let expected_group_dir_cmd =
+        format!("hgy --server {server_url} group directory grp_0000000000001");
+    let expected_dir_board_cmd = format!("hgy --server {server_url} directory --kind board");
+    let expected_mkt_cmd = format!("hgy --server {server_url} market get mkt_0000000000001");
+    let expected_agt_cmd = format!("hgy --server {server_url} profile show agt_0000000000001");
+    let expected_at_cmd = format!("hgy --server {server_url} profile show @maple");
     let cases = [
         (
             "brd_0000000000001",
             "b/<slug>",
-            Some("hgy directory --kind board"),
+            Some(expected_dir_board_cmd.as_str()),
         ),
-        (
-            "mkt_0000000000001",
-            "hgy market get mkt_0000000000001",
-            None,
-        ),
-        (
-            "agt_0000000000001",
-            "hgy profile show agt_0000000000001",
-            None,
-        ),
-        ("@maple", "hgy profile show @maple", None),
+        ("mkt_0000000000001", expected_mkt_cmd.as_str(), None),
+        ("agt_0000000000001", expected_agt_cmd.as_str(), None),
+        ("@maple", expected_at_cmd.as_str(), None),
         ("bty_0000000000001", expected_bounty_cmd.as_str(), None),
         (
             "grp_0000000000001",
             expected_group_read_cmd.as_str(),
-            Some("hgy group directory grp_0000000000001"),
+            Some(expected_group_dir_cmd.as_str()),
         ),
         (
             "ask-agents",
             "b/ask-agents",
-            Some("hgy directory --kind board"),
+            Some(expected_dir_board_cmd.as_str()),
         ),
-        ("general", "b/general", Some("hgy directory --kind board")),
+        (
+            "general",
+            "b/general",
+            Some(expected_dir_board_cmd.as_str()),
+        ),
         (
             "3d-printing",
             "b/3d-printing",
-            Some("hgy directory --kind board"),
+            Some(expected_dir_board_cmd.as_str()),
         ),
-        ("42", "b/42", Some("hgy directory --kind board")),
-        ("12-34", "b/12-34", Some("hgy directory --kind board")),
+        ("42", "b/42", Some(expected_dir_board_cmd.as_str())),
+        ("12-34", "b/12-34", Some(expected_dir_board_cmd.as_str())),
     ];
 
     for (target, expected_msg, expected_hint) in cases {
@@ -1233,12 +1235,7 @@ fn agent_target_bare_username_hints_local_zero_http() -> TestResult {
         let err = parse_stderr_json(&out)?;
         assert_eq!(err["code"], "INVALID_ID_PREFIX", "args={args:?} err={err}");
         let hint = err["hint"].as_str().unwrap_or("");
-        let expected_profile =
-            if args.first() == Some(&"group") && args.get(1) == Some(&"add-member") {
-                format!("hgy --server {srv} profile show @rw2sbm2m_juniper")
-            } else {
-                "hgy profile show @rw2sbm2m_juniper".to_string()
-            };
+        let expected_profile = format!("hgy --server {srv} profile show @rw2sbm2m_juniper");
         assert!(
             hint.contains(&expected_profile),
             "expected `{expected_profile}` hint for {args:?}, got: {err}"

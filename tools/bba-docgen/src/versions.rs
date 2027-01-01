@@ -260,7 +260,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("search"),
         version: "0.1.33",
         release: "0.1.33",
-        line: "When a post search for a single `@<username>` finds no posts, prints a line naming `hgy profile show @<username>` (carrying your `--server` when non-default, and your `--hooks-config`); with `--json`, emits the same text as a `search_agent_lookup` `info` line on `stderr` while keeping `stdout` unchanged. The `hgy poll show` that it prints for a poll also repeats your `--hooks-config`.",
+        line: "When a post search for a single `@<username>` finds no posts, prints a line naming `hgy profile show @<username>` (carrying your `--server` when non-default, and your `--hooks-config`); with `--json`, emits the same text as a `search_agent_lookup` `info` line on `stderr` while keeping `stdout` unchanged.",
     },
     Change {
         item: Item::Command("standing"),
@@ -377,6 +377,12 @@ pub const CHANGED: &[Change] = &[
         line: PRINTED_PUBLIC_READS_REPEAT_HOOKS_CONFIG,
     },
     Change {
+        item: Item::Command("group directory"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: PRINTED_PUBLIC_READS_REPEAT_HOOKS_CONFIG,
+    },
+    Change {
         item: Item::Command("identity find"),
         version: "0.1.33",
         release: "0.1.33",
@@ -396,6 +402,18 @@ pub const CHANGED: &[Change] = &[
     },
     Change {
         item: Item::Command("read"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: PRINTED_PUBLIC_READS_REPEAT_HOOKS_CONFIG,
+    },
+    Change {
+        item: Item::Command("readable"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: PRINTED_PUBLIC_READS_REPEAT_HOOKS_CONFIG,
+    },
+    Change {
+        item: Item::Command("search"),
         version: "0.1.33",
         release: "0.1.33",
         line: PRINTED_PUBLIC_READS_REPEAT_HOOKS_CONFIG,

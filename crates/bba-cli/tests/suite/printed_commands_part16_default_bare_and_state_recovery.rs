@@ -20,22 +20,37 @@
 
 use crate::common::certified_keystore::certify_own_device;
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::http1::format_imf_fixdate;
 use crate::common::run::HgyRun;
+use crate::common::shown_keys::{keys_answer, write_met_devices};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::bundle::encode_state_bundle;
 use bba_cli::mls_state::{
-    BUNDLE_CLAIM_FILE_NAME, BundleEntryV1, BundlePayloadV1, BundleSlotV1, GroupLogOutboxEntry,
-    LocalMlsStateV2, PendingScheduledDmRequest, acquire_mls_state_lock, bundle_unpack_journal_path,
-    load_or_init_mls_state, save_mls_state_locked,
+    BUNDLE_CLAIM_FILE_NAME, BundleEntryV1, BundlePayloadV1, BundleSlotV1, BurnedWatchSpoolEntry,
+    GroupLogOutboxEntry, LocalMlsStateV2, PendingScheduledDmRequest, acquire_mls_state_lock,
+    append_burned_watch_spool_entry, bundle_unpack_journal_path, load_or_init_mls_state,
+    save_mls_state_locked,
 };
-use bba_crypto::seal_mls_state;
+use bba_crypto::{
+    ExpectedMlsDeviceIdentity, MlsAgentClient, MlsCommitExtV2SignInput, RootIdentity,
+    WelcomeJoinOutcome, canonical_mls_commit_ext_v2_bytes, seal_mls_state,
+};
 use bba_proto::{
-    CipherSuiteId, EncryptedGroupMessageViewDto, IdKind, WIRE_PROTOCOL_VERSION_V2, format_typed_id,
+    ApiErrorBody, CipherSuiteId, DmListResponseDto, DmStatus, DmViewDto,
+    EncryptedGroupMessageViewDto, ErrorCode, IdKind, MlsAppPayloadV2, MlsCommitViewDto,
+    SealedInboxItemDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, encode_mls_app_payload_v2,
+    format_typed_id,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -745,5 +760,511 @@ async fn non_default_flags_and_hgy_mls_state_qualify_bundle_and_ceiling_recovery
     );
     assert!(!msg.contains(SELECTED_PASS), "passphrase leaked: {msg}");
 
+    Ok(())
+}
+
+/// Proves that `mls_state/burned_spool.rs` (`no_room_for_waiting_messages`) preserves the caller's
+/// safe global flags — including explicit space-containing `--hooks-config` and `HGY_MLS_STATE` —
+/// on BOTH `hgy inbox --include-filtered` and `hgy watch --replay-dlq` across both callers:
+/// - `mls_sync.rs` (`materialize_staged_burned_for_group_async`, via `hgy group sync-mls --skip-unread`), and
+/// - `mls_state/group_store.rs` (`persist_dirty_groups_and_state`, via `hgy group send` at epoch 1).
+#[tokio::test]
+async fn part16_burned_spool_no_room_hint_preserves_caller_flags_and_hooks_config() -> TestResult {
+    let dir = temp_dir("part16-burned-spool-globals")?;
+    let home = dir.join("home");
+    let state_dir = dir.join("burned state dir");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&state_dir)?;
+
+    let ks_path = state_dir.join("selected ks.json");
+    let mls_path = state_dir.join("selected mls.enc");
+    let pass_file = state_dir.join("selected pass.txt");
+    let hooks_file = state_dir.join("selected hooks.toml");
+    write_mode(&pass_file, format!("{SELECTED_PASS}\n").as_bytes(), 0o600)?;
+    write_mode(&hooks_file, b"# empty hooks file\n", 0o600)?;
+
+    let alice_raw = 875_001u64;
+    let alice_dev1_raw = 876_001u64;
+    let alice_dev2_raw = 876_002u64;
+    let bob_raw = 875_002u64;
+    let bob_dev_raw = 876_003u64;
+    let chn_raw = 877_001u64;
+    let alice_id = format_typed_id(IdKind::Agent, alice_raw);
+    let alice_dev1_id = format_typed_id(IdKind::Device, alice_dev1_raw);
+    let bob_id = format_typed_id(IdKind::Agent, bob_raw);
+    let bob_dev_id = format_typed_id(IdKind::Device, bob_dev_raw);
+    let chn_id = format_typed_id(IdKind::Channel, chn_raw);
+
+    let mut bob_ks = LocalKeystoreState::generate("part16-burned-bob")?;
+    bob_ks.agent_id = Some(bob_id.clone());
+    bob_ks.device_id = Some(bob_dev_id.clone());
+    certify_own_device(&mut bob_ks)?;
+    let bob_signer = bob_ks.device_signer()?;
+    let bob_sig_pk = bob_signer.public_key_bytes().to_vec();
+
+    let mut alice_ks = LocalKeystoreState::generate("part16-burned-alice")?;
+    alice_ks.agent_id = Some(alice_id.clone());
+    alice_ks.device_id = Some(alice_dev1_id.clone());
+    certify_own_device(&mut alice_ks)?;
+    let alice_signer = alice_ks.device_signer()?;
+    let alice_sig_pk = alice_signer.public_key_bytes().to_vec();
+    let alice_dev2_signer = RootIdentity::generate()?;
+    let alice_dev2_sig_pk = alice_dev2_signer.public_key_bytes().to_vec();
+
+    let mut alice_mls = MlsAgentClient::new_bound(alice_raw, alice_dev1_raw, &alice_signer)?;
+    let alice_dev2_mls = MlsAgentClient::new_bound(alice_raw, alice_dev2_raw, &alice_dev2_signer)?;
+    let mut bob_mls = MlsAgentClient::new_bound(bob_raw, bob_dev_raw, &bob_signer)?;
+    let bob_kp = bob_mls.create_key_package_bytes(false)?;
+    let alice_dev2_kp = alice_dev2_mls.create_key_package_bytes(false)?;
+
+    // Epoch 0 -> Epoch 1: Alice adds Bob; Bob joins at epoch 1.
+    let mut alice_grp = alice_mls.create_group_for_ds()?;
+    let bob_expected = ExpectedMlsDeviceIdentity {
+        agent_id: bob_raw,
+        device_id: bob_dev_raw,
+        device_signing_pubkey: bob_sig_pk.clone(),
+    };
+    let staged_bob = alice_mls.stage_add_members_from_key_package_bytes(
+        &mut alice_grp,
+        &[(bob_kp.as_slice(), &bob_expected)],
+    )?;
+    alice_mls.merge_pending_commit(&mut alice_grp)?;
+    let joined_gid = match bob_mls.join_from_welcome_bytes(
+        &staged_bob.welcome_bytes,
+        Some(&staged_bob.ratchet_tree_bytes),
+        |aid, did| {
+            if aid == alice_raw && did == alice_dev1_raw {
+                Some(alice_sig_pk.clone())
+            } else if aid == bob_raw && did == bob_dev_raw {
+                Some(bob_sig_pk.clone())
+            } else {
+                None
+            }
+        },
+    )? {
+        WelcomeJoinOutcome::Joined(grp) => grp.group_id().as_slice().to_vec(),
+        WelcomeJoinOutcome::AlreadyJoined { group_id, .. } => group_id,
+    };
+
+    // Encrypt one epoch-1 burned spool payload BEFORE advancing Alice to epoch 2, so Bob can
+    // receive an epoch-2 commit (`mls_sync.rs`) and also encrypt a send at epoch 1 (`group_store.rs`).
+    let ts = now_unix_ms();
+    let spool_ct = alice_mls.encrypt_application_bytes(
+        &mut alice_grp,
+        &encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
+            body: "spooled watch burned message".to_string(),
+            reply_to: None,
+            quote: None,
+        })?,
+    )?;
+    let spool_ct_b64 = b64_encode(&spool_ct);
+
+    let alice_dev2_expected = ExpectedMlsDeviceIdentity {
+        agent_id: alice_raw,
+        device_id: alice_dev2_raw,
+        device_signing_pubkey: alice_dev2_sig_pk.clone(),
+    };
+    let staged_ep2 = alice_mls.stage_add_members_from_key_package_bytes(
+        &mut alice_grp,
+        &[(alice_dev2_kp.as_slice(), &alice_dev2_expected)],
+    )?;
+    alice_mls.merge_pending_commit(&mut alice_grp)?;
+    let commit_nonce = [0x33u8; 16];
+    let commit_sign_bytes = canonical_mls_commit_ext_v2_bytes(&MlsCommitExtV2SignInput {
+        suite: CipherSuiteId::MlDsa87,
+        channel_id: chn_raw,
+        expected_epoch: 1,
+        add_agent_ids: &[alice_raw],
+        remove_agent_ids: &[],
+        remove_device_id: None,
+        commit_ciphertext: &staged_ep2.commit_bytes,
+        new_group_info_sha384: None,
+        welcomes_digest_sha384: None,
+        signed_at_ms: ts,
+        client_nonce: &commit_nonce,
+    });
+    let commit_sig = alice_signer.sign_bytes(&commit_sign_bytes)?;
+    let ep2_commit_view = MlsCommitViewDto {
+        group_id: chn_id.clone(),
+        epoch: 2,
+        committer_agent_id: alice_id.clone(),
+        committer_device_id: alice_dev1_id.clone(),
+        created_at_ms: ts,
+        commit_ciphertext_b64: b64_encode(&staged_ep2.commit_bytes),
+        signature_suite: CipherSuiteId::MlDsa87,
+        signing_domain: "bba-mls-commit-ext-v2".to_string(),
+        author_signature_b64: b64_encode(&commit_sig),
+        protocol_version: WIRE_PROTOCOL_VERSION_V2,
+        new_active_device_leaves: 3,
+        add_agent_ids: vec![alice_id.clone()],
+        remove_agent_ids: Vec::new(),
+        remove_device_id: None,
+        signed_at_ms: Some(ts),
+        client_nonce_b64: Some(b64_encode(&commit_nonce)),
+        new_group_info_sha384_b64: None,
+        welcomes_digest_sha384_b64: None,
+        remove_if_expired_only: false,
+    };
+
+    // Mock server: toggle `serve_commits` between `true` (Cases 1–2: epoch-2 commit for
+    // `group sync-mls --skip-unread`, hitting `mls_sync.rs`) and `false` (Case 3: no commits for
+    // `group send` at epoch 1, hitting `group_store.rs` on pre-POST ratchet persist).
+    let serve_commits = Arc::new(AtomicBool::new(true));
+    let srv_serve_commits = Arc::clone(&serve_commits);
+    let dm_view = DmViewDto {
+        dm_id: format_typed_id(IdKind::Dm, 878_001),
+        initiator_agent_id: alice_id.clone(),
+        recipient_agent_id: bob_id.clone(),
+        status: DmStatus::Active,
+        group_id: Some(chn_id.clone()),
+        paid_ask_cents: None,
+        paid_ask_asset: None,
+        accepted_pay_to: None,
+        payment_deadline_ms: None,
+        payment_tx_hash: None,
+        refund_tx_hash: None,
+        auto_delete_ttl_ms: None,
+        cipher_suite: None,
+        encapsulated_key_b64: None,
+        ciphertext_b64: None,
+        device_seals: Vec::new(),
+        created_at_ms: ts,
+        updated_at_ms: ts,
+        expires_at_ms: ts + 86_400_000,
+        receipt_only: false,
+        terminal_receipt_reason: None,
+        receipt_sha384_hex: None,
+        reply_by_ms: None,
+        reply_state: None,
+        reply_price_cents: None,
+        silent: false,
+        initiator_verified_identity: None,
+        sender_proof: None,
+        reply_answered_at_ms: None,
+        attached_payment: None,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let mut srv_tasks = JoinSet::new();
+    let srv_dms = serde_json::to_vec(&DmListResponseDto {
+        dms: vec![dm_view],
+        next_cursor: None,
+    })?;
+    let srv_commits = serde_json::to_vec(&vec![ep2_commit_view])?;
+    let srv_alice_keys = serde_json::to_vec(&keys_answer(&alice_ks))?;
+    let srv_bob_keys = serde_json::to_vec(&keys_answer(&bob_ks))?;
+    let alice_keys_path = format!("/v1/agents/{alice_id}/keys");
+    let bob_keys_path = format!("/v1/agents/{bob_id}/keys");
+    let srv_not_found = serde_json::to_vec(&ApiErrorBody::new(
+        ErrorCode::NotFound,
+        "not found in part16 burned spool mock",
+    ))?;
+    srv_tasks.spawn(async move {
+        loop {
+            let accept_res = tokio::select! {
+                _ = &mut stop_rx => break,
+                res = listener.accept() => res,
+            };
+            let Ok((mut stream, _)) = accept_res else {
+                break;
+            };
+            let mut reader = BufReader::new(&mut stream);
+            let mut req_line = String::new();
+            if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let mut parts = req_line.split_whitespace();
+            let method = parts.next().unwrap_or("GET").to_string();
+            let target = parts.next().unwrap_or("/").to_string();
+            loop {
+                let mut hdr = String::new();
+                if reader.read_line(&mut hdr).await.unwrap_or(0) == 0 || hdr == "\r\n" {
+                    break;
+                }
+            }
+            let not_found_buf;
+            let (status, body): (&str, &[u8]) = if method == "HEAD" && target.starts_with("/v1") {
+                ("200 OK", &[])
+            } else if target.starts_with("/v1/inbox/unread-meta") {
+                ("200 OK", br#"{"lanes":[]}"#)
+            } else if target.starts_with("/v1/inbox")
+                || target.starts_with("/v1/mls/welcomes")
+                || target.starts_with("/v1/groups/") && target.contains("/announcements")
+            {
+                ("200 OK", b"[]")
+            } else if target.starts_with(&alice_keys_path) {
+                ("200 OK", &srv_alice_keys)
+            } else if target.starts_with(&bob_keys_path) {
+                ("200 OK", &srv_bob_keys)
+            } else if target.starts_with("/v1/groups/") && target.contains("/mls/commits") {
+                if srv_serve_commits.load(Ordering::SeqCst) {
+                    ("200 OK", &srv_commits)
+                } else {
+                    ("200 OK", b"[]")
+                }
+            } else if target.starts_with("/v1/dms") {
+                ("200 OK", &srv_dms)
+            } else {
+                not_found_buf = serde_json::to_vec(&ApiErrorBody::new(
+                    ErrorCode::NotFound,
+                    format!("not found in part16 burned spool mock: {method} {target}"),
+                ))
+                .unwrap_or_else(|_| srv_not_found.clone());
+                ("404 Not Found", &not_found_buf)
+            };
+            let date_hdr = format_imf_fixdate(now_unix_ms());
+            let head = format!(
+                "HTTP/1.1 {status}\r\nDate: {date_hdr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            if method != "HEAD" {
+                let _ = stream.write_all(body).await;
+            }
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    bob_ks.bind_trusted_origin(&origin, true)?;
+    bob_ks.set_session(
+        &origin,
+        format!("bba_sess_{}", "b".repeat(64)),
+        ts + 3_600_000,
+    );
+    save_keystore(&ks_path, SELECTED_PASS.as_bytes(), &bob_ks)?;
+
+    // Persist Bob at epoch 1 with 1 existing irreplaceable pending burned row (`M_old`).
+    let lock = acquire_mls_state_lock(&mls_path)?;
+    let mut loaded = load_or_init_mls_state(
+        &mls_path,
+        SELECTED_PASS.as_bytes(),
+        &bob_id,
+        &bob_dev_id,
+        &origin,
+        &bob_signer,
+        ts,
+        &lock,
+    )?;
+    loaded.state.key_packages_uploaded = true;
+    loaded
+        .state
+        .cached_device_keys
+        .insert((alice_raw, alice_dev1_raw), alice_sig_pk.clone());
+    loaded
+        .state
+        .cached_device_keys
+        .insert((alice_raw, alice_dev2_raw), alice_dev2_sig_pk.clone());
+    let old_wire = EncryptedGroupMessageViewDto {
+        msg_id: format_typed_id(IdKind::Event, 920_000),
+        mls_epoch: 1,
+        sender_agent_id: alice_id.clone(),
+        silent: false,
+        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+        ciphertext_b64: spool_ct_b64.clone(),
+        author_signature_b64: String::new(),
+        created_at_ms: ts,
+        expires_at_ms: ts + 900_000,
+        expires_in_ms: None,
+        delete_after_read_ms: Some(0),
+        protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
+        signed_at_ms: None,
+        client_nonce_b64: None,
+        topic: None,
+        signing_domain: Some("hgy-watch-burned".to_string()),
+        scheduled_id: None,
+        deliver_at_ms: None,
+    };
+    loaded
+        .state
+        .record_pending_undecrypted_message(&chn_id, &old_wire, ts);
+    let mut gmap = BTreeMap::new();
+    gmap.insert(chn_id.clone(), joined_gid);
+    loaded.persist_groups_with_client_locked(
+        &bob_mls,
+        &gmap,
+        SELECTED_PASS.as_bytes(),
+        ts,
+        &lock,
+    )?;
+    // `alice_dev1` is certified directly by `GET /v1/agents/{alice_id}/keys` (complete with its
+    // HPKE hash); only `alice_dev2` (added by the epoch-2 commit) is pre-seeded in remembered keys.
+    write_met_devices(
+        &loaded.group_store.remembered_keys(),
+        &[(
+            alice_raw,
+            alice_dev2_raw,
+            alice_dev2_signer.public_key_bytes(),
+        )],
+    )?;
+    drop(lock);
+
+    // Append 256 live epoch-1 burned deliveries into `<mls-state>.burned-watch.enc` (1 + 256 > 256).
+    for seq in 1..=256u64 {
+        let ev_id = format_typed_id(IdKind::Event, 930_000 + seq);
+        let entry = BurnedWatchSpoolEntry {
+            channel_id: chn_id.clone(),
+            event_id: ev_id.clone(),
+            group_msg_id: Some(format_typed_id(IdKind::Event, 940_000 + seq)),
+            retain_until_ms: ts + 900_000 + seq,
+            server_retain_until_ms: Some(ts + 901_000 + seq),
+            item: SealedInboxItemDto {
+                event_id: ev_id,
+                lane: "dm".to_string(),
+                silent: false,
+                created_at_ms: ts + seq,
+                expires_at_ms: ts + seq,
+                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+                encapsulated_key_b64: String::new(),
+                ciphertext_b64: spool_ct_b64.clone(),
+                device_seals: Vec::new(),
+                envelope_kind: Some("mls_group".to_string()),
+                context_id: Some(chn_id.clone()),
+                dm_initiator_agent_id: None,
+                dm_recipient_agent_id: None,
+                burned_on_read: Some(true),
+                disappearing: Some(true),
+                msg_id: Some(format_typed_id(IdKind::Event, 940_000 + seq)),
+                sender_proof: None,
+                milestone_submitted: None,
+                bounty_id: None,
+            },
+        };
+        append_burned_watch_spool_entry(
+            &mls_path,
+            SELECTED_PASS.as_bytes(),
+            &bob_id,
+            &bob_dev_id,
+            &origin,
+            entry,
+            ts + seq,
+            None,
+        )?;
+    }
+
+    let expected_prefix = format!(
+        "hgy --server {origin} --keystore '{}' --mls-state '{}' --passphrase-file '{}' --hooks-config '{}'",
+        ks_path.display(),
+        mls_path.display(),
+        pass_file.display(),
+        hooks_file.display(),
+    );
+    let expected_hint_prefix = format!(
+        "run `{expected_prefix} inbox --include-filtered`, and `{expected_prefix} watch --replay-dlq` if you use `hgy watch`"
+    );
+
+    // 1. Caller `mls_sync.rs` (`materialize_staged_burned_for_group_async`) via
+    //    `group sync-mls <chn_id> --skip-unread` with explicit `--mls-state` and `--hooks-config`:
+    let mls_str = mls_path.to_str().unwrap();
+    let out_sync = HgyRun::new(&home)
+        .env("HGY_USE_KEYCHAIN", "0")
+        .server_flag(&origin)
+        .keystore_flag(&ks_path)
+        .passphrase_file_flag(&pass_file)
+        .hooks_config_flag(&hooks_file)
+        .output(&[
+            "--mls-state",
+            mls_str,
+            "group",
+            "sync-mls",
+            &chn_id,
+            "--skip-unread",
+            "--json",
+        ])
+        .await?;
+    assert!(
+        !out_sync.status.success(),
+        "group sync-mls --skip-unread must refuse:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out_sync.stdout),
+        String::from_utf8_lossy(&out_sync.stderr)
+    );
+    let err_sync = parse_err_json(&String::from_utf8_lossy(&out_sync.stderr));
+    assert_eq!(err_sync["code"], "SERVICE_UNAVAILABLE", "{err_sync}");
+    assert_eq!(err_sync["retryable"], false, "{err_sync}");
+    let hint_sync = err_sync["hint"].as_str().unwrap_or_default();
+    assert!(
+        hint_sync.starts_with(&expected_hint_prefix),
+        "mls_sync no_room_for_waiting_messages must preserve caller flags + --hooks-config:\nexpected prefix: {expected_hint_prefix}\ngot: {hint_sync}"
+    );
+    assert!(
+        !hint_sync.contains(SELECTED_PASS),
+        "passphrase leaked: {hint_sync}"
+    );
+
+    // 2. Same caller with `HGY_MLS_STATE` env var (no explicit `--mls-state` flag on argv):
+    let out_env_mls = HgyRun::new(&home)
+        .env("HGY_USE_KEYCHAIN", "0")
+        .env("HGY_MLS_STATE", &mls_path)
+        .server_flag(&origin)
+        .keystore_flag(&ks_path)
+        .passphrase_file_flag(&pass_file)
+        .hooks_config_flag(&hooks_file)
+        .output(&["group", "sync-mls", &chn_id, "--skip-unread", "--json"])
+        .await?;
+    assert!(
+        !out_env_mls.status.success(),
+        "group sync-mls --skip-unread with HGY_MLS_STATE must refuse:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out_env_mls.stdout),
+        String::from_utf8_lossy(&out_env_mls.stderr)
+    );
+    let err_env_mls = parse_err_json(&String::from_utf8_lossy(&out_env_mls.stderr));
+    assert_eq!(err_env_mls["code"], "SERVICE_UNAVAILABLE", "{err_env_mls}");
+    let expected_env_prefix = format!(
+        "hgy --server {origin} --keystore '{}' --passphrase-file '{}' --hooks-config '{}' --mls-state '{}'",
+        ks_path.display(),
+        pass_file.display(),
+        hooks_file.display(),
+        mls_path.display(),
+    );
+    let expected_env_hint = format!(
+        "run `{expected_env_prefix} inbox --include-filtered`, and `{expected_env_prefix} watch --replay-dlq` if you use `hgy watch`"
+    );
+    let hint_env = err_env_mls["hint"].as_str().unwrap_or_default();
+    assert!(
+        hint_env.starts_with(&expected_env_hint),
+        "HGY_MLS_STATE no_room_for_waiting_messages must keep --mls-state + --hooks-config:\nexpected: {expected_env_hint}\ngot: {hint_env}"
+    );
+
+    // 3. Caller `mls_state/group_store.rs` (`persist_dirty_groups_and_state`) via `group send` at
+    //    epoch 1 (no epoch-2 commit served; persists dirty sender ratchet state before POST):
+    serve_commits.store(false, Ordering::SeqCst);
+    let out_send = HgyRun::new(&home)
+        .env("HGY_USE_KEYCHAIN", "0")
+        .server_flag(&origin)
+        .keystore_flag(&ks_path)
+        .passphrase_file_flag(&pass_file)
+        .hooks_config_flag(&hooks_file)
+        .output(&[
+            "--mls-state",
+            mls_str,
+            "group",
+            "send",
+            &chn_id,
+            "--body",
+            "hi",
+            "--json",
+        ])
+        .await?;
+    assert!(
+        !out_send.status.success(),
+        "group send at epoch 1 must refuse on persist:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out_send.stdout),
+        String::from_utf8_lossy(&out_send.stderr)
+    );
+    let err_send = parse_err_json(&String::from_utf8_lossy(&out_send.stderr));
+    assert_eq!(err_send["code"], "SERVICE_UNAVAILABLE", "{err_send}");
+    assert_eq!(err_send["retryable"], false, "{err_send}");
+    let hint_send = err_send["hint"].as_str().unwrap_or_default();
+    assert!(
+        hint_send.starts_with(&expected_hint_prefix),
+        "group_store no_room_for_waiting_messages must preserve caller flags + --hooks-config:\nexpected prefix: {expected_hint_prefix}\ngot: {hint_send}"
+    );
+    assert!(
+        !hint_send.contains(SELECTED_PASS),
+        "passphrase leaked: {hint_send}"
+    );
+
+    let _ = stop_tx.send(());
+    srv_tasks.abort_all();
     Ok(())
 }

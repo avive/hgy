@@ -1395,7 +1395,7 @@ async fn cmd_stream_post(
     };
     // Validate outbound typed IDs (`--reply-to`, quote IDs/author, `--notify`), Stage-0 text, and
     // local DLP BEFORE resolving stream metadata over the network.
-    let _ = crate::mls_chat::prepare_validated_mls_send_args(&send_args)?;
+    let _ = crate::mls_chat::prepare_validated_mls_send_args(opts, &send_args).await?;
 
     let view = resolve_stream_view(opts, target.as_deref(), LocalState::MayBeMade).await?;
     // Enforce `to_followers` stream role rules client-side before stepping the MLS sender ratchet:

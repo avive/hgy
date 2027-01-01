@@ -1103,7 +1103,9 @@ fn eval_0110_low_unknown_command_and_argument_hints() -> TestResult {
         );
     }
 
-    // bare `hgy community` -> subcommands list + `hgy community --help` + `hgy directory --kind community`.
+    // bare `hgy community` -> subcommands list + `hgy community --help` + qualified `directory --kind community`.
+    let expected_dir_community =
+        format!("hgy --server {OFFLINE_SERVER} directory --kind community");
     for argv in [&["community"][..], &["community", "--json"][..]] {
         let out = run_hgy(&home, argv)?;
         assert_eq!(out.status.code(), Some(2), "{argv:?}");
@@ -1114,8 +1116,9 @@ fn eval_0110_low_unknown_command_and_argument_hints() -> TestResult {
             hint.contains("create")
                 && hint.contains("memberships")
                 && hint.contains("hgy community --help")
-                && hint.contains("hgy directory --kind community"),
-            "{argv:?} must list community subcommands and hint `hgy directory --kind community`: {err}"
+                && hint.contains(&expected_dir_community)
+                && !hint.contains("--keystore"),
+            "{argv:?} must list community subcommands and hint `{expected_dir_community}`: {err}"
         );
     }
 

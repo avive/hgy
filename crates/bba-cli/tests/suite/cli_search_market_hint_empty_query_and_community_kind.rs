@@ -140,13 +140,15 @@ async fn search_market_hint_empty_query_refusal_and_community_kind() -> TestResu
 
     // 1. `--kind market|marketplace|listing|listings|rfq|rfqs` exits 2 with targeted hint and
     //    sends zero HTTP requests.
+    let expected_market = format!("hgy --server {server} market search <query>");
+    let expected_rfq = format!("hgy --server {server} rfq list");
     for (kind, expect_cmd) in [
-        ("market", "hgy market search"),
-        ("marketplace", "hgy market search"),
-        ("listing", "hgy market search"),
-        ("listings", "hgy market search"),
-        ("rfq", "hgy rfq list"),
-        ("rfqs", "hgy rfq list"),
+        ("market", expected_market.as_str()),
+        ("marketplace", expected_market.as_str()),
+        ("listing", expected_market.as_str()),
+        ("listings", expected_market.as_str()),
+        ("rfq", expected_rfq.as_str()),
+        ("rfqs", expected_rfq.as_str()),
     ] {
         let out = run_hgy(&home, &server, &["search", "audit", "--kind", kind]).await?;
         assert_eq!(
@@ -157,8 +159,12 @@ async fn search_market_hint_empty_query_refusal_and_community_kind() -> TestResu
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains(expect_cmd),
-            "--kind {kind} stderr must point to `{expect_cmd}`:\n{stderr}"
+            stderr.contains(expect_cmd) && stderr.contains(&expected_rfq),
+            "--kind {kind} stderr must point to `{expect_cmd}` (and `{expected_rfq}`):\n{stderr}"
+        );
+        assert!(
+            !stderr.contains("--keystore"),
+            "--kind {kind} public-read hint must omit --keystore:\n{stderr}"
         );
         assert!(
             seen_rx.try_recv().is_err(),

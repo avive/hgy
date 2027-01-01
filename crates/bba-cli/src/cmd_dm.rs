@@ -2160,7 +2160,9 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             extra_fields: extra_fields.map(|f| f.entries).unwrap_or_default(),
             payment_commitment,
         };
-        let _ = crate::mls_chat::prepare_validated_mls_send_v3_args(&send_args, extras.clone())?;
+        let _ =
+            crate::mls_chat::prepare_validated_mls_send_v3_args(opts, &send_args, extras.clone())
+                .await?;
         let target = resolve_active_dm_target(opts, &dm_id).await?;
         return crate::mls_chat::run_mls_send_v3(opts, &target, &send_args, extras).await;
     }
@@ -2178,8 +2180,12 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 extra_fields: extra_fields.map(|f| f.entries).unwrap_or_default(),
                 payment_commitment,
             };
-            let _ =
-                crate::mls_chat::prepare_validated_mls_send_v3_args(&send_args, extras.clone())?;
+            let _ = crate::mls_chat::prepare_validated_mls_send_v3_args(
+                opts,
+                &send_args,
+                extras.clone(),
+            )
+            .await?;
             let target = resolve_active_dm_target(opts, &raw_target).await?;
             crate::mls_chat::run_mls_send_v3(opts, &target, &send_args, extras).await
         }
@@ -2265,7 +2271,7 @@ async fn cmd_dm_send_to_agent_target(
     let parsed_target = parse_dm_send_agent_target(opts, raw_target, lookup_err).await?;
 
     // 2. Validate outbound flags, body Stage-0, and DLP locally BEFORE any network call.
-    let _ = crate::mls_chat::prepare_validated_mls_send_args(&send_args)?;
+    let _ = crate::mls_chat::prepare_validated_mls_send_args(opts, &send_args).await?;
     let _ = sanitize_pure_text(&send_args.body)?;
 
     // 3. Load keystore, check trusted origin, refuse self-DM locally when identifiable, and

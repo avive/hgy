@@ -1613,16 +1613,28 @@ pub(crate) fn import_live_burned_inbox_recovery_for_epoch_within_caps(
 /// device and have no room among the messages it keeps. The commands in the hint free the room: the
 /// inbox prints what `hgy inbox` fetched, and the replay hands over what `hgy watch` kept, which the
 /// inbox never shows.
-pub(crate) fn no_room_for_waiting_messages(group_id: &str) -> MlsStateError {
+pub(crate) fn no_room_for_waiting_messages(
+    group_id: &str,
+    mls_state_path: &Path,
+    recovery_globals: Option<&super::StateRecoveryGlobals>,
+) -> MlsStateError {
+    super::io::warn_recovery_if_omitted(recovery_globals, mls_state_path);
+    let inbox_cmd = super::io::format_recovery_cmd(
+        recovery_globals,
+        mls_state_path,
+        "inbox --include-filtered",
+    );
+    let replay_cmd =
+        super::io::format_recovery_cmd(recovery_globals, mls_state_path, "watch --replay-dlq");
     MlsStateError::new(
         ErrorCode::ServiceUnavailable,
         format!(
             "group {group_id} stays at its current keys: messages that hg has already deleted wait on this device, and there is no room to save them before the change"
         ),
     )
-    .with_hint(
-        "run `hgy inbox --include-filtered`, and `hgy watch --replay-dlq` if you use `hgy watch`, then run this command again; the waiting messages expire within 15 minutes, and then it works without that",
-    )
+    .with_hint(format!(
+        "run `{inbox_cmd}`, and `{replay_cmd}` if you use `hgy watch`, then run this command again; the waiting messages expire within 15 minutes, and then it works without that"
+    ))
     .with_retryable(false)
 }
 

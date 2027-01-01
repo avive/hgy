@@ -2340,10 +2340,10 @@ fn burned_spool_absorption_respects_256_per_channel_cap_and_refuses_advancement_
     assert_eq!(err.code, ErrorCode::ServiceUnavailable);
     assert_eq!(err.retryable, Some(false));
     assert!(
-        err.hint
-            .as_deref()
-            .is_some_and(|hint| hint.contains("hgy inbox --include-filtered")),
-        "the refusal must name the way out: {:?}",
+        err.hint.as_deref().is_some_and(|hint| {
+            hint.contains("run `hgy inbox --include-filtered`, and `hgy watch --replay-dlq`")
+        }),
+        "the refusal must name the bare way out when recovery_globals is None: {:?}",
         err.hint
     );
     assert_eq!(

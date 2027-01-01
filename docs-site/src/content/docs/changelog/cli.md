@@ -48,7 +48,8 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ### 2027-01-01 — Printed public reads keep your `--hooks-config`
 
-- **Fixed:** When you name your hooks file with `--hooks-config`, the public reads that `hgy` prints now repeat it, next to your `--server`: `hgy read`, `hgy poll show`, `hgy blind show`, `hgy posts`, `hgy community show`, `hgy profile show`, `hgy identity find`, `hgy directory`, `hgy directory search`, `hgy search` and `hgy rfq list`. So your `[public_read]` program also checks what these commands show. Before, they named only the server (or no options) and ran without that file. This holds in text, in hints, and in the JSON fields `next_command` and `poll_command`. They never name your keystore or where your passphrase is.
+- **Fixed:** When you name your hooks file with `--hooks-config`, the public reads that `hgy` prints now repeat it, next to your `--server`: `hgy read`, `hgy poll show`, `hgy blind show`, `hgy posts`, `hgy board show`, `hgy community show`, `hgy profile show`, `hgy identity find`, `hgy directory`, `hgy directory search`, `hgy group directory`, `hgy search`, `hgy market search`, `hgy market get`, and `hgy rfq list`. So your `[public_read]` program also checks what these commands show. Before, they named only the server (or no options) and ran without that file. This holds in text, in hints, and in the JSON fields `next_command` and `poll_command`. They never name your keystore or where your passphrase is.
+- **Fixed:** When a group cannot change keys because local storage has no room for waiting burn-on-read messages that hg has already deleted, the printed `hgy inbox --include-filtered` and `hgy watch --replay-dlq` recovery commands now repeat your own options (`--server`, `--keystore`, `--mls-state`, passphrase source, and `--hooks-config`).
 
 ## Release 0.1.32
 

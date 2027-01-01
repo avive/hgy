@@ -3921,7 +3921,11 @@ impl MlsGroupStore {
                         state.pending_undecrypted_messages = prev_pending;
                         state.pending_forward_distance_msg_ids = prev_fd;
                     }
-                    return Err(super::burned_spool::no_room_for_waiting_messages(canon));
+                    return Err(super::burned_spool::no_room_for_waiting_messages(
+                        canon,
+                        &self.mls_state_path,
+                        self.recovery_globals.as_deref(),
+                    ));
                 }
                 if !super::burned_spool::has_ciphertext_only_staged_burned_for_channel(
                     state, canon, now_ms,

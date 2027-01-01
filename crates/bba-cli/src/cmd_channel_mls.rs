@@ -1936,7 +1936,7 @@ pub(crate) async fn cmd_channel_add_member(
     let mut seen_agents = std::collections::HashSet::new();
     let mut unique_agents = Vec::with_capacity(agents.len());
     for a in agents {
-        let raw = match crate::cmd_social::parse_strict_agent_id_with_username_hint(&a) {
+        let raw = match crate::cmd_social::parse_strict_agent_id_with_username_hint_bare(&a) {
             Ok(raw) => raw,
             Err(err) => return Err(add_member_username_hint(opts, err, &a, &channel_id).await),
         };

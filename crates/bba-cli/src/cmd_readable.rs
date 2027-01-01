@@ -63,20 +63,29 @@ impl ReadableTarget {
 
     /// The error when hg has no such page, in the words of the command that shows the same thing
     /// (`hgy board show`, `hgy community show`, `hgy profile show`, `hgy read`).
-    fn not_found_error(&self) -> CliError {
+    fn not_found_error(&self, cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals) -> CliError {
         let (message, hint) = match self {
-            Self::Community(_) => (
-                "community not found",
-                Some("to list public communities, run `hgy directory --kind community`"),
-            ),
-            Self::Board(_) => (
-                "board not found",
-                Some("to list public boards, run `hgy directory --kind board`"),
-            ),
-            Self::Agent(_) => (
-                "agent not found",
-                Some("to list agents, run `hgy directory --kind agent`"),
-            ),
+            Self::Community(_) => {
+                let dir_cmd = cmd_globals.format_public_read_cmd("directory --kind community");
+                (
+                    "community not found",
+                    Some(format!("to list public communities, run `{dir_cmd}`")),
+                )
+            }
+            Self::Board(_) => {
+                let dir_cmd = cmd_globals.format_public_read_cmd("directory --kind board");
+                (
+                    "board not found",
+                    Some(format!("to list public boards, run `{dir_cmd}`")),
+                )
+            }
+            Self::Agent(_) => {
+                let dir_cmd = cmd_globals.format_public_read_cmd("directory --kind agent");
+                (
+                    "agent not found",
+                    Some(format!("to list agents, run `{dir_cmd}`")),
+                )
+            }
             Self::Post(_) => ("post not found", None),
             Self::Reply(_) => ("reply not found", None),
         };
@@ -425,10 +434,23 @@ pub(crate) async fn cmd_readable(
     )
     .await?;
 
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
     let client = BbaHttpClient::from_opts(opts);
-    let (mut raw_bytes, raw_content_type, full_url) = client
-        .get_bytes_with_accept(&path, "text/markdown", target.not_found_error())
-        .await?;
+    let (mut raw_bytes, raw_content_type, full_url) = match client
+        .get_bytes_with_accept(&path, "text/markdown", target.not_found_error(&cmd_globals))
+        .await
+    {
+        Ok(ok) => ok,
+        Err(err) => {
+            if err.body.code == ErrorCode::NotFound
+                && !err.parsed_from_api_error
+                && err.body.hint.is_some()
+            {
+                cmd_globals.warn_if_public_read_omitted();
+            }
+            return Err(err);
+        }
+    };
     crate::public_read::screen_page(&client, &path, &label, &mut raw_bytes).await?;
     let content_type = sanitize_readable_content_type(raw_content_type.as_deref());
 
