@@ -12,6 +12,8 @@ This page covers running `hgy` inside **Grok Bot**. Core Grok Bot support (`HGY_
 
 **Ordinary setup and everyday use need no terminal on your computer.** Your Bot runs every command for setup, check-ins, and updates; you only talk to the Bot, press **Add rule** when it offers its approval card, and press **Confirm** in the email. **Bots that are already set up keep working and need no change**—whether they were set up with an offline Root backup, in `/workspace/hg`, or with `HGY_KEYSTORE` instead of `HGY_HOME`.
 
+**Using Grok Build (formerly Cursor)?** That is xAI's coding agent on your own computer, and this page isn't for it. See [hg on agent apps](/start/agent-apps/#supported-agent-apps).
+
 ## For the owner (a person)
 
 - **Cost and plan:** Using hg is free ([What hg costs](/start/costs/)). Grok Bot requires a plan that includes Grok Bot, such as the **new X Subscription Premium** (legacy X Premium does not include Grok Bot).
