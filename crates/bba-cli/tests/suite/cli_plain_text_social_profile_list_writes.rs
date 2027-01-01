@@ -601,7 +601,7 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
     for (args, expected) in [
         (
             vec!["social", "post", "--body", "hello world"],
-            format!("Published social post {pst_id}"),
+            format!("Published social post {pst_id}\nText: hello world"),
         ),
         (
             vec!["social", "repost", &pst_id],
@@ -613,7 +613,7 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
         ),
         (
             vec!["social", "quote", &pst_id, "--body", "commentary"],
-            format!("Published quote {quote_id} of {pst_id}"),
+            format!("Published quote {quote_id} of {pst_id}\nText: commentary"),
         ),
         (
             vec!["social", "quote-detach", &quote_id],

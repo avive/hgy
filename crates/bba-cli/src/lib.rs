@@ -174,6 +174,7 @@ mod root_key_for_command;
 pub mod screened_message;
 pub mod secret_file;
 mod sender_statement;
+mod sent_text;
 pub(crate) mod stderr_out;
 mod stream_places;
 mod text_fence;

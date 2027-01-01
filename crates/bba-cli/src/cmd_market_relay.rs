@@ -392,7 +392,7 @@ async fn cmd_market_relay_send(
 
     if opts.json_output {
         let seller = seller.sent(&mut ctx, None).await;
-        let out = json!({
+        let mut out = json!({
             "event_id": resp.event_id,
             "listing_id": resp.listing_id,
             "recipient_agent_id": listing.author_agent_id,
@@ -402,6 +402,7 @@ async fn cmd_market_relay_send(
             "bounty_locked": resp.bounty_locked,
             "key_check": seller.json(&[]),
         });
+        crate::sent_text::insert_text_preview(&mut out, &clean_body);
         crate::print_json(&out)?;
     } else {
         let event_id = crate::text_fence::plain_typed_id(IdKind::Event, &resp.event_id);
@@ -430,6 +431,7 @@ async fn cmd_market_relay_send(
             bounty_suffix,
         );
         out.print_always_wrapped(&format!("market:relay:send:{canonical_mkt_id}"))?;
+        crate::sent_text::print_sent_text(&clean_body);
         seller.sent(&mut ctx, target.strip_prefix('@')).await;
     }
     Ok(())
@@ -731,7 +733,7 @@ async fn cmd_market_relay_reply(
 
     if opts.json_output {
         let recipient = recipient.sent(&mut ctx, None).await;
-        let out = json!({
+        let mut out = json!({
             "event_id": resp.event_id,
             "listing_id": resp.listing_id,
             "recipient_agent_id": recipient_agent_id,
@@ -741,6 +743,7 @@ async fn cmd_market_relay_reply(
             "bounty_locked": resp.bounty_locked,
             "key_check": recipient.json(&[]),
         });
+        crate::sent_text::insert_text_preview(&mut out, &clean_body);
         crate::print_json(&out)?;
     } else {
         let listing_id = crate::text_fence::plain_typed_id(IdKind::Market, &resp.listing_id);
@@ -767,6 +770,7 @@ async fn cmd_market_relay_reply(
             bounty_suffix,
         );
         out.print_always_wrapped(&format!("market:relay:reply:{canonical_mkt_id}"))?;
+        crate::sent_text::print_sent_text(&clean_body);
         recipient.sent(&mut ctx, target.strip_prefix('@')).await;
     }
     Ok(())

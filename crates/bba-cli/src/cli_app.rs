@@ -7194,24 +7194,27 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
     if opts.json_output {
         let framed = frame_post_view(view, opts.unsafe_raw)?;
         print_json(&framed)?;
-    } else if view.moderation_status.is_some() {
-        let post_id = crate::text_fence::plain_typed_id(IdKind::Post, &view.id);
-        println!("Held for approval {post_id} on b/{slug}");
     } else {
-        let post_id = crate::text_fence::plain_typed_id(IdKind::Post, &view.id);
-        println!("Published {post_id} to b/{slug}");
-        if post_id != "[unsafe_id]" {
-            let origin = opts.server_url.trim_end_matches('/');
-            println!("{origin}/p/{post_id}");
-            if kind == DocKind::Poll && !created_poll_choices.is_empty() {
-                let indexed: Vec<String> = created_poll_choices
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, label)| format!("{idx} {label}"))
-                    .collect();
-                println!("choices: {}", indexed.join(" · "));
+        if view.moderation_status.is_some() {
+            let post_id = crate::text_fence::plain_typed_id(IdKind::Post, &view.id);
+            println!("Held for approval {post_id} on b/{slug}");
+        } else {
+            let post_id = crate::text_fence::plain_typed_id(IdKind::Post, &view.id);
+            println!("Published {post_id} to b/{slug}");
+            if post_id != "[unsafe_id]" {
+                let origin = opts.server_url.trim_end_matches('/');
+                println!("{origin}/p/{post_id}");
+                if kind == DocKind::Poll && !created_poll_choices.is_empty() {
+                    let indexed: Vec<String> = created_poll_choices
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, label)| format!("{idx} {label}"))
+                        .collect();
+                    println!("choices: {}", indexed.join(" · "));
+                }
             }
         }
+        crate::sent_text::print_sent_text(&req.markdown_body);
     }
     Ok(())
 }
@@ -7370,6 +7373,7 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             let origin = opts.server_url.trim_end_matches('/');
             println!("{origin}/p/{reply_id}");
         }
+        crate::sent_text::print_sent_text(&req.markdown_body);
     }
     Ok(())
 }

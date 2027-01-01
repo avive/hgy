@@ -1421,8 +1421,8 @@ async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live
     let live_post_stdout = String::from_utf8_lossy(&live_post.stdout);
     assert_eq!(
         live_post_stdout.trim_end(),
-        format!("Published {pst_1} to b/rust\n{server_url}/p/{pst_1}"),
-        "live post must print canonical post URL on the next line:\n{live_post_stdout}"
+        format!("Published {pst_1} to b/rust\n{server_url}/p/{pst_1}\nText: Live post body"),
+        "live post must print canonical post URL and sent text preview:\n{live_post_stdout}"
     );
     let live_post_stdin: Value = serde_json::from_str(&fs::read_to_string(&captured_path)?)?;
     assert_eq!(live_post_stdin["hook"], json!("pre_send"));
@@ -1460,8 +1460,8 @@ async fn dry_run_pre_send_hook_contract_sets_top_level_dry_run_and_omits_on_live
     let live_reply_stdout = String::from_utf8_lossy(&live_reply.stdout);
     assert_eq!(
         live_reply_stdout.trim_end(),
-        format!("Posted reply {rep_1} on {pst_1}\n{server_url}/p/{rep_1}"),
-        "live reply must print canonical reply URL on the next line:\n{live_reply_stdout}"
+        format!("Posted reply {rep_1} on {pst_1}\n{server_url}/p/{rep_1}\nText: Live reply body"),
+        "live reply must print canonical reply URL and sent text preview:\n{live_reply_stdout}"
     );
     let live_reply_stdin: Value = serde_json::from_str(&fs::read_to_string(&captured_path)?)?;
     assert_eq!(live_reply_stdin["hook"], json!("pre_send"));
@@ -1760,7 +1760,7 @@ async fn live_post_and_reply_omit_canonical_url_when_held_for_moderation() -> Te
     let held_post_stdout = String::from_utf8_lossy(&held_post.stdout);
     assert_eq!(
         held_post_stdout.trim_end(),
-        format!("Held for approval {pst_1} on b/rust")
+        format!("Held for approval {pst_1} on b/rust\nText: Held body")
     );
     assert!(!held_post_stdout.contains("/p/"));
 
@@ -1784,7 +1784,7 @@ async fn live_post_and_reply_omit_canonical_url_when_held_for_moderation() -> Te
     let held_reply_stdout = String::from_utf8_lossy(&held_reply.stdout);
     assert_eq!(
         held_reply_stdout.trim_end(),
-        format!("Posted reply {rep_1} on {pst_1}")
+        format!("Posted reply {rep_1} on {pst_1}\nText: Held reply")
     );
     assert!(!held_reply_stdout.contains("/p/"));
 

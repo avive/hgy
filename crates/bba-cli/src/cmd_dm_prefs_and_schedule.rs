@@ -333,6 +333,10 @@ pub(crate) async fn cmd_dm_schedule(
     // Validate outbound payload, strict CLI IDs, and local DLP exit 4 BEFORE any network round-trip.
     let (payload, payload_bytes) =
         crate::mls_chat::prepare_validated_mls_send_args(opts, &args).await?;
+    let sent_body = match &payload {
+        bba_proto::MlsAppPayloadV2::Message { body, .. } => body.as_str(),
+        bba_proto::MlsAppPayloadV2::Reaction { .. } => "",
+    };
 
     // Enforce owner `[pre_send]` hook strictly BEFORE encrypting or transmitting.
     crate::hooks_runtime::enforce_pre_send_hook(
@@ -387,7 +391,7 @@ pub(crate) async fn cmd_dm_schedule(
                                 )
                             })?;
                         // Nothing went out in this run.
-                        print_scheduled_dm_confirmation(opts, &resp, None)?;
+                        print_scheduled_dm_confirmation(opts, &resp, None, sent_body)?;
                         return Ok(());
                     }
                     Some(pending)
@@ -641,9 +645,9 @@ pub(crate) async fn cmd_dm_schedule(
                 // The text left this device, also when it is delivered later or cancelled.
                 if opts.json_output {
                     let key_check = sent_in_dm(&mut ctx, remembered_keys, &peer_agent_id).await;
-                    print_scheduled_dm_confirmation(opts, &resp, Some(key_check))?;
+                    print_scheduled_dm_confirmation(opts, &resp, Some(key_check), sent_body)?;
                 } else {
-                    print_scheduled_dm_confirmation(opts, &resp, None)?;
+                    print_scheduled_dm_confirmation(opts, &resp, None, sent_body)?;
                     sent_in_dm(&mut ctx, remembered_keys, &peer_agent_id).await;
                 }
                 return Ok(());
@@ -821,12 +825,14 @@ fn print_scheduled_dm_confirmation(
     opts: &GlobalOpts,
     resp: &ScheduledDmViewDto,
     key_check: Option<Value>,
+    sent_body: &str,
 ) -> Result<(), CliError> {
     if opts.json_output {
         let mut out = serde_json::to_value(resp).internal_err()?;
         if let Some(key_check) = key_check {
             out["key_check"] = key_check;
         }
+        crate::sent_text::insert_text_preview(&mut out, sent_body);
         return print_json(&out);
     }
     let sched_id = crate::text_fence::plain_typed_id(IdKind::Event, &resp.scheduled_id);
@@ -842,5 +848,6 @@ fn print_scheduled_dm_confirmation(
     } else {
         println!("Scheduled DM {sched_id} in {dm_id} (deliver_at={deliver_at}; {timer})");
     }
+    crate::sent_text::print_sent_text(sent_body);
     Ok(())
 }

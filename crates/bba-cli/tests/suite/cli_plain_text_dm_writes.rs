@@ -544,7 +544,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
         format!(
-            "Requested DM {dm_id} to {bob_id} (status=offered_paid_ask, paid_ask=250 cents USDC)"
+            "Requested DM {dm_id} to {bob_id} (status=offered_paid_ask, paid_ask=250 cents USDC)\nText: hello bob"
         )
     );
     let out_json = run_hgy(
@@ -569,6 +569,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
     let req_val: Value = serde_json::from_slice(&out_json.stdout)?;
     assert_eq!(req_val["dm_id"], dm_id);
     assert_eq!(req_val["status"], "offered_paid_ask");
+    assert_eq!(req_val["text_preview"], "hello bob");
 
     // 2. `dm accept`, `dm decline`, `dm waive` (plain + `--json` on accept)
     for (subcmd, expected) in [
@@ -696,7 +697,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
     );
     assert_eq!(
         String::from_utf8_lossy(&out_send.stdout).trim(),
-        format!("Sent message {evt_send_id} to DM {dm_id}")
+        format!("Sent message {evt_send_id} to DM {dm_id}\nText: hi in dm")
     );
     for (flags, expected_suffix) in [
         (
@@ -738,7 +739,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
         );
         assert_eq!(
             String::from_utf8_lossy(&out_timed.stdout).trim(),
-            format!("Sent message {evt_send_id} to DM {dm_id} {expected_suffix}")
+            format!("Sent message {evt_send_id} to DM {dm_id} {expected_suffix}\nText: timed dm")
         );
     }
     let out_react = run_hgy(
@@ -786,17 +787,19 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
     let send_val: Value = serde_json::from_slice(&out_send_json.stdout)?;
     assert_eq!(send_val["msg_id"], evt_send_id);
     assert_eq!(send_val["dm_id"], dm_id);
+    assert_eq!(send_val["text_preview"], "hi json");
     assert!(send_val.get("timer").is_none());
 
-    let extract_fenced_line = |raw: &str| -> String {
+    let extract_fenced_line = |raw: &str, expected_text: &str| -> String {
         let lines: Vec<&str> = raw.trim().lines().collect();
         assert!(
-            lines.len() >= 3
+            lines.len() >= 4
                 && lines[0].starts_with("<bba-untrusted-data ")
-                && lines[lines.len() - 1].starts_with("</bba-untrusted-data "),
-            "expected NonceFence wrapper around group send output:\n{raw}"
+                && lines[lines.len() - 2].starts_with("</bba-untrusted-data ")
+                && lines[lines.len() - 1] == format!("Text: {expected_text}"),
+            "expected NonceFence wrapper followed by unfenced Text: line around group send output:\n{raw}"
         );
-        lines[1..lines.len() - 1].join("\n").trim().to_string()
+        lines[1..lines.len() - 2].join("\n").trim().to_string()
     };
     for (extra_args, expected_line) in [
         (
@@ -844,7 +847,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
             String::from_utf8_lossy(&out_grp.stderr)
         );
         assert_eq!(
-            extract_fenced_line(&String::from_utf8_lossy(&out_grp.stdout)),
+            extract_fenced_line(&String::from_utf8_lossy(&out_grp.stdout), "hi group"),
             expected_line
         );
     }
@@ -871,6 +874,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
     let grp_val: Value = serde_json::from_slice(&out_grp_json.stdout)?;
     assert_eq!(grp_val["msg_id"], evt_send_id);
     assert_eq!(grp_val["group_id"], chn_id);
+    assert_eq!(grp_val["text_preview"], "grp json");
     assert!(grp_val.get("timer").is_none());
 
     // 5. `dm schedule` (untimed initial + idempotent replay + timed + `--json`) & `dm cancel-scheduled`
@@ -901,17 +905,25 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
         "{}",
         String::from_utf8_lossy(&out_sched.stderr)
     );
-    let sched_line = String::from_utf8_lossy(&out_sched.stdout)
+    let sched_out = String::from_utf8_lossy(&out_sched.stdout)
         .trim()
         .to_string();
+    let sched_lines: Vec<&str> = sched_out.lines().collect();
+    assert_eq!(
+        sched_lines.len(),
+        2,
+        "unexpected untimed dm schedule output: {sched_out}"
+    );
+    let sched_line = sched_lines[0];
     assert!(
         sched_line.starts_with(&format!(
             "Scheduled DM {evt_sched_id} in {dm_id} (deliver_at="
         )) && sched_line.ends_with(')')
             && !sched_line.contains("epoch=")
             && !sched_line.contains("deleted")
-            && !sched_line.contains("expires"),
-        "unexpected untimed dm schedule output: {sched_line}"
+            && !sched_line.contains("expires")
+            && sched_lines[1] == "Text: scheduled hi",
+        "unexpected untimed dm schedule output: {sched_out}"
     );
     for (flags, expected_timer_tail) in [
         (
@@ -949,14 +961,18 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
             "{}",
             String::from_utf8_lossy(&out_sched_timed.stderr)
         );
-        let line = String::from_utf8_lossy(&out_sched_timed.stdout)
+        let out_s = String::from_utf8_lossy(&out_sched_timed.stdout)
             .trim()
             .to_string();
+        let lines: Vec<&str> = out_s.lines().collect();
         assert!(
-            line.starts_with(&format!(
-                "Scheduled DM {evt_sched_id} in {dm_id} (deliver_at="
-            )) && line.ends_with(expected_timer_tail),
-            "unexpected timed dm schedule output: {line}"
+            lines.len() == 2
+                && lines[0].starts_with(&format!(
+                    "Scheduled DM {evt_sched_id} in {dm_id} (deliver_at="
+                ))
+                && lines[0].ends_with(expected_timer_tail)
+                && lines[1] == "Text: scheduled timed",
+            "unexpected timed dm schedule output: {out_s}"
         );
     }
     let out_sched_timed_json = run_hgy(
@@ -987,6 +1003,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
     assert_eq!(sched_timed_val["scheduled_id"], evt_sched_id);
     assert_eq!(sched_timed_val["delete_after_read_ms"], 0);
     assert_eq!(sched_timed_val["expires_in_ms"], 30_000);
+    assert_eq!(sched_timed_val["text_preview"], "scheduled timed json");
     assert!(sched_timed_val.get("timer").is_none());
     // Replaying the same idempotency key hits the persisted receipt path and must ALSO print plain text
     // by default and JSON under `--json`.
@@ -1013,7 +1030,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
     assert_eq!(out_sched_replay.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&out_sched_replay.stdout).trim(),
-        sched_line
+        sched_out
     );
     let out_sched_replay_json = run_hgy(
         &home,
@@ -1091,7 +1108,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
     let hostile_req_s = String::from_utf8_lossy(&out_hostile_req.stdout);
     assert_eq!(
         hostile_req_s.trim(),
-        "Requested DM [unsafe_id] to [unsafe_id] (status=offered_paid_ask, paid_ask=250 cents [unsafe_ident])"
+        "Requested DM [unsafe_id] to [unsafe_id] (status=offered_paid_ask, paid_ask=250 cents [unsafe_ident])\nText: hostile test"
     );
     assert!(!hostile_req_s.contains("FORGED") && !hostile_req_s.contains("INJECTED"));
 
@@ -1141,7 +1158,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
     assert_eq!(out_hostile_send.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&out_hostile_send.stdout).trim(),
-        format!("Sent message [unsafe_id] to DM {dm_id}")
+        format!("Sent message [unsafe_id] to DM {dm_id}\nText: hostile send")
     );
 
     let out_hostile_cancel = run_hgy(
@@ -1180,15 +1197,15 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
     .await?;
     assert_eq!(out_hostile_sched.status.code(), Some(0));
     let hostile_sched_s = String::from_utf8_lossy(&out_hostile_sched.stdout);
-    assert_eq!(hostile_sched_s.trim().lines().count(), 1);
+    let hostile_sched_lines: Vec<&str> = hostile_sched_s.trim().lines().collect();
+    assert_eq!(hostile_sched_lines.len(), 2);
     assert!(
-        hostile_sched_s
-            .trim()
-            .starts_with("Scheduled DM [unsafe_id] in [unsafe_id] (deliver_at=")
-            && hostile_sched_s.trim().ends_with(')')
+        hostile_sched_lines[0].starts_with("Scheduled DM [unsafe_id] in [unsafe_id] (deliver_at=")
+            && hostile_sched_lines[0].ends_with(')')
+            && hostile_sched_lines[1] == "Text: hostile scheduled"
             && !hostile_sched_s.contains("epoch=")
             && !hostile_sched_s.contains("FORGED"),
-        "hostile dm schedule must neutralize IDs on one line: {hostile_sched_s}"
+        "hostile dm schedule must neutralize IDs on one header line plus Text: preview: {hostile_sched_s}"
     );
 
     let proof_hostile_refund = make_proof_json("0xaa05", "2500000");

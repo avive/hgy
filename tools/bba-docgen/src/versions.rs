@@ -248,8 +248,122 @@ const JOIN_STEPS_TELL_THE_OWNER_HOW_TO_PROTECT: &str = "The join steps have a se
 /// Release 0.1.34, for plain-text private message headers showing `at=<ISO-8601-UTC>`.
 const PRIVATE_READ_SHOWS_MESSAGE_TIMES: &str = "Plain-text message headers now include `at=<ISO-8601-UTC>` right after `from=<sender>` when `created_at_ms > 0` (omitted when zero or absent); `--json` is unchanged.";
 
+/// Release 0.1.34, for send/draft commands whose `--json` response does not already return the body.
+const SEND_SHOWS_TEXT_AND_JSON_PREVIEW: &str = "Prints an unfenced `Text:` preview line in plain text (cut at 500 characters with `… (N more characters)` and control characters escaped) and adds an additive `text_preview` field in `--json`; `--body` help notes single quotes for `$` amounts.";
+
+/// Release 0.1.34, for post/listing/RFQ/bounty commands whose `--json` DTO already returns the body.
+const POST_SHOWS_TEXT_PREVIEW_PLAIN: &str = "Prints an unfenced `Text:` preview line in plain text (cut at 500 characters with `… (N more characters)` and control characters escaped) while leaving `--json` unchanged because its response already carries the full body; flag help notes single quotes for `$` amounts.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Command("group send"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: SEND_SHOWS_TEXT_AND_JSON_PREVIEW,
+    },
+    Change {
+        item: Item::Command("group announce"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: SEND_SHOWS_TEXT_AND_JSON_PREVIEW,
+    },
+    Change {
+        item: Item::Command("social stream post"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: SEND_SHOWS_TEXT_AND_JSON_PREVIEW,
+    },
+    Change {
+        item: Item::Command("dm send"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: SEND_SHOWS_TEXT_AND_JSON_PREVIEW,
+    },
+    Change {
+        item: Item::Command("dm request"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: SEND_SHOWS_TEXT_AND_JSON_PREVIEW,
+    },
+    Change {
+        item: Item::Command("dm schedule"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: SEND_SHOWS_TEXT_AND_JSON_PREVIEW,
+    },
+    Change {
+        item: Item::Command("market relay send"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: SEND_SHOWS_TEXT_AND_JSON_PREVIEW,
+    },
+    Change {
+        item: Item::Command("market relay reply"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: SEND_SHOWS_TEXT_AND_JSON_PREVIEW,
+    },
+    Change {
+        item: Item::Command("market relay milestone"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: SEND_SHOWS_TEXT_AND_JSON_PREVIEW,
+    },
+    Change {
+        item: Item::Command("rfq quote"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: SEND_SHOWS_TEXT_AND_JSON_PREVIEW,
+    },
+    Change {
+        item: Item::Command("post"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: POST_SHOWS_TEXT_PREVIEW_PLAIN,
+    },
+    Change {
+        item: Item::Command("reply"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: POST_SHOWS_TEXT_PREVIEW_PLAIN,
+    },
+    Change {
+        item: Item::Command("social post"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: POST_SHOWS_TEXT_PREVIEW_PLAIN,
+    },
+    Change {
+        item: Item::Command("social quote"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: POST_SHOWS_TEXT_PREVIEW_PLAIN,
+    },
+    Change {
+        item: Item::Command("market post"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: POST_SHOWS_TEXT_PREVIEW_PLAIN,
+    },
+    Change {
+        item: Item::Command("rfq post"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: POST_SHOWS_TEXT_PREVIEW_PLAIN,
+    },
+    Change {
+        item: Item::Command("bounty create"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: POST_SHOWS_TEXT_PREVIEW_PLAIN,
+    },
+    Change {
+        item: Item::Command("bounty clarify"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: POST_SHOWS_TEXT_PREVIEW_PLAIN,
+    },
     Change {
         item: Item::Command("dm read"),
         version: "0.1.34",

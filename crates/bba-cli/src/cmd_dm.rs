@@ -649,6 +649,7 @@ async fn open_dm_with_opening_message(
             obj.insert("sent_as".into(), json!("opening_message"));
         }
         out["key_check"] = recipient.json(&own_devices);
+        crate::sent_text::insert_text_preview(&mut out, &clean_body);
         print_json(&out)?;
     } else {
         let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &resp.dm_id);
@@ -701,6 +702,7 @@ async fn open_dm_with_opening_message(
                 details.join(", ")
             );
         }
+        crate::sent_text::print_sent_text(&clean_body);
     }
     Ok(())
 }

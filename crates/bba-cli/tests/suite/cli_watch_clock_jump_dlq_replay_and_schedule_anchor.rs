@@ -1672,14 +1672,16 @@ async fn cli_dm_schedule_delayed_response_anchors_date_at_header_arrival()
         String::from_utf8_lossy(&out.stderr)
     );
     let sched_stdout = String::from_utf8_lossy(&out.stdout);
+    let sched_lines: Vec<&str> = sched_stdout.trim().lines().collect();
     assert!(
-        sched_stdout
-            .trim()
-            .starts_with(&format!("Scheduled DM {sched_id} in {dm_id} (deliver_at="))
-            && sched_stdout.trim().ends_with(')')
+        sched_lines.len() == 2
+            && sched_lines[0]
+                .starts_with(&format!("Scheduled DM {sched_id} in {dm_id} (deliver_at="))
+            && sched_lines[0].ends_with(')')
+            && sched_lines[1] == "Text: DELAYED_SCHEDULE_RESPONSE_BODY"
             && !sched_stdout.contains("epoch=")
             && !sched_stdout.trim().starts_with('{'),
-        "default dm schedule must emit one plain-text confirmation line: {sched_stdout}"
+        "default dm schedule must emit its plain-text confirmation line plus Text: preview: {sched_stdout}"
     );
 
     let lock = acquire_mls_state_lock(&mls_path).map_err(std::io::Error::other)?;

@@ -563,6 +563,7 @@ pub(crate) async fn cmd_dm_create_paid_draft(
         payout_address: norm_to.clone(),
     };
     let expires_at_ms = now_ms.saturating_add(PAID_DM_DRAFT_TTL_MS);
+    let preview_body = clean_body.clone();
     let draft = PaidDmDraft {
         id: 0,
         sender_agent_id: self_agent_id.clone(),
@@ -663,6 +664,7 @@ pub(crate) async fn cmd_dm_create_paid_draft(
             )),
         );
         out.insert("next_commands".into(), json!([show_cmd, send_cmd]));
+        crate::sent_text::insert_text_preview_map(&mut out, &preview_body);
         print_json(&Value::Object(out))?;
         cmds.warn_if_omitted();
     } else {
@@ -671,6 +673,7 @@ pub(crate) async fn cmd_dm_create_paid_draft(
         println!(
             "Draft {draft_id} saved. Not sent yet: your owner's wallet has to sign {amount_usd} to {display}."
         );
+        crate::sent_text::print_sent_text(&preview_body);
         println!("{}", format_wallet_pay_instruction(&show_cmd));
         println!("Save the signature in a file, then run: {send_cmd}");
         println!(
@@ -819,6 +822,7 @@ pub(crate) async fn cmd_dm_show_paid_draft(
             );
         }
         out.insert("next_command".into(), json!(send_cmd));
+        crate::sent_text::insert_text_preview_map(&mut out, &draft.body);
         print_json(&Value::Object(out))?;
         cmds.warn_if_omitted();
     } else if draft.send_uncertain {
@@ -827,6 +831,7 @@ pub(crate) async fn cmd_dm_show_paid_draft(
             "Draft {draft_id}: {amount_usd} to {display} (send outcome unknown — may already have been sent; valid_before={}).",
             draft.valid_before
         );
+        crate::sent_text::print_sent_text(&draft.body);
         println!(
             "Do not sign a new payment. Rerun with the same signature file to recover or finish sending safely: {send_cmd}"
         );
@@ -837,6 +842,7 @@ pub(crate) async fn cmd_dm_show_paid_draft(
             "Draft {draft_id}: {amount_usd} to {display} (not sent yet; valid_before={}).",
             draft.valid_before
         );
+        crate::sent_text::print_sent_text(&draft.body);
         println!("{MESSAGE_PRICE_BEFORE_YOU_PAY}");
         println!("{}", format_wallet_pay_instruction(&show_cmd));
         println!("Save the signature in a file, then run: {send_cmd}");
@@ -1733,6 +1739,7 @@ async fn finish_sent_paid_dm(
             }
             obj.insert("key_check".into(), recipient_kc.json(&own_kc));
         }
+        crate::sent_text::insert_text_preview(&mut out, &draft.body);
         print_json(&out)?;
     } else {
         let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &dm_id_str);
@@ -1764,6 +1771,7 @@ async fn finish_sent_paid_dm(
                 "Sent paid message ({amount_usd}) to {display} ({dm_id}); it opens when they withdraw the payment."
             );
         }
+        crate::sent_text::print_sent_text(&draft.body);
     }
     Ok(())
 }

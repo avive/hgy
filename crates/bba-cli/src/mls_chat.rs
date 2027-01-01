@@ -703,6 +703,17 @@ enum OutboundMlsPayload<'a> {
     V3(&'a MlsAppPayloadV3),
 }
 
+impl OutboundMlsPayload<'_> {
+    fn message_body(&self) -> Option<&str> {
+        match self {
+            Self::V2(MlsAppPayloadV2::Message { body, .. }) => Some(body.as_str()),
+            Self::V3(MlsAppPayloadV3::Message(msg)) => Some(msg.body.as_str()),
+            Self::V2(MlsAppPayloadV2::Reaction { .. })
+            | Self::V3(MlsAppPayloadV3::Reaction { .. }) => None,
+        }
+    }
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "shared encrypted send pipeline across DM/Channel message and reaction commands"
@@ -1282,6 +1293,9 @@ async fn execute_mls_payload_send_inner(
                             }
                             name.push_text(&mut out);
                             out.print_always_wrapped(&format!("group:send:{channel_id}"))?;
+                            if let Some(sent_body) = payload.message_body() {
+                                crate::sent_text::print_sent_text(sent_body);
+                            }
                         }
                         MlsChatTarget::Dm { dm_id, .. } => {
                             let safe_dm = crate::text_fence::plain_typed_id(IdKind::Dm, dm_id);
@@ -1291,6 +1305,9 @@ async fn execute_mls_payload_send_inner(
                                 println!("{action} {safe_msg_id} to DM {safe_dm}");
                             } else {
                                 println!("{action} {safe_msg_id} to DM {safe_dm} ({timer})");
+                            }
+                            if let Some(sent_body) = payload.message_body() {
+                                crate::sent_text::print_sent_text(sent_body);
                             }
                         }
                     }
@@ -1313,6 +1330,9 @@ async fn execute_mls_payload_send_inner(
                         if let Some(obj) = resp_json.as_object_mut() {
                             obj.insert("key_check".into(), key_check);
                         }
+                    }
+                    if let Some(sent_body) = payload.message_body() {
+                        crate::sent_text::insert_text_preview(&mut resp_json, sent_body);
                     }
                     print_json(&resp_json)?;
                 }

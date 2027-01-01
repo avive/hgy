@@ -564,6 +564,7 @@ async fn cmd_market_post(
             }
         }
         println!("Posted listing {listing_id} ({})", details.join(", "));
+        crate::sent_text::print_sent_text(&req.markdown_body);
     }
     Ok(())
 }
@@ -1349,6 +1350,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     "Posted RFQ {rfq_id} (section={section}, max_quotes={}, expires={expires})",
                     view.max_quotes
                 );
+                crate::sent_text::print_sent_text(&req.markdown_body);
             }
             Ok(())
         }
@@ -1462,7 +1464,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 ..Default::default()
             };
             sign_request_with_device(&ctx.ks, &mut req, &RfqQuoteContext { rfq_id: rfq_raw })?;
-            let resp: Value = ctx
+            let mut resp: Value = ctx
                 .post_json(
                     &format!("/v1/rfqs/{}/quotes", percent_encode(&canonical_rfq_id)),
                     &req,
@@ -1470,6 +1472,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 .await?;
             crate::off_platform_notice::print_sender_note(&plain);
             if opts.json_output {
+                crate::sent_text::insert_text_preview(&mut resp, &plain);
                 crate::print_json(&resp)?;
             } else {
                 let event_id = crate::text_fence::plain_typed_id(
@@ -1487,6 +1490,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 } else {
                     println!("Sent quote {event_id} for RFQ {rfq_id}");
                 }
+                crate::sent_text::print_sent_text(&plain);
             }
             Ok(())
         }
@@ -2555,6 +2559,7 @@ pub async fn cmd_bounty(
                     "Posted bounty {bounty_id} on {target_id} (amount={} cents {asset}, status={status})",
                     view.amount_cents
                 );
+                crate::sent_text::print_sent_text(&req.acceptance_criteria);
             }
             Ok(())
         }
@@ -2601,6 +2606,7 @@ pub async fn cmd_bounty(
                     "Added clarification to bounty {bounty_id} (clarifications={}, status={status})",
                     view.clarifications.len()
                 );
+                crate::sent_text::print_sent_text(&req.note);
             }
             Ok(())
         }

@@ -659,7 +659,7 @@ pub(crate) async fn cmd_group_announce(
             .map_err(|err| {
                 alert_not_confirmed_with_globals(err, &group_id, &msg_id, false, &cmd_globals)
             })?;
-        print_announce_result(opts, &resp, &name)?;
+        print_announce_result(opts, &resp, &name, None)?;
         crate::cmd_group_log::outbox::best_effort_drain_group_for_opts(opts, &group_id).await;
         return Ok(());
     }
@@ -740,7 +740,8 @@ pub(crate) async fn cmd_group_announce(
     crate::mls_chat::best_effort_reseal_group_docs(opts, &group_id).await;
     match notified {
         Ok((resp, name)) => {
-            print_announce_result(opts, &resp, &name)?;
+            let sent_body = crate::mls_payload_codec::announcement_text(&payload);
+            print_announce_result(opts, &resp, &name, sent_body)?;
             crate::cmd_group_log::outbox::best_effort_drain_group_for_opts(opts, &group_id).await;
             Ok(())
         }
@@ -1146,19 +1147,26 @@ async fn notify_members(
 }
 
 /// The confirmation: hgy's line inside the command's one fence, with the group's private name on
-/// a `Name:` line when this device knows it (design doc 16 §3.4); `--json` is unchanged.
+/// a `Name:` line when this device knows it (design doc 16 §3.4). When the announcement text was
+/// sent in this run, its unfenced `Text:` preview follows the closing fence (and `text_preview`
+/// is added to `--json`).
 fn print_announce_result(
     opts: &crate::GlobalOpts,
     resp: &bba_proto::NotifyGroupAnnouncementResponseDto,
     name: &crate::group_name::GroupNameStatus,
+    sent_body: Option<&str>,
 ) -> Result<(), CliError> {
     if opts.json_output {
-        crate::print_json(&json!({
+        let mut out = json!({
             "group_id": resp.group_id,
             "msg_id": resp.msg_id,
             "announcement": true,
             "notified": resp.notified,
-        }))?;
+        });
+        if let Some(body) = sent_body {
+            crate::sent_text::insert_text_preview(&mut out, body);
+        }
+        crate::print_json(&out)?;
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         {
@@ -1185,6 +1193,9 @@ fn print_announce_result(
         }
         name.push_text(&mut out);
         out.print_always_wrapped("group:announce")?;
+        if let Some(body) = sent_body {
+            crate::sent_text::print_sent_text(body);
+        }
     }
     Ok(())
 }

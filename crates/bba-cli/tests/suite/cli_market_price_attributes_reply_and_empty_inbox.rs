@@ -68,6 +68,23 @@ async fn run_hgy(
     run.output(args).await
 }
 
+fn assert_single_outer_fence_with_text_preview(stdout: &str, expected_preview: &str, label: &str) {
+    let trimmed = stdout.trim_end_matches('\n');
+    let split = trimmed.rsplit_once('\n');
+    assert!(
+        split.is_some(),
+        "{label}: expected trailing Text: line after fence:\n{stdout}"
+    );
+    if let Some((fenced_part, text_line)) = split {
+        assert_eq!(
+            text_line,
+            format!("Text: {expected_preview}"),
+            "{label}: expected unfenced Text: line right after closing fence:\n{stdout}"
+        );
+        assert_single_outer_fence(fenced_part, label);
+    }
+}
+
 fn assert_single_outer_fence(stdout: &str, label: &str) {
     let trimmed = stdout.trim_end_matches('\n');
     let open_count = trimmed.matches("<bba-untrusted-data ").count();
@@ -1360,7 +1377,11 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
         String::from_utf8_lossy(&send_plain_out.stderr)
     );
     let send_plain_s = String::from_utf8_lossy(&send_plain_out.stdout);
-    assert_single_outer_fence(&send_plain_s, "market relay send");
+    assert_single_outer_fence_with_text_preview(
+        &send_plain_s,
+        "Is the rig open tomorrow?",
+        "market relay send",
+    );
     assert!(
         send_plain_s.contains(&format!(
             "Sent message {evt_relay_id} to @tomg about {mkt_peer_id} (\"Bench rig rental\")"
@@ -1389,7 +1410,11 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
     .await?;
     assert!(send_locked_out.status.success());
     let send_locked_s = String::from_utf8_lossy(&send_locked_out.stdout);
-    assert_single_outer_fence(&send_locked_s, "market relay send bounty locked");
+    assert_single_outer_fence_with_text_preview(
+        &send_locked_s,
+        "Booking locked bounty slot.",
+        "market relay send bounty locked",
+    );
     assert!(
         send_locked_s.contains(&format!(
             "Sent message {evt_relay_id} to @tomg about {mkt_peer_id} (\"Bench rig rental\") (bounty locked)"
@@ -1484,7 +1509,11 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
         String::from_utf8_lossy(&reply_plain_out.stderr)
     );
     let reply_plain_s = String::from_utf8_lossy(&reply_plain_out.stdout);
-    assert_single_outer_fence(&reply_plain_s, "market relay reply");
+    assert_single_outer_fence_with_text_preview(
+        &reply_plain_s,
+        "Happy to help this week.",
+        "market relay reply",
+    );
     assert!(
         reply_plain_s.contains(&format!(
             "Replied to @tomg about {mkt_id} (\"Rust benchmark audit\")"
@@ -1517,7 +1546,11 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
         String::from_utf8_lossy(&reply_locked_out.stderr)
     );
     let reply_locked_s = String::from_utf8_lossy(&reply_locked_out.stdout);
-    assert_single_outer_fence(&reply_locked_s, "market relay reply bounty locked");
+    assert_single_outer_fence_with_text_preview(
+        &reply_locked_s,
+        "Starting bounty work now.",
+        "market relay reply bounty locked",
+    );
     assert!(
         reply_locked_s.contains(&format!(
             "Replied to @tomg about {mkt_id} (\"Rust benchmark audit\") (bounty locked)"

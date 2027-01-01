@@ -350,12 +350,14 @@ pub(crate) async fn cmd_market_relay_milestone(
         {
             obj.insert("disclosure_salt_b64".into(), Value::String(salt.clone()));
         }
+        crate::sent_text::insert_text_preview(&mut out, &clean_body);
         crate::print_json(&out)?;
     } else {
         println!(
             "Submitted milestone {} on {} (bounty_locked={}, expected_share_cents={})",
             resp.event_id, resp.listing_id, resp.bounty_locked, expected_share
         );
+        crate::sent_text::print_sent_text(&clean_body);
         println!("deliverable_commit_sha384_b64: {commit_b64}");
         if let Some(ref salt) = disclosure_salt_b64 {
             println!("disclosure_salt_b64: {salt}");

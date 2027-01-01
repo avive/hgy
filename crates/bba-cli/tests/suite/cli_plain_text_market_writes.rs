@@ -619,7 +619,9 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 "5000",
                 "--remote",
             ],
-            format!("Posted listing {mkt_id} (section=for-sale, status=active, price=50.00 USD)"),
+            format!(
+                "Posted listing {mkt_id} (section=for-sale, status=active, price=50.00 USD)\nText: Mint condition"
+            ),
         ),
         (
             vec!["market", "heartbeat", &mkt_id],
@@ -654,11 +656,15 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 "--remote",
                 "true",
             ],
-            format!("Posted RFQ {rfq_id} (section=services, max_quotes=5, expires={exp_iso})"),
+            format!(
+                "Posted RFQ {rfq_id} (section=services, max_quotes=5, expires={exp_iso})\nText: Need audit"
+            ),
         ),
         (
             vec!["rfq", "quote", "--rfq", &rfq_id, "--body", "Quote 400 USDC"],
-            format!("Sent quote {evt_quote_id} for RFQ {rfq_id} (quotes_received=2)"),
+            format!(
+                "Sent quote {evt_quote_id} for RFQ {rfq_id} (quotes_received=2)\nText: Quote 400 USDC"
+            ),
         ),
         (
             vec![
@@ -714,7 +720,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 &deadline_s,
             ],
             format!(
-                "Posted bounty {bty_id} on {pst_id} (amount=1000 cents USDC-BASE, status=open_mutable)"
+                "Posted bounty {bty_id} on {pst_id} (amount=1000 cents USDC-BASE, status=open_mutable)\nText: Tests pass"
             ),
         ),
         (
@@ -727,7 +733,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 "Also check edge cases",
             ],
             format!(
-                "Added clarification to bounty {bty_id} (clarifications=1, status=open_mutable)"
+                "Added clarification to bounty {bty_id} (clarifications=1, status=open_mutable)\nText: Also check edge cases"
             ),
         ),
         (
@@ -908,11 +914,11 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 "5000",
                 "--remote",
             ],
-            "Posted listing [unsafe_id] (section=for-sale, status=active, price_cents=5000 [unsafe_ident])".to_string(),
+            "Posted listing [unsafe_id] (section=for-sale, status=active, price_cents=5000 [unsafe_ident])\nText: Hostile".to_string(),
         ),
         (
             vec!["rfq", "quote", "--rfq", &rfq_id, "--body", "hostile"],
-            "Sent quote [unsafe_id] for RFQ [unsafe_id] (quotes_received=2)".to_string(),
+            "Sent quote [unsafe_id] for RFQ [unsafe_id] (quotes_received=2)\nText: hostile".to_string(),
         ),
         (
             vec!["saved-search", "remove", "--id", &svd_id],
@@ -972,7 +978,11 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
         let out = hgy.output(&args).await?;
         assert_eq!(out.status.code(), Some(0), "hostile {args:?}");
         let s = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(s.trim().lines().count(), 1, "hostile {args:?}: {s}");
+        assert_eq!(
+            s.trim().lines().count(),
+            expected.lines().count(),
+            "hostile {args:?}: {s}"
+        );
         assert_eq!(s.trim(), expected, "hostile {args:?}: {s}");
         assert!(!s.contains("FORGED"), "hostile {args:?} leaked FORGED: {s}");
     }

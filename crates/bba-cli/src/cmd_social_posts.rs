@@ -183,6 +183,7 @@ pub(crate) async fn cmd_social_post(
     } else {
         let post_id = crate::text_fence::plain_typed_id(IdKind::Post, &resp.id);
         println!("Published social post {post_id}");
+        crate::sent_text::print_sent_text(&req.markdown_body);
     }
     Ok(())
 }
@@ -347,6 +348,7 @@ pub(crate) async fn cmd_social_quote(
         let post_id = crate::text_fence::plain_typed_id(IdKind::Post, &resp.id);
         let quoted_id = crate::text_fence::plain_typed_id(IdKind::Post, &quoted_canonical);
         println!("Published quote {post_id} of {quoted_id}");
+        crate::sent_text::print_sent_text(&req.markdown_body);
     }
     Ok(())
 }

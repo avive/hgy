@@ -359,8 +359,8 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
     let dm_stdout = String::from_utf8_lossy(&dm_out.stdout);
     assert_eq!(
         dm_stdout.trim(),
-        format!("Requested DM {dm_id} to @alice (status=active)"),
-        "default dm request must emit one plain-text confirmation line with @username and no backing group ID: {dm_stdout}"
+        format!("Requested DM {dm_id} to @alice (status=active)\nText: hello alice"),
+        "default dm request must emit its plain-text confirmation line with @username (no backing group ID) followed by the Text preview: {dm_stdout}"
     );
     let hook_payload: Value = serde_json::from_str(&fs::read_to_string(&hook_capture)?)?;
     assert_eq!(

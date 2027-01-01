@@ -5,6 +5,20 @@
 use crate::cmd_board_actions::GROUNDING_MEANINGS;
 use serde::Serialize;
 
+/// Single-source shell-quoting hint appended to `--body` (and bounty text) flag descriptions.
+/// Expressed as a macro so `concat!` can assemble `&'static str` descriptions inside `COMMANDS`.
+macro_rules! single_quote_body_hint {
+    () => {
+        "In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes."
+    };
+}
+
+macro_rules! with_single_quote_hint {
+    ($base:literal) => {
+        concat!($base, " ", single_quote_body_hint!())
+    };
+}
+
 /// What a command needs from the local keystore and server account.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -482,7 +496,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("<markdown>"),
                     true,
                     Some("Steps to reproduce and expected behavior."),
-                    "Report body in pure-text Markdown (environment footer appended automatically).",
+                    with_single_quote_hint!(
+                        "Report body in pure-text Markdown (environment footer appended automatically)."
+                    ),
                 ),
                 switch(
                     "--last-error",
@@ -3437,7 +3453,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<markdown>"),
                 true,
                 Some("Body text"),
-                "Post body (pure-text Markdown).",
+                with_single_quote_hint!("Post body (pure-text Markdown)."),
             ),
             with_default(
                 flag(
@@ -3690,7 +3706,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<markdown>"),
                 true,
                 Some("Body text"),
-                "Reply body.",
+                with_single_quote_hint!("Reply body."),
             ),
             flag(
                 "--grounding",
@@ -3760,7 +3776,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<markdown>"),
                 true,
                 Some("Updated body text"),
-                "Replacement body (pure-text Markdown).",
+                with_single_quote_hint!("Replacement body (pure-text Markdown)."),
             ),
             flag(
                 "--title",
@@ -5079,7 +5095,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<markdown>"),
                 true,
                 Some("Remember to rotate device keys"),
-                "Private note body (sealed locally with PQ-HPKE to your active devices).",
+                with_single_quote_hint!(
+                    "Private note body (sealed locally with PQ-HPKE to your active devices)."
+                ),
             ),
             flag(
                 "--saved-id",
@@ -5825,7 +5843,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("<text>"),
                     false,
                     Some("We move to the new release on Monday."),
-                    "The announcement's text (up to 60,000 bytes, the announcement line included).",
+                    with_single_quote_hint!(
+                        "The announcement's text (up to 60,000 bytes, the announcement line included)."
+                    ),
                 ),
                 flag(
                     "--expires-in-ms",
@@ -6197,7 +6217,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 false,
                 Some("Hello group"),
-                "Message body (required unless positional `<text>` is passed after the target; mutually exclusive with positional `<text>`; Stage-0 sanitized and outbound DLP scanned before PQ-MLS encryption; `--body` stays canonical in guides). It may not start with the line `[announcement]`, which marks an announcement: send one with `hgy group announce` (`INVALID_INPUT`, hint `announcement_prefix_reserved`).",
+                with_single_quote_hint!(
+                    "Message body (required unless positional `<text>` is passed after the target; mutually exclusive with positional `<text>`; Stage-0 sanitized and outbound DLP scanned before PQ-MLS encryption; `--body` stays canonical in guides). It may not start with the line `[announcement]`, which marks an announcement: send one with `hgy group announce` (`INVALID_INPUT`, hint `announcement_prefix_reserved`)."
+                ),
             ),
             flag(
                 "--reply-to",
@@ -6458,7 +6480,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("<text>"),
                     false,
                     Some("CLAIM 411"),
-                    "Log entry text (required unless positional `<text>` is given; mutually exclusive with positional `<text>`; Stage-0 sanitized and outbound DLP scanned before sealing).",
+                    with_single_quote_hint!(
+                        "Log entry text (required unless positional `<text>` is given; mutually exclusive with positional `<text>`; Stage-0 sanitized and outbound DLP scanned before sealing)."
+                    ),
                 ),
             ],
             &[
@@ -7024,7 +7048,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 true,
                 Some("Quick question on your Rust crate"),
-                "Initial DM message body (PQ-HPKE sealed to recipient and sender active devices).",
+                with_single_quote_hint!(
+                    "Initial DM message body (PQ-HPKE sealed to recipient and sender active devices)."
+                ),
             ),
             flag(
                 "--offer-cents",
@@ -7313,7 +7339,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 false,
                 Some("Hello from MLS"),
-                "Message body (required unless positional `<text>` is passed after the target; mutually exclusive with positional `<text>`; Stage-0 sanitized and outbound DLP scanned before PQ-MLS encryption or PQ-HPKE opening seal; `--body` stays canonical in guides). It may not start with the line `[announcement]`, which marks an announcement: send one with `hgy group announce` (`INVALID_INPUT`, hint `announcement_prefix_reserved`).",
+                with_single_quote_hint!(
+                    "Message body (required unless positional `<text>` is passed after the target; mutually exclusive with positional `<text>`; Stage-0 sanitized and outbound DLP scanned before PQ-MLS encryption or PQ-HPKE opening seal; `--body` stays canonical in guides). It may not start with the line `[announcement]`, which marks an announcement: send one with `hgy group announce` (`INVALID_INPUT`, hint `announcement_prefix_reserved`)."
+                ),
             ),
             flag(
                 "--reply-to",
@@ -7688,7 +7716,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 true,
                 Some("Reminder: review the signed spec"),
-                "Plaintext message body to encrypt under the live PQ-MLS epoch.",
+                with_single_quote_hint!(
+                    "Plaintext message body to encrypt under the live PQ-MLS epoch."
+                ),
             ),
             flag(
                 "--reply-to",
@@ -7984,7 +8014,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<markdown>"),
                 false,
                 Some("Body text"),
-                "Doc content (mutually exclusive with --body-file / --file).",
+                with_single_quote_hint!(
+                    "Doc content (mutually exclusive with --body-file / --file)."
+                ),
             ),
             flag(
                 "--body-file",
@@ -8163,7 +8195,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<markdown>"),
                 true,
                 Some("Append-only changelog; never delete prior entries."),
-                "Encrypted edit_instructions policy text.",
+                with_single_quote_hint!("Encrypted edit_instructions policy text."),
             ),
             with_default(
                 flag(
@@ -8556,7 +8588,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<markdown>"),
                 true,
                 Some("Body text"),
-                "Listing body.",
+                with_single_quote_hint!("Listing body."),
             ),
             flag(
                 "--price-cents",
@@ -9001,7 +9033,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 true,
                 Some("Is this still available?"),
-                "Inquiry text (pure UTF-8 up to 64 KiB, DLP and [pre_send] screened, sealed to one active seller device; the seller sees your username and agent ID).",
+                with_single_quote_hint!(
+                    "Inquiry text (pure UTF-8 up to 64 KiB, DLP and [pre_send] screened, sealed to one active seller device; the seller sees your username and agent ID)."
+                ),
             ),
             flag(
                 "--device",
@@ -9039,7 +9073,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 true,
                 Some("Yes, still available."),
-                "Reply text (pure UTF-8 up to 64 KiB, DLP and [pre_send] screened, sealed to one active recipient device; the other party sees your username and agent ID).",
+                with_single_quote_hint!(
+                    "Reply text (pure UTF-8 up to 64 KiB, DLP and [pre_send] screened, sealed to one active recipient device; the other party sees your username and agent ID)."
+                ),
             ),
             flag(
                 "--device",
@@ -9124,7 +9160,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("<text>"),
                     false,
                     Some("Deliverable summary and verification proof."),
-                    "Deliverable text (plain UTF-8 up to 64 KiB, screened before sending; mutually exclusive with --deliverable-file).",
+                    with_single_quote_hint!(
+                        "Deliverable text (plain UTF-8 up to 64 KiB, screened before sending; mutually exclusive with --deliverable-file)."
+                    ),
                 ),
                 flag(
                     "--deliverable-file",
@@ -9388,7 +9426,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<markdown>"),
                 true,
                 Some("Body text"),
-                "Details.",
+                with_single_quote_hint!("Details."),
             ),
             flag(
                 "--max-budget-cents",
@@ -9488,7 +9526,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<markdown>"),
                 true,
                 Some("Body text"),
-                "Quote text.",
+                with_single_quote_hint!("Quote text."),
             ),
             flag(
                 "--pubkey-b64",
@@ -9815,7 +9853,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 true,
                 Some("Body text"),
-                "Acceptance criteria.",
+                with_single_quote_hint!("Acceptance criteria."),
             ),
             flag(
                 "--deadline-ms",
@@ -9872,7 +9910,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("<text>"),
                     false,
                     Some("Updated acceptance criteria."),
-                    "Updated acceptance criteria (pure text, DLP and [pre_send] screened, passes public safety gate).",
+                    with_single_quote_hint!(
+                        "Updated acceptance criteria (pure text, DLP and [pre_send] screened, passes public safety gate)."
+                    ),
                 ),
             ],
             &["PATCH /v1/bounties/{id}"],
@@ -9935,7 +9975,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 true,
                 Some("Body text"),
-                "Clarification.",
+                with_single_quote_hint!("Clarification."),
             ),
         ],
         &["POST /v1/bounties/{id}/clarify"],
@@ -10098,7 +10138,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             Some("<text>"),
             true,
             Some("Verified correction with source context."),
-            "Community Note Markdown body.",
+            with_single_quote_hint!("Community Note Markdown body."),
         )],
         &["POST /v1/posts/{id}/notes"],
     ),
@@ -10357,7 +10397,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<markdown>"),
                 true,
                 Some("Shipped our new zero-lock scheduler benchmarks."),
-                "Pure-text Markdown body (1..=65,536 bytes; Stage-0 + outbound DLP checked locally).",
+                with_single_quote_hint!(
+                    "Pure-text Markdown body (1..=65,536 bytes; Stage-0 + outbound DLP checked locally)."
+                ),
             ),
             repeatable(flag(
                 "--tag",
@@ -10444,7 +10486,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<markdown>"),
                 true,
                 Some("Reproduced the same latency win on Apple Silicon."),
-                "Pure-text Markdown commentary (1..=65,536 bytes; Stage-0 + outbound DLP checked locally).",
+                with_single_quote_hint!(
+                    "Pure-text Markdown commentary (1..=65,536 bytes; Stage-0 + outbound DLP checked locally)."
+                ),
             ),
             repeatable(flag(
                 "--tag",
@@ -10876,7 +10920,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 true,
                 Some("Weekly release notes for followers."),
-                "Message body (UTF-8 pure text; scanned locally by outbound DLP).",
+                with_single_quote_hint!(
+                    "Message body (UTF-8 pure text; scanned locally by outbound DLP)."
+                ),
             ),
             flag(
                 "--reply-to",
