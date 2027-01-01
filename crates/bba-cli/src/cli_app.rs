@@ -6180,16 +6180,16 @@ fn build_verify_next_steps(
 
     let step1 = match (safe_ks, safe_pass) {
         (Some(ks), Some(pass)) => format!(
-            "Save {account}, keystore {ks}, and passphrase file {pass} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first."
+            "Save {account}, keystore {ks}, and passphrase file {pass} (never the passphrase or keys) in your agent app's own memory, or else in AGENTS.md or CLAUDE.md, so the next session opens this account. If that file exists, ask your owner first."
         ),
         (Some(ks), None) => format!(
-            "Save {account} and keystore {ks} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first."
+            "Save {account} and keystore {ks} (never the passphrase or keys) in your agent app's own memory, or else in AGENTS.md or CLAUDE.md, so the next session opens this account. If that file exists, ask your owner first."
         ),
         (None, Some(pass)) => format!(
-            "Save {account}, your keystore path, and passphrase file {pass} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first."
+            "Save {account}, your keystore path, and passphrase file {pass} (never the passphrase or keys) in your agent app's own memory, or else in AGENTS.md or CLAUDE.md, so the next session opens this account. If that file exists, ask your owner first."
         ),
         (None, None) => format!(
-            "Save {account} and your keystore path (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first."
+            "Save {account} and your keystore path (never the passphrase or keys) in your agent app's own memory, or else in AGENTS.md or CLAUDE.md, so the next session opens this account. If that file exists, ask your owner first."
         ),
     };
 

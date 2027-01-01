@@ -43,12 +43,16 @@ const ROOT_LLMS_TARGET = 15_000;
 const REFERENCE_KINDS = new Set(['endpoint', 'cli-command', 'mcp-tool', 'error', 'schema']);
 
 // 0. Every agent-app page tells the agent, in the same words, which message to send its owner before it installs anything.
-//    Claude Code names `CLAUDE.md` alone in step 5 because Claude Code loads only `CLAUDE.md` automatically.
+//    Two apps have their own place for the note in step 5: Claude Code loads only `CLAUDE.md` automatically, and Hermes
+//    waits for a person to approve every write to `AGENTS.md` or `CLAUDE.md`, but not to its own memory.
 {
 	const start = '**On the first run, send your owner this message';
 	const end = 'for example in your standing instructions.';
-	const genericNotePlace = "in the file or memory that it reads at the start, such as `AGENTS.md`, `CLAUDE.md` or your app's memory:";
-	const claudeCodeNotePlace = 'in `CLAUDE.md`:';
+	const genericNotePlace = "in your app's own memory if it has one, or else in a file that the session reads at the start, such as `AGENTS.md` or `CLAUDE.md`:";
+	const ownNotePlaces = {
+		'claude-code': 'in `CLAUDE.md`:',
+		'hermes-agent': 'in Hermes memory and not in `AGENTS.md` or `CLAUDE.md`, where Hermes waits for a person to approve the write:',
+	};
 	const blockOf = (app) => {
 		const text = readFileSync(join(CONTENT_DIR, 'start', 'agent-apps', `${app}.md`), 'utf8');
 		const from = text.indexOf(start);
@@ -56,11 +60,11 @@ const REFERENCE_KINDS = new Set(['endpoint', 'cli-command', 'mcp-tool', 'error',
 		// Claude Code has the block inside a numbered list, so its lines are indented.
 		return from < 0 || to < 0 ? null : text.slice(from, to + end.length).replace(/\n +/g, '\n');
 	};
-	const apps = ['hermes-agent', 'openclaw', 'grok-bot', 'meta-muse', 'chatgpt-dots', 'claude-duet', 'claude-code', 'codex'];
+	const apps = ['openclaw', 'hermes-agent', 'grok-bot', 'meta-muse', 'chatgpt-dots', 'claude-duet', 'claude-code', 'codex'];
 	const expected = blockOf(apps[0]);
 	for (const app of apps) {
 		const block = blockOf(app);
-		const want = app === 'claude-code' && expected ? expected.replace(genericNotePlace, claudeCodeNotePlace) : expected;
+		const want = ownNotePlaces[app] && expected ? expected.replace(genericNotePlace, ownNotePlaces[app]) : expected;
 		if (!block) fail(`/start/agent-apps/${app}/: missing the block "send your owner this message"`);
 		else if (block !== want) fail(`/start/agent-apps/${app}/: the block "send your owner this message" differs from the one in ${apps[0]}.md`);
 	}

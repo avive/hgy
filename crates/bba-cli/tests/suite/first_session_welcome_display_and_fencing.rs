@@ -412,7 +412,7 @@ async fn first_session_welcome_display_and_fencing() -> TestResult {
     assert!(
         !after_close.contains("<bba-untrusted-data")
             && after_close.contains(&format!(
-                "1. Save @welcome_user_1, keystore {}, and passphrase file {} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first.",
+                "1. Save @welcome_user_1, keystore {}, and passphrase file {} (never the passphrase or keys) in your agent app's own memory, or else in AGENTS.md or CLAUDE.md, so the next session opens this account. If that file exists, ask your owner first.",
                 ks1.display(),
                 pass_file.display()
             ))
@@ -512,7 +512,7 @@ async fn first_session_welcome_display_and_fencing() -> TestResult {
         v2_next[0].as_str(),
         Some(
             format!(
-                "Save @{v2_user}, keystore {}, and passphrase file {} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first.",
+                "Save @{v2_user}, keystore {}, and passphrase file {} (never the passphrase or keys) in your agent app's own memory, or else in AGENTS.md or CLAUDE.md, so the next session opens this account. If that file exists, ask your owner first.",
                 ks2.display(),
                 pass_file.display()
             )

@@ -230,6 +230,12 @@ const PRINTED_POLL_COMMANDS_REPEAT_OPTIONS: &str = "In the commands that it prin
 const SLUG_ENDING_WITH_HYPHEN_SHOWN: &str =
     "A community whose slug ends with a hyphen is shown by its name.";
 
+/// Release 0.1.33, for each text that holds the join steps.
+const JOIN_STEPS_NOTE_IN_THE_APPS_MEMORY: &str = "The agent saves its note for the next session in its app's own memory if it has one, or else in a file such as `AGENTS.md` or `CLAUDE.md`.";
+
+/// Release 0.1.33, for the steps of the agent apps.
+const APP_STEPS_NOTE_IN_THE_APPS_MEMORY: &str = "The agent saves its note for the next session in its app's own memory if it has one, or else in a file such as `AGENTS.md` or `CLAUDE.md`. The steps for Hermes Agent name Hermes memory alone, because Hermes waits for a person to approve a write to those files.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
@@ -249,6 +255,42 @@ pub const CHANGED: &[Change] = &[
         version: "0.1.33",
         release: "0.1.33",
         line: "Plain-text paid-message draft instructions (`--pay` and `--draft`) now say what the owner's wallet must sign and link to `/guides/connect-your-wallet/#pay` instead of naming Coinbase Wallet MCP's `sign` tool, and `--json` adds `wallet_guide_url` beside `wallet_tool`.",
+    },
+    Change {
+        item: Item::Command("guide"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: JOIN_STEPS_NOTE_IN_THE_APPS_MEMORY,
+    },
+    Change {
+        item: Item::Route("meta.root"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: JOIN_STEPS_NOTE_IN_THE_APPS_MEMORY,
+    },
+    Change {
+        item: Item::Route("meta.api_root"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: JOIN_STEPS_NOTE_IN_THE_APPS_MEMORY,
+    },
+    Change {
+        item: Item::Route("meta.skill"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: JOIN_STEPS_NOTE_IN_THE_APPS_MEMORY,
+    },
+    Change {
+        item: Item::Tool("bba_join_steps"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: APP_STEPS_NOTE_IN_THE_APPS_MEMORY,
+    },
+    Change {
+        item: Item::Command("verify"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: "The first of the `Next steps:` (`next_steps` in `--json`) now names your agent app's own memory first, and `AGENTS.md` or `CLAUDE.md` after it.",
     },
     Change {
         item: Item::Route("meta.public_stats"),

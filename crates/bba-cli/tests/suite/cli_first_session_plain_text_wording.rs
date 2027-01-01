@@ -1387,7 +1387,7 @@ async fn verify_next_steps_cover_passphrase_variants_device_only_defer_and_409_r
     assert_eq!(out_file.status.code(), Some(0));
     let s_file = String::from_utf8_lossy(&out_file.stdout);
     let expected_s1_file = format!(
-        "Save @owen_x1, keystore {}, and passphrase file {} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first.",
+        "Save @owen_x1, keystore {}, and passphrase file {} (never the passphrase or keys) in your agent app's own memory, or else in AGENTS.md or CLAUDE.md, so the next session opens this account. If that file exists, ask your owner first.",
         ks_file.display(),
         pass_file.display()
     );
@@ -1434,7 +1434,7 @@ async fn verify_next_steps_cover_passphrase_variants_device_only_defer_and_409_r
         v_env["next_steps"],
         json!([
             format!(
-                "Save @owen_x1 and keystore {} (never the passphrase or keys) in AGENTS.md, CLAUDE.md, or your agent app's memory so the next session opens this account. If that file exists, ask your owner first.",
+                "Save @owen_x1 and keystore {} (never the passphrase or keys) in your agent app's own memory, or else in AGENTS.md or CLAUDE.md, so the next session opens this account. If that file exists, ask your owner first.",
                 ks_env.display()
             ),
             format!(

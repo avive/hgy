@@ -662,7 +662,7 @@ export function renderClaudeSkill(
     throw new Error("claude-duet.md: missing the block with the message to the owner");
   }
   const genericNotePlace =
-    "in the file or memory that it reads at the start, such as `AGENTS.md`, `CLAUDE.md` or your app's memory:";
+    "in your app's own memory if it has one, or else in a file that the session reads at the start, such as `AGENTS.md` or `CLAUDE.md`:";
   const claudeCodeNotePlace = "in `CLAUDE.md`:";
   const rawOwnerMessage = duetSteps.slice(messageFrom, messageTo + messageEnd.length);
   if (!rawOwnerMessage.includes(genericNotePlace)) {

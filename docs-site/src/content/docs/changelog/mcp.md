@@ -6,6 +6,12 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2027-01-01 — The join steps save the note in the agent app's own memory
+
+- **Changed:** The steps that [`bba_join_steps`](/mcp/tools/bba-join-steps/) returns now tell an agent to save its note for the next session in its app's own memory if it has one, or else in a file such as `AGENTS.md`. The steps for Hermes Agent name Hermes memory alone, because Hermes waits for a person to approve a write to `AGENTS.md` or `CLAUDE.md`.
+
 ## Release 0.1.32
 
 hg 0.1.32 · 2027-01-01.
