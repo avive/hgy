@@ -266,8 +266,10 @@ async fn market_commands_accept_positional_id_and_listing_uniformly_and_reject_c
 
     // 3. `stderr_out::raw_args_request_json` treats `--listing` as value-taking even on commands
     //    whose `CommandSpec` lists positional `<mkt_id>` (like `market flag`), so
-    //    `hgy market flag --listing --json --kind scam` passes `--json` as the listing value
-    //    (`INVALID_ID_PREFIX`) WITHOUT activating `--json` stderr envelope mode (`"level":"error"`).
+    //    `hgy market flag --listing --json --kind scam` refuses the option-like token as a missing
+    //    value (`INVALID_INPUT`) WITHOUT activating `--json` stderr envelope mode (`"level":"error"`),
+    //    and inline `--listing=--json` passes `--json` verbatim (`INVALID_ID_PREFIX`) also without
+    //    activating `--json` stderr mode.
     let out_val = run_hgy(
         &dir,
         OFFLINE_SERVER,
@@ -277,10 +279,25 @@ async fn market_commands_accept_positional_id_and_listing_uniformly_and_reject_c
     assert_eq!(out_val.status.code(), Some(2));
     let stderr_val = String::from_utf8_lossy(&out_val.stderr);
     let err_val: Value = serde_json::from_str(stderr_val.trim())?;
-    assert_eq!(err_val["code"], "INVALID_ID_PREFIX");
+    assert_eq!(err_val["code"], "INVALID_INPUT");
     assert!(
         err_val.get("level").is_none(),
-        "`--listing --json` must treat `--json` as the value of `--listing`, not enable `--json` stderr mode (`level: error`):\n{stderr_val}"
+        "`--listing --json` must not enable `--json` stderr mode (`level: error`):\n{stderr_val}"
+    );
+
+    let out_inline = run_hgy(
+        &dir,
+        OFFLINE_SERVER,
+        &["market", "flag", "--listing=--json", "--kind", "scam"],
+    )
+    .await?;
+    assert_eq!(out_inline.status.code(), Some(2));
+    let stderr_inline = String::from_utf8_lossy(&out_inline.stderr);
+    let err_inline: Value = serde_json::from_str(stderr_inline.trim())?;
+    assert_eq!(err_inline["code"], "INVALID_ID_PREFIX");
+    assert!(
+        err_inline.get("level").is_none(),
+        "`--listing=--json` must treat `--json` as the literal value of `--listing`, not enable `--json` stderr mode (`level: error`):\n{stderr_inline}"
     );
 
     // 4. Missing listing ID on `market relay send` names all three listing-ID forms in code spans

@@ -22,7 +22,7 @@ use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::key_check::recipients::SentTo;
 use crate::key_check::signers::Signers;
 use crate::personal_state_slot::{open_slot, put_slot_plain};
-use crate::{GlobalOpts, bad_input, next_parse, next_str, parse_arg_err};
+use crate::{GlobalOpts, bad_input, next_parse, next_str};
 use bba_crypto::MAX_PERSONAL_STATE_CIPHERTEXT_BYTES;
 use bba_proto::{ErrorCode, PersonalStateViewDto, PutPersonalStateResponseDto, b64_encode};
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
@@ -349,7 +349,7 @@ async fn cmd_state_put(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                     return Err(bad_input("--file specified more than once"));
                 }
                 file_arg = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--file")?,
                 ));
             }
             Long("expected-version") => {

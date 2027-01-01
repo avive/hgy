@@ -7,7 +7,7 @@
 //! `INVALID_SIGNATURE` (exit `3`) on any signature, version-tag, manifest, or hash mismatch.
 
 use crate::CmdArgRef::*;
-use crate::{CliError, GlobalOpts, bad_input, next_str, parse_arg_err};
+use crate::{CliError, GlobalOpts, bad_input, next_str};
 use bba_crypto::{
     MAX_RELEASE_PUBKEY_FILE_BYTES, MAX_RELEASE_SIG_FILE_BYTES, MAX_SHA384SUMS_BYTES,
     parse_release_signature_bytes, parse_release_signing_pubkey, parse_sha384sums, sha384,
@@ -103,22 +103,22 @@ pub(crate) fn cmd_verify_release(
             Long("version") => version = Some(next_str(parser)?),
             Long("sums") => {
                 sums_path = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--sums")?,
                 ));
             }
             Long("sig") => {
                 sig_path = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--sig")?,
                 ));
             }
             Long("pubkey-file") => {
                 pubkey_path = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--pubkey-file")?,
                 ));
             }
             Long("file") => {
                 explicit_files.push(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--file")?,
                 ));
             }
             other => return Err(crate::unexpected_arg_err("verify-release", other)),

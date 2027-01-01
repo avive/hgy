@@ -11,7 +11,7 @@ use crate::mls_state::{living_doc_envelope_b64_sha384, living_doc_envelope_sha38
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    next_parse, next_str, parse_arg_err, print_json,
+    next_parse, next_str, print_json,
 };
 use bba_crypto::{
     HpkePublicKey, LivingDocContext, PROTOCOL_VERSION, PqHpkeBox, SigningAgent, aes256_gcm_open,
@@ -578,7 +578,7 @@ pub(crate) async fn cmd_doc(
             Long("name") => name = Some(next_str(parser)?),
             Long("key-file") if action_str != "delete" => {
                 key_file = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--key-file")?,
                 ));
             }
             Long("key-hex") if action_str != "delete" => {

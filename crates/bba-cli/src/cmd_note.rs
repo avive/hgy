@@ -13,8 +13,8 @@ fn sanitize_or_quarantine(raw: &str) -> String {
 use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::{
-    CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, next_cmd_arg, next_str, parse_arg_err,
-    print_json, sign_request_with_device,
+    CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, next_cmd_arg, next_str, print_json,
+    sign_request_with_device,
 };
 use bba_crypto::TargetContext;
 use bba_proto::{
@@ -137,11 +137,7 @@ async fn cmd_note_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     while let Some(arg) = next_cmd_arg(opts, parser)? {
         match arg.as_arg() {
             CmdArgRef::Long("after") => {
-                let raw = parser
-                    .value()
-                    .map_err(parse_arg_err)?
-                    .to_string_lossy()
-                    .into_owned();
+                let raw = crate::cli_app::next_guarded_option_value(parser, "--after")?;
                 crate::parse_cli_typed_id(IdKind::Note, &raw)?;
                 after = Some(raw);
             }

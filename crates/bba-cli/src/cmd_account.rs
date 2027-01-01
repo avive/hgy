@@ -19,7 +19,7 @@ use crate::hooks_runtime::{enforce_account_lifecycle_floor, enforce_pre_delete_h
 use crate::keystore::LocalKeystoreState;
 use crate::root_key_for_command::{RootSeedFlag, root_key_for_command};
 use crate::{
-    CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, parse_arg_err, print_json,
+    CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, print_json,
     require_passphrase_async, sanitize_pure_text, scan_outbound_dlp, sign_request_with_root,
     validate_and_canonicalize_signup_email,
 };
@@ -682,13 +682,13 @@ async fn cmd_account_delete(
             Long("confirm-username") => confirm_username = Some(next_str(parser)?),
             Long("email-file") => {
                 email_file = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--email-file")?,
                 ));
             }
             Long("email-stdin") => email_stdin = true,
             Long("root-seed-file") => {
                 root_seed_file = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--root-seed-file")?,
                 ));
             }
             Long("token") => token = Some(next_str(parser)?),

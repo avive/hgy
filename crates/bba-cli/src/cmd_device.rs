@@ -28,7 +28,7 @@ use crate::keystore::{
 use crate::root_key_for_command::{RootSeedFlag, root_key_for_command};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    next_parse, next_str, parse_arg_err, print_json, require_passphrase_async, sanitize_pure_text,
+    next_parse, next_str, print_json, require_passphrase_async, sanitize_pure_text,
     scan_outbound_dlp, sign_request_with_device, sign_request_with_root,
 };
 use bba_crypto::{
@@ -377,12 +377,12 @@ async fn cmd_device_add(
             }
             Long("out-keystore") => {
                 out_keystore = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--out-keystore")?,
                 ));
             }
             Long("out-passphrase-file") => {
                 out_passphrase_file = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--out-passphrase-file")?,
                 ));
             }
             Long("out-passphrase-fd") => {
@@ -390,7 +390,7 @@ async fn cmd_device_add(
             }
             Long("root-backup-file") => {
                 root_backup_file = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--root-backup-file")?,
                 ));
             }
             other => return Err(crate::unexpected_arg_err("device add", other)),
@@ -620,7 +620,7 @@ async fn cmd_device_bind(
             Long("device-only") => device_only = true,
             Long("root-backup-file") => {
                 root_backup_file = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--root-backup-file")?,
                 ));
             }
             other => return Err(crate::unexpected_arg_err("device bind", other)),
@@ -882,7 +882,7 @@ async fn cmd_device_revoke(
         match arg.as_arg() {
             Long("root-backup-file") => {
                 root_backup_file = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--root-backup-file")?,
                 ));
             }
             Value(v) if device_id.is_none() => {
@@ -1056,17 +1056,17 @@ async fn cmd_device_recover(
             Long("revoke-device") => revoke_device = Some(next_str(parser)?),
             Long("root-backup-file") => {
                 root_backup_file = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--root-backup-file")?,
                 ));
             }
             Long("out-keystore") => {
                 out_keystore = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--out-keystore")?,
                 ));
             }
             Long("out-passphrase-file") => {
                 out_passphrase_file = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--out-passphrase-file")?,
                 ));
             }
             Long("out-passphrase-fd") => {

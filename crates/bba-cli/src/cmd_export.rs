@@ -14,7 +14,7 @@ use crate::dm_places::remember_shown_request;
 use crate::hooks_state::write_atomic_private_file;
 use crate::inbox_decrypt::{InboxDecryptContext, decrypted_item_to_inbox_json};
 use crate::keystore::LocalKeystoreState;
-use crate::{GlobalOpts, bad_input, keystore_err, next_str, parse_arg_err};
+use crate::{GlobalOpts, bad_input, keystore_err, next_str};
 use bba_crypto::{
     HpkePrivateKey, open_multi_device_personal_state, open_private_list_meta, random_bytes,
 };
@@ -466,7 +466,7 @@ pub(crate) async fn cmd_export(
         match arg.as_arg() {
             Long("out") => {
                 out_dir = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--out")?,
                 ));
             }
             Long("section") => {

@@ -433,7 +433,7 @@ async fn cmd_keys_confirm(
                     return Err(bad_input("`--file` may be given only once"));
                 }
                 file_path = Some(crate::expand_user_path(
-                    parser.value().map_err(crate::parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--file")?,
                 ));
             }
             Long("domain") => {

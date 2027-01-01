@@ -1115,7 +1115,20 @@ where
     .await
 }
 
+/// Read the next option value as UTF-8, preserving explicit `--flag=<value>` syntax verbatim while
+/// rejecting option-looking separate tokens (e.g. `--body --dry-run`) without echoing any inline
+/// `=...` value.
 pub(crate) fn next_str(parser: &mut lexopt::Parser) -> Result<String, CliError> {
+    Ok(read_guarded_option_os_value(parser, None)?
+        .to_string_lossy()
+        .into_owned())
+}
+
+/// Read the next option value verbatim as UTF-8 without refusing option-like tokens.
+///
+/// Use only for flags whose legitimate values start with `-` or `--` (for example
+/// `hgy hook-test --arg -c` / `--arg --strict`, which forwards argv tokens to a hook program).
+pub(crate) fn next_unguarded_str(parser: &mut lexopt::Parser) -> Result<String, CliError> {
     Ok(parser
         .value()
         .map_err(parse_arg_err)?
@@ -1164,6 +1177,27 @@ fn option_name_if_option_like_bytes(bytes: &[u8]) -> Option<&str> {
     None
 }
 
+fn read_guarded_option_os_value(
+    parser: &mut lexopt::Parser,
+    flag: Option<&'static str>,
+) -> Result<std::ffi::OsString, CliError> {
+    if let Some(inline) = parser.optional_value() {
+        return Ok(inline);
+    }
+    let val = parser.value().map_err(parse_arg_err)?;
+    if let Some(opt_name) = option_name_if_option_like_bytes(val.as_encoded_bytes()) {
+        return Err(match flag {
+            Some(flag) => bad_input(format!(
+                "`{flag}` is missing a value (got option `{opt_name}`); pass `{flag}=<value>` if you meant a literal value starting with `-`"
+            )),
+            None => bad_input(format!(
+                "an option is missing its value (got `{opt_name}`); pass `--flag=<value>` if you meant a literal value starting with `-`"
+            )),
+        });
+    }
+    Ok(val)
+}
+
 /// Read an `OsString` flag value, preserving explicit `--flag=<value>` syntax verbatim while
 /// rejecting option-looking separate tokens (e.g. `--mls-state --dry-run`) without echoing any
 /// inline `=...` value.
@@ -1171,16 +1205,7 @@ pub(crate) fn next_guarded_option_os_value(
     parser: &mut lexopt::Parser,
     flag: &'static str,
 ) -> Result<std::ffi::OsString, CliError> {
-    if let Some(inline) = parser.optional_value() {
-        return Ok(inline);
-    }
-    let val = parser.value().map_err(parse_arg_err)?;
-    if let Some(opt_name) = option_name_if_option_like_bytes(val.as_encoded_bytes()) {
-        return Err(bad_input(format!(
-            "`{flag}` is missing a value (got option `{opt_name}`); pass `{flag}=<value>` if you meant a literal value starting with `-`"
-        )));
-    }
-    Ok(val)
+    read_guarded_option_os_value(parser, Some(flag))
 }
 
 /// UTF-8 wrapper around [`next_guarded_option_os_value`] for string-valued flags.
@@ -2780,9 +2805,10 @@ async fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
             CmdArgRef::Long("device-only") => device_only = true,
             CmdArgRef::Long("save-keychain") => save_keychain = true,
             CmdArgRef::Long("root-backup-file") => {
-                root_backup_file = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
-                ));
+                root_backup_file = Some(crate::expand_user_path(next_guarded_option_os_value(
+                    parser,
+                    "--root-backup-file",
+                )?));
             }
             other => return Err(unexpected_arg_err("init", other)),
         }
@@ -5244,9 +5270,10 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             CmdArgRef::Long("headline") => headline = Some(next_str(parser)?),
             CmdArgRef::Long("bio") => bio = Some(next_str(parser)?),
             CmdArgRef::Long("root-backup-file") => {
-                root_backup_file = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
-                ));
+                root_backup_file = Some(crate::expand_user_path(next_guarded_option_os_value(
+                    parser,
+                    "--root-backup-file",
+                )?));
             }
             CmdArgRef::Long("resend") => resend = true,
             other => return Err(unexpected_arg_err("signup", other)),
@@ -10618,7 +10645,9 @@ async fn cmd_hook_test(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     while let Some(arg) = next_cmd_arg(opts, parser)? {
         match arg.as_arg() {
             CmdArgRef::Long("program") => program = Some(next_str(parser)?),
-            CmdArgRef::Long("arg") => args.push(next_str(parser)?),
+            // Hook program arguments routinely begin with `-` or `--` (for example `/bin/sh -c`
+            // or `--strict`), so `--arg` reads verbatim rather than refusing option-shaped tokens.
+            CmdArgRef::Long("arg") => args.push(next_unguarded_str(parser)?),
             CmdArgRef::Long("kind") => {
                 let raw = next_str(parser)?;
                 kind = Some(crate::hooks_runtime::HookKind::parse(&raw).ok_or_else(|| {

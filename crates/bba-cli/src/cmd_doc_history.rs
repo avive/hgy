@@ -18,7 +18,7 @@ use crate::ctx::Ctx;
 use crate::keystore::{decode_hex_32_zeroizing, read_key_hex_file};
 use crate::mls_sync::MlsSession;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
-use crate::{GlobalOpts, bad_input, frame_untrusted_field, next_parse, next_str, parse_arg_err};
+use crate::{GlobalOpts, bad_input, frame_untrusted_field, next_parse, next_str};
 use bba_crypto::{aes256_gcm_open, living_doc_aead_aad, living_doc_head_digest_sha384};
 use bba_proto::{
     IdKind, LivingDocViewDto, MAX_LIVING_DOC_NAME_BYTES, b64_decode, b64_encode, format_typed_id,
@@ -368,7 +368,7 @@ pub(crate) async fn cmd_doc_history(
                     return Err(bad_input("--key-file specified more than once"));
                 }
                 key_file = Some(crate::expand_user_path(
-                    parser.value().map_err(parse_arg_err)?,
+                    crate::cli_app::next_guarded_option_os_value(parser, "--key-file")?,
                 ));
             }
             Long("key-hex") => {
