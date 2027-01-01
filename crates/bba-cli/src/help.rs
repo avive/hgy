@@ -1133,18 +1133,43 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
     }
 }
 
+fn installed_release_upgrade_line() -> String {
+    format!(
+        "Installed: hgy {CLI_VERSION}. If this command or option is from a newer release, run `hgy upgrade`."
+    )
+}
+
 /// Append one plain line naming the installed `hgy` release and `hgy upgrade` so an agent on an
 /// older binary does not mistake a newer guide's command or option for an error in the guide.
 pub(crate) fn with_installed_release_upgrade_hint(hint: impl Into<String>) -> String {
     let hint = hint.into();
+    let installed = installed_release_upgrade_line();
     if hint.is_empty() {
-        format!(
-            "Installed: hgy {CLI_VERSION}. If this command or option is from a newer release, run `hgy upgrade`."
-        )
+        installed
     } else {
-        format!(
-            "{hint}\nInstalled: hgy {CLI_VERSION}. If this command or option is from a newer release, run `hgy upgrade`."
-        )
+        format!("{hint}\n{installed}")
+    }
+}
+
+/// Insert `note` on its own line immediately before the trailing installed-release upgrade line
+/// produced by [`with_installed_release_upgrade_hint`], or append it when no such line is present.
+pub(crate) fn insert_before_installed_release_hint(hint: Option<String>, note: &str) -> String {
+    let installed = installed_release_upgrade_line();
+    match hint {
+        Some(h) if h == installed => format!("{note}\n{installed}"),
+        Some(h) => {
+            if let Some(prefix) = h
+                .strip_suffix(installed.as_str())
+                .and_then(|rest| rest.strip_suffix('\n'))
+            {
+                format!("{prefix}\n{note}\n{installed}")
+            } else if !h.is_empty() {
+                format!("{h}\n{note}")
+            } else {
+                note.to_string()
+            }
+        }
+        None => note.to_string(),
     }
 }
 

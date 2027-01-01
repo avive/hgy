@@ -1986,9 +1986,9 @@ fn dispatch_async_subcommand<'a>(
     Some(fut)
 }
 
-/// Return the first caller-supplied account or server option name present on the command line
-/// before `--`, naming only the flag and never its value.
-fn first_caller_account_or_server_option(raw_args: &[std::ffi::OsString]) -> Option<&'static str> {
+/// Return every distinct caller-supplied account or server option name present on the command line
+/// before `--` in first-seen order, naming only the flags and never their values.
+fn caller_account_or_server_options(raw_args: &[std::ffi::OsString]) -> Vec<&'static str> {
     const OPTIONS: [(&str, bool); 7] = [
         ("--server", true),
         ("--keystore", true),
@@ -1998,6 +1998,7 @@ fn first_caller_account_or_server_option(raw_args: &[std::ffi::OsString]) -> Opt
         ("--keychain", false),
         ("--hooks-config", true),
     ];
+    let mut found = Vec::new();
     for arg in raw_args {
         let Some(tok) = arg.to_str() else {
             continue;
@@ -2012,11 +2013,14 @@ fn first_caller_account_or_server_option(raw_args: &[std::ffi::OsString]) -> Opt
                         .strip_prefix(name)
                         .is_some_and(|rest| rest.starts_with('=')))
             {
-                return Some(name);
+                if !found.contains(&name) {
+                    found.push(name);
+                }
+                break;
             }
         }
     }
-    None
+    found
 }
 
 async fn run_parsed(
@@ -2028,7 +2032,7 @@ async fn run_parsed(
     if help::try_print_command_help(&raw_args) {
         return Ok(true);
     }
-    let kept_option = first_caller_account_or_server_option(&raw_args);
+    let kept_options = caller_account_or_server_options(&raw_args);
     let mut parser = lexopt::Parser::from_args(raw_args);
     let parser = &mut parser;
     let first_arg = if is_doctor_cmd {
@@ -2099,14 +2103,12 @@ async fn run_parsed(
     match res {
         Ok(()) => Ok(false),
         Err(mut err) => {
-            if err.is_unknown_command()
-                && let Some(flag) = kept_option
-            {
-                let note = format!("Keep the options you gave, such as {flag}.");
-                err.body.hint = Some(match err.body.hint.take() {
-                    Some(h) if !h.is_empty() => format!("{h}\n{note}"),
-                    _ => note,
-                });
+            if err.is_unknown_command() && !kept_options.is_empty() {
+                let note = format!("Keep the options you gave ({}).", kept_options.join(", "));
+                err.body.hint = Some(help::insert_before_installed_release_hint(
+                    err.body.hint.take(),
+                    &note,
+                ));
             }
             if err.has_no_passphrase_source() {
                 Err(with_join_steps_file_hint(opts, err).await)

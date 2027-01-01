@@ -108,7 +108,7 @@ async fn unknown_command_or_option_names_installed_release_and_upgrade_without_s
         ),
     ];
 
-    let expected_keep_server = "Keep the options you gave, such as --server.";
+    let expected_keep_server = "Keep the options you gave (--server).";
     for &(label, args, is_unknown_cmd, forbid_server_in_hint) in cases {
         for json_mode in [false, true] {
             let mut full_args: Vec<&str> = Vec::with_capacity(args.len() + 1);
@@ -157,10 +157,10 @@ async fn unknown_command_or_option_names_installed_release_and_upgrade_without_s
             if is_unknown_cmd {
                 assert!(
                     hint_lines.len() >= 3
-                        && hint_lines[hint_lines.len() - 2] == expected_line.as_str()
-                        && hint_lines.last() == Some(&expected_keep_server)
+                        && hint_lines[hint_lines.len() - 2] == expected_keep_server
+                        && hint_lines.last() == Some(&expected_line.as_str())
                         && (!forbid_server_in_hint || !hint.contains(&server_url)),
-                    "{label} (json={json_mode}) with --server must keep upgrade line, end with keep-options sentence, and never echo option values; got: {hint:?}"
+                    "{label} (json={json_mode}) with --server must place keep-options sentence immediately before upgrade line and never echo option values; got: {hint:?}"
                 );
             } else {
                 assert!(
@@ -205,8 +205,8 @@ async fn unknown_command_or_option_names_installed_release_and_upgrade_without_s
     }
 
     // Every supported account/server option — before or after the mistyped command, separate or
-    // `=value` — ends the hint with `"Keep the options you gave, such as <flag>."` and never
-    // prints the option's value.
+    // `=value` — inserts `"Keep the options you gave (<flag>)."` immediately before the
+    // `"Installed: hgy …"` line and never prints the option's value.
     for (label, args, expected_flag, forbidden_value) in [
         (
             "leading --keystore",
@@ -279,11 +279,124 @@ async fn unknown_command_or_option_names_installed_release_and_upgrade_without_s
         assert_eq!(out.status.code(), Some(2), "{label}");
         let err: Value = serde_json::from_slice(&out.stderr)?;
         let hint = err["hint"].as_str().unwrap_or("");
-        let expected_note = format!("Keep the options you gave, such as {expected_flag}.");
+        let expected_note = format!("Keep the options you gave ({expected_flag}).");
+        let lines: Vec<&str> = hint.lines().collect();
         assert!(
-            hint.lines().last() == Some(expected_note.as_str()) && !hint.contains(forbidden_value),
-            "{label} must end with `{expected_note}` and never echo `{forbidden_value}`; got: {hint:?}"
+            lines.len() >= 3
+                && lines[lines.len() - 2] == expected_note.as_str()
+                && lines.last() == Some(&expected_line.as_str())
+                && !hint.contains(forbidden_value),
+            "{label} must place `{expected_note}` immediately before `{expected_line}` and never echo `{forbidden_value}`; got: {hint:?}"
         );
+    }
+
+    // Multiple account/server options — leading, trailing, mixed, `=value`, repeated (deduplicated
+    // in first-seen order), and stopping before `--` — list every distinct option given inside
+    // `"Keep the options you gave (...)."` immediately before `"Installed: hgy …"`, never echoing
+    // any value (including real passphrase-file paths or secrets), in both plain and `--json` mode.
+    let pass_file = home.join("secret-pass.txt");
+    std::fs::write(&pass_file, "super-secret-passphrase-never-echo\n")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&pass_file, std::fs::Permissions::from_mode(0o600))?;
+    }
+    let pass_file_str = pass_file.to_string_lossy().into_owned();
+    let multi_cases: [(&str, Vec<&str>, &str, Vec<&str>); 3] = [
+        (
+            "multiple leading options",
+            vec![
+                "--server",
+                "https://private.example",
+                "--keystore",
+                "/tmp/secret-ks.json",
+                "--passphrase-file",
+                pass_file_str.as_str(),
+                "status",
+            ],
+            "Keep the options you gave (--server, --keystore, --passphrase-file).",
+            vec![
+                "https://private.example",
+                "/tmp/secret-ks.json",
+                pass_file_str.as_str(),
+                "super-secret-passphrase-never-echo",
+            ],
+        ),
+        (
+            "mixed before and after subcommand with =value and --keychain",
+            vec![
+                "--server",
+                "https://private.example",
+                "group",
+                "info",
+                "--keystore=/tmp/secret-ks.json",
+                "--passphrase-file",
+                pass_file_str.as_str(),
+                "--keychain",
+            ],
+            "Keep the options you gave (--server, --keystore, --passphrase-file, --keychain).",
+            vec![
+                "https://private.example",
+                "/tmp/secret-ks.json",
+                pass_file_str.as_str(),
+                "super-secret-passphrase-never-echo",
+            ],
+        ),
+        (
+            "deduplicated in first-seen order and ignores options after --",
+            vec![
+                "--keystore",
+                "/tmp/ks-1.json",
+                "status",
+                "--server",
+                "https://private.example",
+                "--keystore",
+                "/tmp/ks-2.json",
+                "--hooks-config=/tmp/secret-hooks.toml",
+                "--",
+                "--mls-state",
+                "/tmp/ignored-mls.enc",
+            ],
+            "Keep the options you gave (--keystore, --server, --hooks-config).",
+            vec![
+                "/tmp/ks-1.json",
+                "/tmp/ks-2.json",
+                "https://private.example",
+                "/tmp/secret-hooks.toml",
+                "--mls-state",
+                "/tmp/ignored-mls.enc",
+            ],
+        ),
+    ];
+    for (label, args, expected_note, forbidden_values) in &multi_cases {
+        for json_mode in [false, true] {
+            let mut full_args: Vec<&str> = Vec::with_capacity(args.len() + 1);
+            if json_mode {
+                full_args.push("--json");
+            }
+            full_args.extend(args.iter().copied());
+            let out = HgyRun::new(&home)
+                .no_connect_retries()
+                .output(&full_args)
+                .await?;
+            assert_eq!(out.status.code(), Some(2), "{label} (json={json_mode})");
+            let stderr_text = std::str::from_utf8(&out.stderr)?;
+            let err: Value = serde_json::from_str(stderr_text)?;
+            let hint = err["hint"].as_str().unwrap_or("");
+            let lines: Vec<&str> = hint.lines().collect();
+            assert!(
+                lines.len() >= 3
+                    && lines[lines.len() - 2] == *expected_note
+                    && lines.last() == Some(&expected_line.as_str()),
+                "{label} (json={json_mode}) must place `{expected_note}` immediately before `{expected_line}`; got: {hint:?}"
+            );
+            for forbidden in forbidden_values {
+                assert!(
+                    !stderr_text.contains(forbidden),
+                    "{label} (json={json_mode}) must never echo `{forbidden}`; got stderr: {stderr_text:?}"
+                );
+            }
+        }
     }
 
     // Negative control: an unexpected positional argument (not an unknown command or option) keeps
