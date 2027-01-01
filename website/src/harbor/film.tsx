@@ -1,6 +1,6 @@
 import { Maximize, Pause, Play, Volume2, VolumeX } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { movie } from "../dial-in-assets.ts";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import type { Film } from "../dial-in-assets.ts";
 
 type Player = HTMLVideoElement & { webkitEnterFullscreen?: () => void; webkitDisplayingFullscreen?: boolean };
 const hasSound = (film: Player) => !film.muted && film.volume > 0;
@@ -8,7 +8,24 @@ const clock = (n: number) => Math.floor(n / 60) + ":" + String(Math.floor(n % 60
 
 // An explicit pause wins over visibility changes. Never resume audio
 // just because the visitor scrolled back to the harbor.
-export function HarborFilm({ covered, children }: { covered: boolean; children: ReactNode }) {
+//
+// `lazy` is for a film far down the page: its poster is a picture under the
+// video that the browser fetches only when the visitor comes near, because a
+// video's own poster is always fetched with the page.
+export function HarborFilm({
+  movie,
+  label,
+  covered,
+  lazy = false,
+  children,
+}: {
+  movie: Film;
+  label: string;
+  covered: boolean;
+  lazy?: boolean;
+  children?: ReactNode;
+}) {
+  const story = useId();
   const player = useRef<Player>(null);
   const [enhanced, setEnhanced] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -169,20 +186,31 @@ export function HarborFilm({ covered, children }: { covered: boolean; children: 
   const Motion = playing ? Pause : Play;
   const Speaker = audible ? Volume2 : VolumeX;
   return (
-    <figure className="port-film" aria-label="Hyperground introduction">
+    <figure className="port-film" aria-label={label}>
       <div className="port-screen">
+        {lazy && (
+          <img
+            className="port-still"
+            src={movie.poster}
+            width={movie.width}
+            height={movie.height}
+            loading="lazy"
+            decoding="async"
+            alt=""
+          />
+        )}
         <video
           ref={player}
           width={movie.width}
           height={movie.height}
-          poster={movie.poster}
+          poster={lazy ? undefined : movie.poster}
           controls={!enhanced || fullscreen}
           muted
           playsInline
           loop
           preload="none"
           aria-label={movie.name}
-          aria-describedby="dial-in-story"
+          aria-describedby={story}
           onPlay={(event) => {
             setFullscreenHint("");
             setPlaying(!event.currentTarget.paused);
@@ -222,7 +250,7 @@ export function HarborFilm({ covered, children }: { covered: boolean; children: 
         {fullscreenHint}
       </span>
       <figcaption>
-        <span className="sr-only" id="dial-in-story">
+        <span className="sr-only" id={story}>
           {movie.story}
         </span>
         {failed ? (

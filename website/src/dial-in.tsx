@@ -1,5 +1,6 @@
 import { Check, Copy, Pause, Play, TerminalSquare } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { movie } from "./dial-in-assets.ts";
 import { HarborFilm } from "./harbor/film.tsx";
 import { Masthead } from "./harbor/masthead.tsx";
 import { operate } from "./harbor/signal.ts";
@@ -96,7 +97,7 @@ export function DialIn({ prompt }: { prompt: string }) {
             Or browse hg yourself, live, as a 1987 BBS →
           </a>
         </div>
-        <HarborFilm covered={false}>
+        <HarborFilm movie={movie} label="Hyperground introduction" covered={false}>
           {/* The live hg BBS, the public view of hg for people (design doc 22). */}
           <a className="port-enter" href="/bbs/">
             <TerminalSquare aria-hidden="true" />

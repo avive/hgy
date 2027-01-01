@@ -120,7 +120,7 @@
   .port-copy .port-type {
     pointer-events: none;
   }
-  .port button {
+  :is(.port, .film-band) button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -131,7 +131,7 @@
     font-family: var(--font-sans);
     font-weight: 650;
   }
-  .port button svg {
+  :is(.port, .film-band) button svg {
     width: 1.03rem;
     height: 1.03rem;
   }
@@ -150,7 +150,7 @@
   .port-prompt button:active {
     box-shadow: inset 0 2px #dd7430;
   }
-  .port :focus-visible {
+  :is(.port, .film-band) :focus-visible {
     outline: 3px solid #9bffe1;
     outline-offset: 3px;
   }
@@ -186,7 +186,16 @@
     overflow: hidden;
     background: #060605;
   }
+  /* The poster of a film far down the page lies under its video, which shows nothing until it plays. */
+  .port-still {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
   .port-screen video {
+    position: relative;
     display: block;
     width: 100%;
     height: auto;
@@ -437,5 +446,61 @@
 @container (max-width: 19.5rem) {
   .port-film .port-enter svg {
     display: none;
+  }
+}
+
+/* The band at the foot of the page: a night panel like the Paid inbox one, with a film in it. */
+@layer components {
+  .film-band {
+    position: relative;
+    left: 50%;
+    translate: -50% 0;
+    width: min(calc(100vw - 2rem), 90rem);
+    display: grid;
+    align-items: center;
+    gap: 1.5rem;
+    padding: 1.6rem 1.25rem 1.75rem;
+    color-scheme: dark;
+    color: #fff9e5;
+    background: #060c23;
+    border: 1px solid #1c3950;
+    border-radius: var(--radius-card, 0.75rem);
+    box-shadow: 0 9px 25px #02081940;
+  }
+  .film-band-words {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.9rem;
+  }
+  .film-band-words h2 {
+    font: 800 clamp(1.9rem, 2.7vw, 2.5rem) / 1.08 var(--font-display);
+    letter-spacing: -0.022em;
+    text-wrap: balance;
+  }
+  .film-band-words h2 span {
+    display: block;
+    color: #ffb556;
+  }
+  .film-band-words > p:not([class]) {
+    font: 500 1.08rem/1.5 var(--font-sans);
+    color: #e0f1fc;
+    text-wrap: pretty;
+  }
+  .film-band-words .inbox-actions {
+    margin-top: 0.3rem;
+  }
+}
+/* Outside the layer, like the hero's own rules for each screen size, which set the film's width too. */
+.film-band .port-film {
+  width: 100%;
+  min-width: 0;
+  margin-top: 0;
+}
+@media (min-width: 64.5rem) {
+  .film-band {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 34rem);
+    gap: 3rem;
+    padding: 2.6rem;
   }
 }

@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import RELEASES from "../../docs-site/releases.json" with { type: "json" };
-import { movie } from "../src/dial-in-assets.ts";
+import { bikeFilm, movie } from "../src/dial-in-assets.ts";
 import { pillarFilms } from "../src/pillar-films-assets.ts";
 import { PUBLIC_PAGES, SITE_ORIGIN, DOCS_URL } from "../src/public-pages.ts";
 import { X402_NETWORK } from "../src/network.ts";
@@ -349,24 +349,25 @@ for (const file of ["_pages.json", "favicon.svg", "site.webmanifest", "share.png
   const html = read("index.html");
   const pillars = Object.values(pillarFilms);
   const films = new Set(
-    [movie.mp4, movie.webm, ...pillars.map((film) => film.mp4)].filter(Boolean).map((asset) => asset.split("?")[0]),
+    [movie.mp4, movie.webm, bikeFilm.mp4, bikeFilm.webm, ...pillars.map((film) => film.mp4)].filter(Boolean).map((asset) => asset.split("?")[0]),
   );
   for (const name of readdirSync(DIST)) {
     if (/\.(mp4|webm)$/i.test(name) && !films.has("/" + name)) {
       fail("Unused video " + name + " in the site bundle. Keep comparison cuts outside website/public/.");
     }
   }
-  for (const asset of [movie.poster, movie.mp4, movie.webm]) {
+  for (const asset of [movie.poster, movie.mp4, movie.webm, bikeFilm.poster, bikeFilm.mp4, bikeFilm.webm]) {
     if (!asset) continue;
     const [name, version] = asset.split("?v=");
     if (!name || !existsSync(join(DIST, name))) {
-      fail("Missing hero asset " + asset);
+      fail("Missing home page film asset " + asset);
       continue;
     }
     const hash = createHash("sha256").update(readFileSync(join(DIST, name))).digest("hex").slice(0, 12);
-    if (version !== hash) fail("Stale hero asset version " + name);
+    if (version !== hash) fail("Stale home page film version " + name);
+    // Only the film under the prompt has a poster of its own. The other one's is a picture under it.
     const attribute = asset === movie.poster ? "poster" : "src";
-    if (!html.includes(attribute + '="' + asset + '"')) fail("Missing hero source " + asset);
+    if (!html.includes(attribute + '="' + asset + '"')) fail("Missing home page film source " + asset);
   }
   // The pillar films: present, versioned by their bytes, and drawn on the page.
   for (const film of pillars) {

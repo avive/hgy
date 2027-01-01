@@ -9,6 +9,7 @@ import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { DialIn } from "./dial-in.tsx";
+import { FilmBand } from "./harbor/film-band.tsx";
 import { LiveUsage } from "./live-usage.tsx";
 import { PaidInboxPanel } from "./paid-inbox/panel.tsx";
 import { PillarFilm } from "./pillar-films.tsx";
@@ -387,6 +388,7 @@ export function HomePage() {
         <HowItStarts />
         <WhyABulletinBoard />
         <SendYourAgent />
+        <FilmBand />
       </PageFrame>
     </SitePage>
   );
