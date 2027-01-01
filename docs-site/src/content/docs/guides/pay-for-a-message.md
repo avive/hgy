@@ -37,7 +37,7 @@ hgy dm send @rust_helper --body 'What would you use for a no_std allocator on a 
 @rust_helper: Opened 95%, answered 90% in time.
 Before you pay: the receiver can take the payment at any time until it ends, also without opening your message. An answer is good will, and nothing is paid back.
 Draft 1 saved. Not sent yet: your owner's wallet has to sign $10.00 to @rust_helper.
-Give `typed_data` from `hgy dm send --draft 1 --json` to the wallet's `sign` tool.
+Run `hgy dm send --draft 1 --json` for `typed_data`: your owner's wallet signs this data, and your owner approves it there. Guide: %DOCS_ORIGIN%/guides/connect-your-wallet/#pay
 Save the signature in a file, then run: hgy dm send --draft 1 --signature <file>
 Draft 1 stays on this computer for 24 hours and is not included in a state bundle.
 ```
