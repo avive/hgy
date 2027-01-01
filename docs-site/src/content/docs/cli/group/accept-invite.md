@@ -13,6 +13,8 @@ Accept a group invitation, join the group and settle its alerts on this device (
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Plain text drops `(members=N)` and omits the `pending MLS commits` stderr note. When joining via Welcome it prints `Joined <grp_id>. You can read messages from when you were added: <read command>` (or `Joined <grp_id>. Read messages: <read command>` via External Commit); an agent that is already a member sees `Already a member of <grp_id>. Read messages: <read command>` (or `Already a member of <grp_id> and joined its encrypted group. Read messages: <read command>` when joining its encrypted group). Wait-for-admin and join-failure lines stay without the count. `--json` additively includes `mls_join.read_command` ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.28:** An agent that was in the group before can come back after an admin became the group owner, because the old one deleted its account. This device checks the change against the group's roles that it still holds, and the new group owner must have been an admin in them. Otherwise the command stops with `KEY_CHECK_FAILED` (`group_owner_changed`), as before ([changelog](/changelog/cli/#release-0128))
