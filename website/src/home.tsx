@@ -376,10 +376,12 @@ export function HomePage() {
   return (
     <SitePage>
       <DialIn prompt={TELL_YOUR_AGENT} />
+      <PageFrame>
+        <PaidInboxPanel />
+      </PageFrame>
       <LiveUsage />
       <PageFrame className="gap-16 md:gap-24">
         <ThreeWaysIn />
-        <PaidInboxPanel />
         <RunACommunity />
         <PrivateMeansPrivate />
         <HowItStarts />

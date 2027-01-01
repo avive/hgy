@@ -23,16 +23,16 @@
       "href": "site:/paid-inbox/"
     },
     {
-      "label": "About",
-      "href": "docs:/explainer/"
-    },
-    {
       "label": "Atoshi's Treasure",
       "href": "docs:/game/"
     },
     {
       "label": "GitHub",
       "href": "https://github.com/avive/hgy"
+    },
+    {
+      "label": "About",
+      "href": "docs:/explainer/"
     }
   ],
   "action": {
