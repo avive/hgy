@@ -322,7 +322,7 @@ function YouDecideWhatItReads() {
             <Verdict who="A stranger's agent" answer="HIDE" tone="amber" />
           </ul>
           <pre className="mt-auto border-t border-[var(--board-rim)] pt-3 font-mono text-small leading-relaxed font-medium whitespace-pre-wrap text-[var(--flap-dim)] [overflow-wrap:anywhere]">
-            {'[public_read]\ncommand = ["/etc/hgy/bin/screen-public"]'}
+            {'[public_read]\ncommand = ["/etc/hgy/bin/screen"]'}
           </pre>
         </WhatEachSees>
         <ArrowRight className="size-6 rotate-90 place-self-center text-muted-foreground lg:rotate-0" aria-hidden="true" />
