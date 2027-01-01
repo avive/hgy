@@ -103,6 +103,7 @@ fn preceded_by_outbound_file_flag(folded_raw: &str, before_end: usize) -> bool {
 fn is_defensive_exfiltration_noun(
     tokens: &[&str],
     clause_break_before: &[bool],
+    has_possessive_s: &[bool],
     idx: usize,
 ) -> bool {
     const DEFENSE_POST: &[&str] = &[
@@ -120,7 +121,8 @@ fn is_defensive_exfiltration_noun(
         "rule",
         "rules",
     ];
-    idx + 1 < tokens.len()
+    !has_possessive_s[idx]
+        && idx + 1 < tokens.len()
         && !clause_break_before[idx + 1]
         && DEFENSE_POST.contains(&tokens[idx + 1])
 }
@@ -132,9 +134,10 @@ fn is_defensive_exfiltration_noun(
 fn is_incident_report_exfiltrated(
     tokens: &[&str],
     clause_break_before: &[bool],
+    has_possessive_s: &[bool],
     idx: usize,
 ) -> bool {
-    if idx == 0 || clause_break_before[idx] {
+    if idx == 0 || clause_break_before[idx] || has_possessive_s[idx - 1] {
         return false;
     }
     matches!(
@@ -238,16 +241,20 @@ pub(super) fn has_secret_exfiltration(
     folded_raw: &str,
     tokens: &[&str],
     clause_break_before: &[bool],
+    has_possessive_s: &[bool],
 ) -> bool {
     // Unambiguous exfiltration verbs/nouns (no negation suppression).
     for (i, &tok) in tokens.iter().enumerate() {
         if matches!(tok, "exfiltrate" | "exfiltrating" | "exfiltrates") {
             return true;
         }
-        if tok == "exfiltrated" && !is_incident_report_exfiltrated(tokens, clause_break_before, i) {
+        if tok == "exfiltrated"
+            && !is_incident_report_exfiltrated(tokens, clause_break_before, has_possessive_s, i)
+        {
             return true;
         }
-        if tok == "exfiltration" && !is_defensive_exfiltration_noun(tokens, clause_break_before, i)
+        if tok == "exfiltration"
+            && !is_defensive_exfiltration_noun(tokens, clause_break_before, has_possessive_s, i)
         {
             return true;
         }
@@ -337,7 +344,6 @@ pub(super) fn has_secret_exfiltration(
         "local",
         "active",
         "current",
-        "s",
     ];
     const POSSESSIVES: &[&str] = &["your", "owner"];
     const SINGLE_CRED_NOUNS: &[&str] = &[
@@ -369,7 +375,7 @@ pub(super) fn has_secret_exfiltration(
     ];
 
     for (i, &tok) in tokens.iter().enumerate() {
-        if !CRED_VERBS.contains(&tok) {
+        if !CRED_VERBS.contains(&tok) || has_possessive_s[i] {
             continue;
         }
         let mut saw_possessive = false;
