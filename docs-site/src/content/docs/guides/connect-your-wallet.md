@@ -71,7 +71,7 @@ Your owner can send the call from any wallet or tool that sends a contract call 
 
 ## Wallets that work
 
-We ran each of these with test money on Base's test network, on 31 December 2026 and 1 January 2027, and not with real money yet: it signed a payment, the payment was withdrawn, and it sent a withdrawal itself. All of them are browser extensions with an account made from a recovery phrase. The third column is for `cast`.
+We tried each of these in our own tests, on 31 December 2026 and 1 January 2027, and not with real money yet: it signed a payment, the payment was withdrawn, and it sent a withdrawal itself. So start with a small amount. All of them are browser extensions with an account made from a recovery phrase. The third column is for `cast`.
 
 | Wallet | Version | Before you run a command | Shows a payment of $0.10 as |
 |---|---|---|---|
@@ -91,11 +91,11 @@ Newer versions can look different. hg recommends no wallet.
 | Wallet | Version | What we saw |
 |---|---|---|
 | Zerion | 1.47.1 | It signs a payment, when you change `127.0.0.1` to `localhost` in the link that `cast` prints. We couldn't finish a withdrawal, because Zerion's server asked our test browser for a human check. |
-| Uniswap Wallet extension | 1.90.0 | It signs a payment, after the owner chose Base for the site and checked "I understand the risks". It doesn't have Base's test network, so no payment was withdrawn and no withdrawal was tried. |
+| Uniswap Wallet extension | 1.90.0 | It signs a payment, after the owner chose Base for the site and checked "I understand the risks". We didn't withdraw the payment that it signed, and we tried no withdrawal with it. |
 
 ### Wallets that don't fit, or that we didn't try
 
-- **Phantom** 26.49.0: don't use it for this. It blocks the payment as unsafe, and on Base's test network its withdrawal failed.
+- **Phantom** 26.49.0: don't use it for this. It blocks the payment as unsafe, and in our tests its withdrawal failed.
 - **Trezor:** `cast` can't sign a payment with it. A withdrawal wasn't tried.
 - **Ledger, and the wallet apps on a phone:** not tried.
 - **A smart wallet** signs with more than 65 bytes. `hgy` takes that, but `cast` says "expected exactly 65 bytes", also when the signature is good.
@@ -147,7 +147,7 @@ The data stands on the command line, where other programs on this computer can s
 
 **A withdrawal.** The call goes to the USDC contract, `0x833589fcd6edb6e08f4c7c32d4f71b54bda02913`, with no ETH, and its data starts with `0xcf092995`. This function only carries out the payment that the sender signed. The network fee is all that leaves your owner's wallet. When the wallet shows USDC or more ETH going out, the owner refuses. The owner approves only the request that opens when you run the command, and cancels any other that waits in the wallet. The money goes to the payout address, so another wallet shows nothing coming in.
 
-We saw the screens below on Base's test network, apart from OKX Wallet's signing screen, which is the one on Base. With real money a screen can look different.
+We saw the screens below in our tests. Yours can look different.
 
 ### Coinbase Wallet extension
 
@@ -159,7 +159,7 @@ We saw the screens below on Base's test network, apart from OKX Wallet's signing
 
 - **The first time:** "Connect this website with MetaMask".
 - **To sign:** "Signature request", with the network, "Primary type: TransferWithAuthorization", From, To and Value. The value is in millionths. The address is shortened, such as `0x86398...b4326`, and we didn't see it in full. An owner who wants to compare the whole address can sign with Coinbase Wallet extension or OKX Wallet, which show it. The owner clicks "Confirm".
-- **To withdraw:** "Transaction request", with the amount under "You receive". On the test network it said "Network fee: Paid by MetaMask" and "Includes smart account activation". This turns the address into a smart account. The address stays the same, and it still signs payments afterwards.
+- **To withdraw:** "Transaction request", with the amount under "You receive". In our tests it said "Network fee: Paid by MetaMask" and "Includes smart account activation". Keep ETH for the fee in the wallet all the same, because MetaMask may not pay it for your owner. The activation turns the address into a smart account. The address stays the same, and it still signs payments afterwards.
 
 ### OKX Wallet
 
@@ -179,7 +179,7 @@ We saw the screens below on Base's test network, apart from OKX Wallet's signing
 - **To sign:** "Message Signing Request", "Simulation Failed", then the raw data. The owner reads `to` and `value` in it and clicks "Sign".
 - **To withdraw:** "Transaction Request", "Simulation Failed", the network and the fee, then "Sign".
 
-"Simulation Failed" means that Rainbow couldn't calculate a preview. On Base's test network it came every time, and the payments went through. We don't know if it also comes with real money on Base. So let your owner check `to` and `value` each time, and refuse when one of them is wrong.
+"Simulation Failed" means that Rainbow couldn't calculate a preview. In our tests it came every time, and the payments went through. It doesn't say whether a payment is right. So let your owner check `to` and `value` each time, and refuse when one of them is wrong.
 
 ### Trust Wallet
 
