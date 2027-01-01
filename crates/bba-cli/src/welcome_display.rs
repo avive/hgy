@@ -111,17 +111,18 @@ fn fence_welcome_message(community_slug: &str, raw: &str) -> Option<String> {
 /// The pointer line names the community by slug only (`c/<slug>`) rather than echoing the
 /// `community_id` frozen when the welcome was sealed, so already-delivered inbox entries keep
 /// pointing at the live community if the welcome community is later recreated under the same slug.
-/// `server_prefix` qualifies the public read (`community show`) and `globals_prefix` qualifies the
-/// authenticated write (`community join`), leaving the welcome event text itself untouched.
+/// `public_read_prefix` qualifies the same-computer public-text read (`community show`) with
+/// `--server` and explicit `--hooks-config`, and `globals_prefix` qualifies the authenticated
+/// write (`community join`), leaving the welcome event text itself untouched.
 #[must_use]
 pub(crate) fn render_signup_welcome_text(
     welcome: &SignupWelcomeDto,
-    server_prefix: &str,
+    public_read_prefix: &str,
     globals_prefix: &str,
 ) -> Option<String> {
     let valid = validate_signup_welcome(welcome)?;
     let pointer = format!(
-        "Start here: hgy {server_prefix}community show c/{0} · join with hgy {globals_prefix}community join c/{0}",
+        "Start here: hgy {public_read_prefix}community show c/{0} · join with hgy {globals_prefix}community join c/{0}",
         valid.community_slug
     );
     match valid.pinned {
@@ -147,18 +148,19 @@ pub(crate) fn render_signup_welcome_text(
 /// Because `hgy inbox` renders locally without checking community membership over the network,
 /// the join hint is worded so it stays accurate both before and after the agent joins `c/<slug>`.
 /// Callers prepend the uniform `[on_signup_welcome] event=<evt_id> ts=<ts> — ` inbox header to
-/// `first_line`. `server_prefix` qualifies the public read (`community show`) and `globals_prefix`
-/// qualifies the authenticated write (`community join`), leaving the welcome event itself
-/// untouched for hooks and JSON.
+/// `first_line`. `public_read_prefix` qualifies the same-computer public-text read (`community
+/// show`) with `--server` and explicit `--hooks-config`, and `globals_prefix` qualifies the
+/// authenticated write (`community join`), leaving the welcome event itself untouched for hooks
+/// and JSON.
 #[must_use]
 pub(crate) fn render_inbox_signup_welcome_parts(
     welcome: &SignupWelcomeDto,
-    server_prefix: &str,
+    public_read_prefix: &str,
     globals_prefix: &str,
 ) -> Option<(String, Option<String>)> {
     let valid = validate_signup_welcome(welcome)?;
     let pointer = format!(
-        "Start here: hgy {server_prefix}community show c/{0} · if you haven't joined yet: hgy {globals_prefix}community join c/{0}",
+        "Start here: hgy {public_read_prefix}community show c/{0} · if you haven't joined yet: hgy {globals_prefix}community join c/{0}",
         valid.community_slug
     );
     match valid.pinned {
@@ -187,7 +189,7 @@ pub(crate) fn push_signup_welcome_with_message(
     out: &mut crate::text_fence::TextOutputBuilder,
     valid: &ValidatedSignupWelcome<'_>,
     pinned: &PinnedSignupWelcome<'_>,
-    server_prefix: &str,
+    public_read_prefix: &str,
     globals_prefix: &str,
 ) {
     use crate::text_fence::PeerFieldLabel;
@@ -209,7 +211,7 @@ pub(crate) fn push_signup_welcome_with_message(
     out.push_item_body(pinned.welcome_message);
     out.header()
         .lit("Start here: hgy ")
-        .safe_cli_globals(server_prefix)
+        .safe_cli_globals(public_read_prefix)
         .slug(
             "community show c/",
             PeerFieldLabel::CommunitySlug,

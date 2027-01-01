@@ -1026,7 +1026,9 @@ async fn market_help_usage_empty_search_and_rfq_hints() -> TestResult {
     let empty_stdout = String::from_utf8(empty_text.stdout)?;
     assert!(
         empty_stdout.contains("No listings found.")
-            && empty_stdout.contains("Requests for quotes are separate: `hgy rfq list`"),
+            && empty_stdout.contains(&format!(
+                "Requests for quotes are separate: `hgy --server {server_url} rfq list`"
+            )),
         "empty plain `hgy market search` must print the RFQ hint:\n{empty_stdout}"
     );
 

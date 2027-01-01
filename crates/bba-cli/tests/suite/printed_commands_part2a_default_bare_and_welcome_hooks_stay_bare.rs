@@ -6,7 +6,7 @@
 //!    including `stderr` `next_command`) stays byte-for-byte bare `hgy ...` with zero extra flags.
 //! 2. Welcome event text (`welcome_message`), `[post_decrypt]` stdin, `--run-hooks` callbacks, and
 //!    `inbox --json` NEVER receive `--server` or local file paths, while local plain-text display
-//!    qualifies ONLY `hgy`'s own rendered lines (`--server` only for `community show`, full safe
+//!    qualifies ONLY `hgy`'s own rendered lines (`--server` and `--hooks-config` for `community show`, full safe
 //!    globals for `community join` / `community transfer accept` / `community staff accept|decline`,
 //!    and read-only `--server`/`--keystore`/`--hooks-config` without `--mls-state`/passphrase for
 //!    `rfq-watch add` and `saved-search add`).
@@ -953,6 +953,7 @@ async fn welcome_event_and_hooks_never_leak_server_or_local_paths_while_local_di
     let expected_full = format!(
         "hgy --server {base_url} --keystore {ks_str} --mls-state {mls_str} --passphrase-file {pass_str} --hooks-config {hooks_str}"
     );
+    let expected_public_read = format!("hgy --server {base_url} --hooks-config {hooks_str}");
     let expected_read =
         format!("hgy --server {base_url} --keystore {ks_str} --hooks-config {hooks_str}");
 
@@ -979,7 +980,8 @@ async fn welcome_event_and_hooks_never_leak_server_or_local_paths_while_local_di
     };
 
     // 1. init + signup + verify: welcome event text stays verbatim, `community show` gets
-    //    `--server` only, `community join` gets all five safe caller globals.
+    //    `--server` and explicit `--hooks-config` (never keystore/MLS/passphrase), and
+    //    `community join` gets all five safe caller globals.
     let init = run_explicit(&["init"]).await?;
     assert!(
         init.status.success(),
@@ -1018,9 +1020,9 @@ async fn welcome_event_and_hooks_never_leak_server_or_local_paths_while_local_di
     );
     assert!(
         verify_stdout.contains(&format!(
-            "Start here: hgy --server {base_url} community show c/welcome-hub · join with {expected_full} community join c/welcome-hub"
+            "Start here: {expected_public_read} community show c/welcome-hub · join with {expected_full} community join c/welcome-hub"
         )),
-        "verify Start here line must use --server-only for show and full globals for join:\n{verify_stdout}"
+        "verify Start here line must carry --server and --hooks-config for show and full globals for join:\n{verify_stdout}"
     );
 
     // 2. Seed all three admin alerts and run `inbox --lane admin --no-filter --run-hooks`.
@@ -1092,7 +1094,7 @@ async fn welcome_event_and_hooks_never_leak_server_or_local_paths_while_local_di
     );
     for expected in [
         format!(
-            "Start here: hgy --server {base_url} community show c/welcome-hub · if you haven't joined yet: {expected_full} community join c/welcome-hub"
+            "Start here: {expected_public_read} community show c/welcome-hub · if you haven't joined yet: {expected_full} community join c/welcome-hub"
         ),
         format!("`{expected_full} community transfer accept c/transfer-hub`"),
         format!("`{expected_full} community staff accept c/staff-hub`"),

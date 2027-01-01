@@ -1376,34 +1376,35 @@ pub(crate) async fn join_or_leave_community_target(
                     h.lit(")").finish();
                     custom
                 };
-                let server_prefix =
-                    crate::cmd_doctor::SafeCommandGlobalsInput::format_server_only_prefix(opts);
-                if let Some(slug) = safe_slug {
+                let cmd_globals =
+                    crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+                let public_read_prefix = cmd_globals.public_read_prefix();
+                let emitted_posts_cmd = if let Some(slug) = safe_slug {
                     out.header()
                         .lit("Read recent posts with `hgy ")
-                        .safe_cli_globals(&server_prefix)
+                        .safe_cli_globals(public_read_prefix)
                         .slug("posts --community ", PeerFieldLabel::CommunitySlug, slug)
                         .lit("`.")
                         .finish();
+                    true
                 } else {
                     out.push_hgy_cmd_line_with_id(
                         "Read recent posts with `",
-                        &server_prefix,
+                        public_read_prefix,
                         "posts --community ",
                         IdKind::Community,
                         &resp.membership.community_id,
                         "`.",
                     );
-                }
+                    crate::text_fence::is_safe_typed_id(
+                        IdKind::Community,
+                        &resp.membership.community_id,
+                    )
+                };
                 for badge in custom_badges {
                     out.push_field(PeerFieldLabel::CustomBadge, badge);
                 }
-                let welcome_cmd_globals = if suppress_duplicate_welcome {
-                    Some(crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?)
-                } else {
-                    None
-                };
-                if let Some(ref cmd_globals) = welcome_cmd_globals {
+                if suppress_duplicate_welcome {
                     out.header()
                         .lit("Welcome message already shown at signup — see `hgy ")
                         .safe_cli_globals(cmd_globals.prefix())
@@ -1434,8 +1435,10 @@ pub(crate) async fn join_or_leave_community_target(
                     "community:join:{}",
                     resp.membership.community_id
                 ))?;
-                if let Some(ref cmd_globals) = welcome_cmd_globals {
+                if suppress_duplicate_welcome {
                     cmd_globals.warn_if_omitted();
+                } else if emitted_posts_cmd {
+                    cmd_globals.warn_if_public_read_omitted();
                 }
             } else {
                 let community_id = crate::text_fence::plain_typed_id(

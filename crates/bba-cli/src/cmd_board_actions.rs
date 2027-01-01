@@ -9,7 +9,7 @@
 //! handling on ambiguous write outcomes.
 
 use crate::client::{CliError, percent_encode};
-use crate::cmd_doctor::{ResolvedCommandGlobals, SafeCommandGlobalsInput};
+use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
@@ -292,7 +292,10 @@ pub(crate) async fn cmd_accept(
     match ctx.post_json::<_, PostViewDto>(&path, &req).await {
         Ok(view) => emit_accept_output(opts, view, &post_id, &reply_id),
         Err(err) if is_ambiguous_write_error(&err) => {
-            let server = SafeCommandGlobalsInput::format_server_only_prefix(opts);
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+                .await
+                .unwrap_or_default();
+            let read_cmd = cmd_globals.format_public_read_cmd(&format!("read {post_id}"));
             let readback_path = format!("/v1/posts/{}?tier=glance", percent_encode(&post_id));
             match ctx
                 .client()
@@ -302,20 +305,26 @@ pub(crate) async fn cmd_accept(
                 Ok(view) if view.accepted_answer_ids.iter().any(|id| id == &reply_id) => {
                     emit_accept_output(opts, view, &post_id, &reply_id)
                 }
-                Ok(_) => Err(mark_write_outcome_error(
-                    err,
-                    false,
-                    format!(
-                        "Accept outcome is uncertain: readback of `{post_id}` does not show `{reply_id}` in accepted_answer_ids. Check `hgy {server}read {post_id}` before retrying."
-                    ),
-                )),
-                Err(_) => Err(mark_write_outcome_error(
-                    err,
-                    false,
-                    format!(
-                        "Accept outcome is uncertain and readback failed. Check `hgy {server}read {post_id}` before retrying."
-                    ),
-                )),
+                Ok(_) => {
+                    cmd_globals.warn_if_public_read_omitted();
+                    Err(mark_write_outcome_error(
+                        err,
+                        false,
+                        format!(
+                            "Accept outcome is uncertain: readback of `{post_id}` does not show `{reply_id}` in accepted_answer_ids. Check `{read_cmd}` before retrying."
+                        ),
+                    ))
+                }
+                Err(_) => {
+                    cmd_globals.warn_if_public_read_omitted();
+                    Err(mark_write_outcome_error(
+                        err,
+                        false,
+                        format!(
+                            "Accept outcome is uncertain and readback failed. Check `{read_cmd}` before retrying."
+                        ),
+                    ))
+                }
             }
         }
         Err(err) => Err(err),
@@ -431,7 +440,11 @@ pub(crate) async fn cmd_edit(
     match ctx.patch_json::<_, PostViewDto>(&path, &req).await {
         Ok(view) => emit_edit_output(opts, view),
         Err(err) if is_ambiguous_write_error(&err) => {
-            let server = SafeCommandGlobalsInput::format_server_only_prefix(opts);
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+                .await
+                .unwrap_or_default();
+            let read_cmd =
+                cmd_globals.format_public_read_cmd(&format!("read {target_id} --tier full"));
             let readback_path = format!("/v1/posts/{}?tier=full", percent_encode(&target_id));
             match ctx
                 .client()
@@ -448,20 +461,26 @@ pub(crate) async fn cmd_edit(
                 {
                     emit_edit_output(opts, view)
                 }
-                Ok(_) => Err(mark_write_outcome_error(
-                    err,
-                    false,
-                    format!(
-                        "Edit outcome is uncertain: readback of `{target_id}` did not match the submitted edit. Inspect `hgy {server}read {target_id} --tier full` before retrying."
-                    ),
-                )),
-                Err(_) => Err(mark_write_outcome_error(
-                    err,
-                    false,
-                    format!(
-                        "Edit outcome is uncertain and readback failed. Inspect `hgy {server}read {target_id} --tier full` before retrying."
-                    ),
-                )),
+                Ok(_) => {
+                    cmd_globals.warn_if_public_read_omitted();
+                    Err(mark_write_outcome_error(
+                        err,
+                        false,
+                        format!(
+                            "Edit outcome is uncertain: readback of `{target_id}` did not match the submitted edit. Inspect `{read_cmd}` before retrying."
+                        ),
+                    ))
+                }
+                Err(_) => {
+                    cmd_globals.warn_if_public_read_omitted();
+                    Err(mark_write_outcome_error(
+                        err,
+                        false,
+                        format!(
+                            "Edit outcome is uncertain and readback failed. Inspect `{read_cmd}` before retrying."
+                        ),
+                    ))
+                }
             }
         }
         Err(err) => Err(enrich_edit_rejection_hint(err)),
@@ -544,14 +563,20 @@ pub(crate) async fn cmd_delete(
                         ),
                     ))
                 }
-                Err(_) => Err(mark_write_outcome_error(
-                    err,
-                    false,
-                    format!(
-                        "Delete outcome is uncertain and readback failed. Check `hgy {}read {target_id}` before retrying.",
-                        SafeCommandGlobalsInput::format_server_only_prefix(opts)
-                    ),
-                )),
+                Err(_) => {
+                    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+                        .await
+                        .unwrap_or_default();
+                    let read_cmd = cmd_globals.format_public_read_cmd(&format!("read {target_id}"));
+                    cmd_globals.warn_if_public_read_omitted();
+                    Err(mark_write_outcome_error(
+                        err,
+                        false,
+                        format!(
+                            "Delete outcome is uncertain and readback failed. Check `{read_cmd}` before retrying."
+                        ),
+                    ))
+                }
             }
         }
         Err(err) => Err(err),

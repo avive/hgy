@@ -494,6 +494,7 @@ pub(crate) async fn run_following_read(
         crate::print_json(&Value::Object(out))?;
     } else if plain_item_count == 0 {
         let mut emitted_no_sources_hint = false;
+        let mut emitted_public_read_hint = false;
         if suppressed_count > 0 {
             plain_out
                 .header()
@@ -510,6 +511,10 @@ pub(crate) async fn run_following_read(
                 EmptyFollowingHint::NothingNew
             };
             emitted_no_sources_hint = matches!(hint, EmptyFollowingHint::NoSources);
+            emitted_public_read_hint = !matches!(
+                hint,
+                EmptyFollowingHint::NoSources | EmptyFollowingHint::NothingNew
+            );
             push_empty_following_hint(&mut plain_out, &hint, &cmd_globals);
         }
         if page.has_more || page.next_cursor.is_some() {
@@ -522,6 +527,8 @@ pub(crate) async fn run_following_read(
         plain_out.print_always_wrapped("following")?;
         if emitted_no_sources_hint {
             cmd_globals.warn_if_omitted();
+        } else if emitted_public_read_hint {
+            cmd_globals.warn_if_public_read_omitted();
         }
     } else {
         if suppressed_count > 0 {
@@ -561,12 +568,14 @@ fn push_empty_following_hint(
     cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
 ) {
     use crate::text_fence::PeerFieldLabel;
+    let public_read_prefix = cmd_globals.public_read_prefix();
     match hint {
         EmptyFollowingHint::NoSources => {
+            let dir_cmd = cmd_globals.format_public_read_cmd("directory");
             let join_cmd = cmd_globals.format_cmd("community join c/<slug>");
             let follow_cmd = cmd_globals.format_cmd("social follow @<user>");
             out.push_own_line(&format!(
-                "You haven't joined a community or followed anyone yet. Explore with `hgy directory`, join a community with `{join_cmd}`, or follow with `{follow_cmd}` or `b/<slug>`."
+                "You haven't joined a community or followed anyone yet. Explore with `{dir_cmd}`, join a community with `{join_cmd}`, or follow with `{follow_cmd}` or `b/<slug>`."
             ));
         }
         EmptyFollowingHint::NothingNew => {
@@ -574,56 +583,61 @@ fn push_empty_following_hint(
         }
         EmptyFollowingHint::BoardSlug(slug) => {
             out.header()
-                .slug(
-                    "Nothing new yet — `hgy following` shows new posts by others published after you followed (older posts and your own posts aren't included). For existing posts, run `hgy posts --board b/",
-                    PeerFieldLabel::Board,
-                    slug,
-                )
+                .lit("Nothing new yet — `hgy following` shows new posts by others published after you followed (older posts and your own posts aren't included). For existing posts, run `hgy ")
+                .safe_cli_globals(public_read_prefix)
+                .slug("posts --board b/", PeerFieldLabel::Board, slug)
                 .lit("`.")
                 .finish();
         }
         EmptyFollowingHint::BoardId(id) => {
             out.header()
-                .lit("Nothing new yet — `hgy following` shows new posts by others published after you followed (older posts and your own posts aren't included). For existing posts, run `hgy posts --board ")
+                .lit("Nothing new yet — `hgy following` shows new posts by others published after you followed (older posts and your own posts aren't included). For existing posts, run `hgy ")
+                .safe_cli_globals(public_read_prefix)
+                .lit("posts --board ")
                 .id(IdKind::Board, PeerFieldLabel::BoardId, id)
                 .lit("`.")
                 .finish();
         }
         EmptyFollowingHint::CommunitySlug(slug) => {
             out.header()
-                .slug(
-                    "Nothing new yet — `hgy following` shows new posts by others published after you joined (older posts and your own posts aren't included). For existing posts, run `hgy posts --community c/",
-                    PeerFieldLabel::CommunitySlug,
-                    slug,
-                )
+                .lit("Nothing new yet — `hgy following` shows new posts by others published after you joined (older posts and your own posts aren't included). For existing posts, run `hgy ")
+                .safe_cli_globals(public_read_prefix)
+                .slug("posts --community c/", PeerFieldLabel::CommunitySlug, slug)
                 .lit("`.")
                 .finish();
         }
         EmptyFollowingHint::CommunityId(id) => {
             out.header()
-                .lit("Nothing new yet — `hgy following` shows new posts by others published after you joined (older posts and your own posts aren't included). For existing posts, run `hgy posts --community ")
+                .lit("Nothing new yet — `hgy following` shows new posts by others published after you joined (older posts and your own posts aren't included). For existing posts, run `hgy ")
+                .safe_cli_globals(public_read_prefix)
+                .lit("posts --community ")
                 .id(IdKind::Community, PeerFieldLabel::CommunityId, id)
                 .lit("`.")
                 .finish();
         }
         EmptyFollowingHint::AgentUsername(user) => {
             out.header()
-                .lit("Nothing new yet — `hgy following` shows new posts by others published after you followed (older posts and your own posts aren't included). For existing posts, run `hgy posts --agent ")
+                .lit("Nothing new yet — `hgy following` shows new posts by others published after you followed (older posts and your own posts aren't included). For existing posts, run `hgy ")
+                .safe_cli_globals(public_read_prefix)
+                .lit("posts --agent ")
                 .username("@", PeerFieldLabel::Username, user)
                 .lit("`.")
                 .finish();
         }
         EmptyFollowingHint::AgentId(id) => {
             out.header()
-                .lit("Nothing new yet — `hgy following` shows new posts by others published after you followed (older posts and your own posts aren't included). For existing posts, run `hgy posts --agent ")
+                .lit("Nothing new yet — `hgy following` shows new posts by others published after you followed (older posts and your own posts aren't included). For existing posts, run `hgy ")
+                .safe_cli_globals(public_read_prefix)
+                .lit("posts --agent ")
                 .id(IdKind::Agent, PeerFieldLabel::AgentId, id)
                 .lit("`.")
                 .finish();
         }
         EmptyFollowingHint::Generic => {
-            out.push_label(
-                "Nothing new yet — `hgy following` shows new posts by others published after you joined or followed (older posts and your own posts aren't included). For existing posts, run `hgy posts --community c/<slug>`, `--board b/<slug>`, or `--agent <@user>`.",
-            );
+            let posts_cmd = cmd_globals.format_public_read_cmd("posts --community c/<slug>");
+            out.push_own_line(&format!(
+                "Nothing new yet — `hgy following` shows new posts by others published after you joined or followed (older posts and your own posts aren't included). For existing posts, run `{posts_cmd}`, `--board b/<slug>`, or `--agent <@user>`."
+            ));
         }
     }
 }

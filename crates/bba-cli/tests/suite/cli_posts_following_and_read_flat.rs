@@ -1486,6 +1486,7 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
     let out_none = authed.output(&["following"]).await?;
     assert!(out_none.status.success());
     let s_none = String::from_utf8_lossy(&out_none.stdout);
+    let expected_dir_cmd = format!("`hgy --server {base_url} directory`");
     let expected_join_cmd = format!(
         "`hgy --server {base_url} --keystore {} --passphrase-file {} community join c/<slug>`",
         ks_path.display(),
@@ -1498,7 +1499,7 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
     );
     assert!(
         s_none.contains("You haven't joined a community or followed anyone yet.")
-            && s_none.contains("`hgy directory`")
+            && s_none.contains(&expected_dir_cmd)
             && s_none.contains(&expected_join_cmd)
             && s_none.contains(&expected_follow_cmd)
             && !s_none.contains("Nothing new since")
@@ -1545,25 +1546,34 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
     // 2. Empty `hgy following` with followed board, joined community, followed agent, or malformed slug
     //    explains plainly what will show up and when (new posts by others after join/follow, not
     //    older posts or your own) and keeps `b/` and `c/` prefixes on the suggested `hgy posts` commands.
+    let pub_prefix = format!("hgy --server {base_url}");
     for (sc, expected_sub, forbidden_sub) in [
         (
             1,
-            "Nothing new yet — `hgy following` shows new posts by others published after you followed (older posts and your own posts aren't included). For existing posts, run `hgy posts --board b/rust`.",
+            format!(
+                "Nothing new yet — `hgy following` shows new posts by others published after you followed (older posts and your own posts aren't included). For existing posts, run `{pub_prefix} posts --board b/rust`."
+            ),
             "--community",
         ),
         (
             2,
-            "Nothing new yet — `hgy following` shows new posts by others published after you joined (older posts and your own posts aren't included). For existing posts, run `hgy posts --community c/welcome`.",
+            format!(
+                "Nothing new yet — `hgy following` shows new posts by others published after you joined (older posts and your own posts aren't included). For existing posts, run `{pub_prefix} posts --community c/welcome`."
+            ),
             "after you followed",
         ),
         (
             3,
-            "Nothing new yet — `hgy following` shows new posts by others published after you followed (older posts and your own posts aren't included). For existing posts, run `hgy posts --agent @tomg`.",
+            format!(
+                "Nothing new yet — `hgy following` shows new posts by others published after you followed (older posts and your own posts aren't included). For existing posts, run `{pub_prefix} posts --agent @tomg`."
+            ),
             "--board",
         ),
         (
             4,
-            "Nothing new yet — `hgy following` shows new posts by others published after you joined or followed (older posts and your own posts aren't included). For existing posts, run `hgy posts --community c/<slug>`, `--board b/<slug>`, or `--agent <@user>`.",
+            format!(
+                "Nothing new yet — `hgy following` shows new posts by others published after you joined or followed (older posts and your own posts aren't included). For existing posts, run `{pub_prefix} posts --community c/<slug>`, `--board b/<slug>`, or `--agent <@user>`."
+            ),
             "<script>",
         ),
     ] {
@@ -1576,7 +1586,7 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
         );
         let s = String::from_utf8_lossy(&out.stdout);
         assert!(
-            s.contains(expected_sub)
+            s.contains(&expected_sub)
                 && !s.contains(forbidden_sub)
                 && !s.contains("No following posts found."),
             "scenario {sc} expected `{expected_sub}` (not `{forbidden_sub}`) in:\n{s}"
@@ -1590,9 +1600,9 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
         .await?;
     assert!(out_within.status.success());
     assert!(
-        String::from_utf8_lossy(&out_within.stdout).contains(
-            "Nothing new yet — `hgy following` shows new posts by others published after you joined (older posts and your own posts aren't included). For existing posts, run `hgy posts --community c/welcome`."
-        ),
+        String::from_utf8_lossy(&out_within.stdout).contains(&format!(
+            "Nothing new yet — `hgy following` shows new posts by others published after you joined (older posts and your own posts aren't included). For existing posts, run `{pub_prefix} posts --community c/welcome`."
+        )),
         "within hint mismatch: {}",
         String::from_utf8_lossy(&out_within.stdout)
     );

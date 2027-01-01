@@ -994,32 +994,36 @@ async fn community_join_and_commitments_omit_commands_for_wrong_kind_ids_with_an
         );
     }
 
-    // Valid sibling community_id in response emits `--server`-only `posts --community` (no local paths).
+    // Valid sibling community_id in response emits `--server` + explicit `--hooks-config` on
+    // `posts --community` (never keystore/MLS/passphrase).
+    let expected_public_read = format!(
+        "hgy --server {url} --hooks-config '{}'",
+        hooks_path.display()
+    );
     let out_valid_join = run_selected(&["community", "join", &valid_cmy]).await?;
     assert!(out_valid_join.status.success());
     let valid_join_text = String::from_utf8_lossy(&out_valid_join.stdout);
     assert!(
         valid_join_text.contains(&format!(
-            "Read recent posts with `hgy --server {url} posts --community {valid_cmy}`."
+            "Read recent posts with `{expected_public_read} posts --community {valid_cmy}`."
         )) && !valid_join_text.contains("--keystore")
             && !valid_join_text.contains("--mls-state")
-            && !valid_join_text.contains("--passphrase-file")
-            && !valid_join_text.contains("--hooks-config"),
-        "valid community_id must carry --server only (no local paths): {valid_join_text}"
+            && !valid_join_text.contains("--passphrase-file"),
+        "valid community_id must carry --server and --hooks-config without account paths: {valid_join_text}"
     );
 
-    // Valid slug in response also emits `--server`-only `posts --community <slug>` (no local paths).
+    // Valid slug in response also emits `--server` + explicit `--hooks-config` on
+    // `posts --community <slug>` (never keystore/MLS/passphrase).
     let out_slug_join = run_selected(&["community", "join", &valid_cmy]).await?;
     assert!(out_slug_join.status.success());
     let slug_join_text = String::from_utf8_lossy(&out_slug_join.stdout);
     assert!(
         slug_join_text.contains(&format!(
-            "Read recent posts with `hgy --server {url} posts --community slug-hub`."
+            "Read recent posts with `{expected_public_read} posts --community slug-hub`."
         )) && !slug_join_text.contains("--keystore")
             && !slug_join_text.contains("--mls-state")
-            && !slug_join_text.contains("--passphrase-file")
-            && !slug_join_text.contains("--hooks-config"),
-        "valid community slug must carry --server only (no local paths): {slug_join_text}"
+            && !slug_join_text.contains("--passphrase-file"),
+        "valid community slug must carry --server and --hooks-config without account paths: {slug_join_text}"
     );
 
     // 2. `hgy commitments`: mixed valid + wrong-kind unread DM IDs (default & --unsafe-raw)

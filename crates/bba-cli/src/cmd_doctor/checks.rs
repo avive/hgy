@@ -239,8 +239,8 @@ impl SafeCommandGlobalsInput {
 
     /// Format `--server <origin> ` when the caller uses an explicit or non-default server, or
     /// `""` when targeting the default server. Purely in-memory (no filesystem reads); used for
-    /// accountless public read commands and cross-device/cross-agent instructions that must never
-    /// carry local keystore, MLS state, passphrase, or hooks paths.
+    /// public reads that display no peer text and for cross-device/cross-agent instructions that
+    /// must never carry local keystore, MLS state, passphrase, or hooks paths.
     #[must_use]
     pub(crate) fn format_server_only_prefix(opts: &GlobalOpts) -> String {
         safe_server_flag(opts)
@@ -250,8 +250,9 @@ impl SafeCommandGlobalsInput {
 
     /// Resolve the full safe local prefix, the accountless read prefix (`--server` plus explicit
     /// `--keystore` and `--hooks-config`, matching `rfq-watch add` and `saved-search add`
-    /// reminders without passphrase/MLS flags), and the server-only prefix inside a blocking
-    /// worker.
+    /// reminders without passphrase/MLS flags), the same-computer public-text read prefix
+    /// (`--server` plus explicit `--hooks-config`, keeping `[public_read]` active without
+    /// keystore/MLS/passphrase flags), and the server-only prefix inside a blocking worker.
     #[must_use]
     pub(crate) fn resolve_blocking(&self) -> ResolvedCommandGlobals {
         let default_ks =
@@ -292,6 +293,11 @@ impl SafeCommandGlobalsInput {
             omitted_read_path_flags.push("--hooks-config");
         }
         let read_prefix = globals.format_prefix(include_read_keystore, false, false);
+        let mut omitted_public_read_path_flags = Vec::new();
+        if self.snapshot.hooks_config.is_some() && globals.hooks_config_flag.is_none() {
+            omitted_public_read_path_flags.push("--hooks-config");
+        }
+        let public_read_prefix = globals.format_prefix(false, false, false);
         let server_prefix = self
             .snapshot
             .server_flag
@@ -303,9 +309,11 @@ impl SafeCommandGlobalsInput {
             prefix_without_keystore,
             prefix_without_server,
             read_prefix,
+            public_read_prefix,
             server_prefix,
             omitted_path_flags,
             omitted_read_path_flags,
+            omitted_public_read_path_flags,
         }
     }
 }
@@ -313,7 +321,10 @@ impl SafeCommandGlobalsInput {
 /// Safe caller global flags resolved once per command invocation in a blocking worker, ready to
 /// format local same-account continuation commands (`hgy [<safe globals>] <tail>`), read-only
 /// follow-up commands (`--server` plus explicit `--keystore` and `--hooks-config`, with no
-/// passphrase or MLS flags), and public server-only commands (`hgy [--server <origin>] <tail>`).
+/// passphrase or MLS flags), same-computer public-text read commands (`--server` plus explicit
+/// `--hooks-config`, keeping `[public_read]` active without keystore, MLS, or passphrase flags),
+/// and server-only commands (`hgy [--server <origin>] <tail>`) for peer-text-free reads or
+/// cross-device/cross-agent instructions.
 ///
 /// With default settings all prefixes are empty so formatted output stays byte-for-byte
 /// identical to bare `hgy <tail>`. Never contains passphrase contents, payment proofs, or
@@ -325,9 +336,11 @@ pub(crate) struct ResolvedCommandGlobals {
     prefix_without_keystore: String,
     prefix_without_server: String,
     read_prefix: String,
+    public_read_prefix: String,
     server_prefix: String,
     omitted_path_flags: Vec<&'static str>,
     omitted_read_path_flags: Vec<&'static str>,
+    omitted_public_read_path_flags: Vec<&'static str>,
 }
 
 impl ResolvedCommandGlobals {
@@ -385,6 +398,15 @@ impl ResolvedCommandGlobals {
         &self.read_prefix
     }
 
+    /// Leading same-computer public-text read global flags (`--server` plus explicit
+    /// `--hooks-config`, omitting `--keystore`, `--mls-state`, `--passphrase-*`, and `--keychain`)
+    /// with a trailing space when non-empty, or `""` on defaults. Keeps `[public_read]` active on
+    /// local follow-up reads without disclosing account paths.
+    #[must_use]
+    pub(crate) fn public_read_prefix(&self) -> &str {
+        &self.public_read_prefix
+    }
+
     /// Leading `--server <origin> ` with a trailing space when non-default/explicit, or `""`.
     #[must_use]
     pub(crate) fn server_prefix(&self) -> &str {
@@ -404,7 +426,15 @@ impl ResolvedCommandGlobals {
         format!("hgy {}{tail}", self.prefix)
     }
 
-    /// Format a public accountless read or cross-device/cross-agent command carrying only
+    /// Format a same-computer public-text read command carrying `--server <origin>` (when
+    /// non-default/explicit) and any explicit `--hooks-config` path (never `--keystore`,
+    /// `--mls-state`, or passphrase flags) so `[public_read]` hooks stay active.
+    #[must_use]
+    pub(crate) fn format_public_read_cmd(&self, tail: &str) -> String {
+        format!("hgy {}{tail}", self.public_read_prefix)
+    }
+
+    /// Format a peer-text-free public read or cross-device/cross-agent command carrying only
     /// `--server <origin>` when non-default/explicit (never local file paths).
     #[must_use]
     pub(crate) fn format_server_only_cmd(&self, tail: &str) -> String {
@@ -420,6 +450,12 @@ impl ResolvedCommandGlobals {
     /// [`Self::read_prefix`].
     pub(crate) fn warn_if_read_omitted(&self) {
         warn_omitted_command_path_flags(&self.omitted_read_path_flags);
+    }
+
+    /// Emit the structured stderr warning if `--hooks-config` had to be omitted from
+    /// [`Self::public_read_prefix`].
+    pub(crate) fn warn_if_public_read_omitted(&self) {
+        warn_omitted_command_path_flags(&self.omitted_public_read_path_flags);
     }
 }
 

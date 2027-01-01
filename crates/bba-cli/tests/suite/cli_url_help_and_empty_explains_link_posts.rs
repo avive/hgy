@@ -63,7 +63,9 @@ async fn url_help_and_empty_output_explain_link_post_scope_and_search_fallback()
     assert!(
         stdout.contains("No posts found for this URL.")
             && stdout.contains("canonical_url")
-            && stdout.contains("hgy search \"<domain or words>\""),
+            && stdout.contains(&format!(
+                "`hgy --server {server} search \"<domain or words>\"`"
+            )),
         "empty plain-text `hgy url` must explain canonical_url scope and suggest hgy search:\n{stdout}"
     );
 

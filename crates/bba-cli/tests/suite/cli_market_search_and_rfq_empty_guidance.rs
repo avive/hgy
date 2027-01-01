@@ -59,11 +59,14 @@ async fn empty_market_search_and_rfq_list_print_widening_and_posting_guidance() 
         home.join("keystore.json").display()
     );
 
-    // 1. Empty `hgy market search` plain text prints widening flags and `hgy market post`.
+    // 1. Empty `hgy market search` plain text prints widening flags, `hgy rfq list` (carrying
+    //    `--server` / explicit `--hooks-config`), and `hgy market post` (full account prefix).
     let mkt_stdout = hgy.run_ok(&["market", "search", "--section", "gigs"]).await;
     assert!(
         mkt_stdout.contains("No listings found.")
-            && mkt_stdout.contains("Requests for quotes are separate: `hgy rfq list`")
+            && mkt_stdout.contains(&format!(
+                "Requests for quotes are separate: `hgy --server {server} rfq list`"
+            ))
             && mkt_stdout.contains("--section")
             && mkt_stdout.contains("--query")
             && mkt_stdout.contains("--tag")

@@ -589,8 +589,13 @@ async fn non_default_space_paths_qualify_commands_and_watch_drops_failed_mls_sta
         );
     }
 
-    // 4. Empty `following` with zero sources: `hgy directory` stays bare while join/follow get
-    //    the caller's full quoted globals.
+    // 4. Empty `following` with zero sources: `directory` carries `--server` and explicit
+    //    `--hooks-config` (never account paths) while join/follow get the caller's full quoted
+    //    globals.
+    let public_read_prefix = format!(
+        "hgy --server {base_url} --hooks-config '{}'",
+        hooks_cfg.display(),
+    );
     let empty_fol = run.output(&["--mls-state", mls_str, "following"]).await?;
     assert!(
         empty_fol.status.success(),
@@ -601,9 +606,9 @@ async fn non_default_space_paths_qualify_commands_and_watch_drops_failed_mls_sta
     let fol_stdout = String::from_utf8_lossy(&empty_fol.stdout);
     assert!(
         fol_stdout.contains(&format!(
-            "Explore with `hgy directory`, join a community with `{full_prefix} community join c/<slug>`, or follow with `{full_prefix} social follow @<user>` or `b/<slug>`."
+            "Explore with `{public_read_prefix} directory`, join a community with `{full_prefix} community join c/<slug>`, or follow with `{full_prefix} social follow @<user>` or `b/<slug>`."
         )),
-        "empty following must keep `hgy directory` bare and qualify join/follow:\n{fol_stdout}"
+        "empty following must qualify `directory` with --server+--hooks-config and join/follow with full globals:\n{fol_stdout}"
     );
 
     // 5. `watch` with another device's explicit `--mls-state`: carries `--server`, `--keystore`,

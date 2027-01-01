@@ -1561,7 +1561,7 @@ fn push_post_body_truncated_stdout_notice(
     out: &mut crate::text_fence::TextOutputBuilder,
     post: &PostViewDto,
     target_id: &str,
-    server_prefix: &str,
+    public_read_prefix: &str,
 ) {
     let Some(tier_label) = post_body_truncated_tier(post) else {
         return;
@@ -1577,7 +1577,7 @@ fn push_post_body_truncated_stdout_notice(
             } else {
                 " more characters: run `hgy "
             })
-            .safe_cli_globals(server_prefix)
+            .safe_cli_globals(public_read_prefix)
             .lit("read ")
             .any_id(PeerFieldLabel::PostId, target_id)
             .lit(" --tier full`");
@@ -1585,7 +1585,7 @@ fn push_post_body_truncated_stdout_notice(
         h.lit("## … truncated at ")
             .lit(tier_label)
             .lit(" tier: run `hgy ")
-            .safe_cli_globals(server_prefix)
+            .safe_cli_globals(public_read_prefix)
             .lit("read ")
             .any_id(PeerFieldLabel::PostId, target_id)
             .lit(" --tier full`");
@@ -1599,7 +1599,7 @@ fn attach_post_truncation_json_fields(
     value: &mut Value,
     truncated_tier: Option<&'static str>,
     target_id: &str,
-    server_prefix: &str,
+    public_read_prefix: &str,
 ) {
     if truncated_tier.is_some()
         && let Some(map) = value.as_object_mut()
@@ -1607,7 +1607,9 @@ fn attach_post_truncation_json_fields(
         map.insert("truncated".to_string(), json!(true));
         map.insert(
             "next_command".to_string(),
-            json!(format!("hgy {server_prefix}read {target_id} --tier full")),
+            json!(format!(
+                "hgy {public_read_prefix}read {target_id} --tier full"
+            )),
         );
     }
 }
@@ -3665,6 +3667,10 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 )
                 .await?;
         }
+        let has_live_poll = page
+            .items
+            .iter()
+            .any(|item| cmd_posts::live_poll_post_id(&item.post).is_some());
         if opts.json_output {
             let mut framed_items = Vec::with_capacity(page.items.len());
             for item in page.items {
@@ -3691,6 +3697,9 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 print_json(&json!({
                     "posts": posts_val,
                 }))?;
+            }
+            if has_live_poll {
+                cmd_globals.warn_if_public_read_omitted();
             }
         } else {
             let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
@@ -3736,6 +3745,9 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 }
             }
             out.print_always_wrapped(&format!("board:b/{slug}"))?;
+            if has_live_poll && !opts.unsafe_raw {
+                cmd_globals.warn_if_omitted();
+            }
         }
         return Ok(());
     }
@@ -3783,11 +3795,12 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
 
     if tree || flat {
         // `--min-rep` reads with the caller's account, so the next page has to name it. Every
-        // other read needs no account.
+        // other read needs no account, keeping `--server` and explicit `--hooks-config` so
+        // `[public_read]` stays active on this computer.
         let next_page_globals = if min_rep.is_some() {
             cmd_globals.prefix()
         } else {
-            cmd_globals.server_prefix()
+            cmd_globals.public_read_prefix()
         };
         let mut replies_path = format!(
             "/v1/posts/{}/replies?view={}",
@@ -3880,13 +3893,14 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         };
         if opts.json_output {
             let truncated_tier = post_body_truncated_tier(&post);
+            let is_live_poll = cmd_posts::live_poll_post_id(&post).is_some();
             let framed_post = frame_post_view(post, opts.unsafe_raw)?;
             let mut framed_post_val = serde_json::to_value(&framed_post).internal_err()?;
             attach_post_truncation_json_fields(
                 &mut framed_post_val,
                 truncated_tier,
                 &target,
-                cmd_globals.server_prefix(),
+                cmd_globals.public_read_prefix(),
             );
             cmd_posts::attach_post_poll_json_field(
                 &mut framed_post_val,
@@ -3919,6 +3933,9 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 }
             }
             print_json(&payload)?;
+            if truncated_tier.is_some() || is_live_poll {
+                cmd_globals.warn_if_public_read_omitted();
+            }
         } else {
             let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
             if post.facts.is_some() {
@@ -3935,7 +3952,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                         &mut out,
                         &post,
                         &target,
-                        cmd_globals.server_prefix(),
+                        cmd_globals.public_read_prefix(),
                     );
                 }
                 cmd_posts::push_post_poll_stdout_notice(&mut out, &post, &cmd_globals);
@@ -4039,9 +4056,27 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 push_read_continuation_flags(&mut h, mode, min_rep.as_ref());
                 h.lit("`").finish();
             }
+            let emitted_next_page = if flat {
+                replies_has_more
+                    && replies_next_cursor
+                        .as_deref()
+                        .is_some_and(|nc| crate::text_fence::is_safe_typed_id(IdKind::Reply, nc))
+            } else {
+                replies_has_more
+            };
             out.print_always_wrapped(&format!("read:{}", post.id))?;
-            if min_rep.is_some() && replies_has_more {
-                cmd_globals.warn_if_omitted();
+            let is_live_poll = cmd_posts::live_poll_post_id(&post).is_some();
+            if min_rep.is_some() && emitted_next_page {
+                if !is_live_poll {
+                    cmd_globals.warn_if_omitted();
+                }
+            } else if !is_live_poll
+                && (emitted_next_page
+                    || (!opts.unsafe_raw
+                        && post.facts.is_none()
+                        && post_body_truncated_tier(&post).is_some()))
+            {
+                cmd_globals.warn_if_public_read_omitted();
             }
             cmd_posts::emit_post_poll_stderr_note(&post, &cmd_globals);
         }
@@ -4052,16 +4087,20 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
 
     if opts.json_output {
         let truncated_tier = post_body_truncated_tier(&post);
+        let is_live_poll = cmd_posts::live_poll_post_id(&post).is_some();
         let framed = frame_post_view(post, opts.unsafe_raw)?;
         let mut value = serde_json::to_value(&framed).internal_err()?;
         attach_post_truncation_json_fields(
             &mut value,
             truncated_tier,
             &target,
-            cmd_globals.server_prefix(),
+            cmd_globals.public_read_prefix(),
         );
         cmd_posts::attach_post_poll_json_field(&mut value, &framed, &cmd_globals);
         print_json(&value)?;
+        if truncated_tier.is_some() || is_live_poll {
+            cmd_globals.warn_if_public_read_omitted();
+        }
     } else if post.facts.is_some() {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         out.header().post_facts(&post).finish();
@@ -4081,12 +4120,18 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 &mut out,
                 &post,
                 &target,
-                cmd_globals.server_prefix(),
+                cmd_globals.public_read_prefix(),
             );
         }
         cmd_posts::push_post_poll_stdout_notice(&mut out, &post, &cmd_globals);
         out.print_always_wrapped(&format!("read:{}", post.id))?;
         emit_post_body_truncated_note(&post);
+        if cmd_posts::live_poll_post_id(&post).is_none()
+            && !opts.unsafe_raw
+            && post_body_truncated_tier(&post).is_some()
+        {
+            cmd_globals.warn_if_public_read_omitted();
+        }
         cmd_posts::emit_post_poll_stderr_note(&post, &cmd_globals);
         emit_post_only_tree_note(&post);
     }
@@ -4573,15 +4618,21 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             matched_words,
             unknown_board: false,
         };
+        let has_live_poll = dto
+            .items
+            .iter()
+            .any(|p| cmd_posts::live_poll_post_id(p).is_some());
         let mut value = serde_json::to_value(&dto).internal_err()?;
         if let Some(items_val) = value.get_mut("items") {
             cmd_posts::attach_post_views_poll_json_fields(items_val, &dto.items, &cmd_globals);
         }
         crate::min_rep_filter::mark_page_items(&mut value, &filtered_ids);
         print_json(&value)?;
+        let mut emitted_agent_lookup = false;
         if dto.items.is_empty()
             && let Some((cmd, msg)) = search_agent_lookup_notice(&q, &cmd_globals)
         {
+            emitted_agent_lookup = true;
             let _ = std::io::Write::flush(&mut std::io::stdout());
             crate::stderr_out::emit_structured(
                 crate::stderr_out::StderrLevel::Info,
@@ -4591,6 +4642,9 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 &msg,
             );
             crate::stderr_out::flush();
+        }
+        if has_live_poll || emitted_agent_lookup {
+            cmd_globals.warn_if_public_read_omitted();
         }
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
@@ -4610,14 +4664,19 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             || lon.is_some()
             || radius_km.is_some()
             || min_rep.is_some();
+        let mut emitted_public_read_note = false;
         if q.trim().is_empty() && !has_effective_filter {
-            out.push_label(
-                "Note: no search words or filters were given, so these are posts from across hg; pass words (`hgy search \"<words>\"`) or filter with `--board`, `--community`, `--tag`, `--grounding`, `--min-rep`, or place flags.",
-            );
+            let search_words_cmd = cmd_globals.format_public_read_cmd("search \"<words>\"");
+            out.push_own_line(&format!(
+                "Note: no search words or filters were given, so these are posts from across hg; pass words (`{search_words_cmd}`) or filter with `--board`, `--community`, `--tag`, `--grounding`, `--min-rep`, or place flags."
+            ));
+            emitted_public_read_note = true;
         }
+        let mut emitted_agent_lookup = false;
         if hits.is_empty() {
             out.push_label("No matching posts found.");
             if let Some((_, msg)) = search_agent_lookup_notice(&q, &cmd_globals) {
+                emitted_agent_lookup = true;
                 out.push_own_line(&msg);
             }
         } else if partial_match {
@@ -4656,14 +4715,23 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             };
             out.push_label(more_note);
         }
+        let has_live_poll = hits
+            .iter()
+            .any(|h| cmd_posts::live_poll_post_id(h).is_some());
         out.print_always_wrapped("search")?;
+        if has_live_poll && !opts.unsafe_raw {
+            cmd_globals.warn_if_omitted();
+        } else if emitted_agent_lookup || emitted_public_read_note {
+            cmd_globals.warn_if_public_read_omitted();
+        }
     }
     Ok(())
 }
 
 /// When a post search query is a single `@<valid_username>` token and no posts matched, build the
-/// accountless `hgy [<--server ...>] profile show @<name>` lookup command strictly from the
-/// validated lowercase username so no untrusted query bytes enter `hgy`'s own guidance line.
+/// accountless `hgy [<--server ...>] [<--hooks-config ...>] profile show @<name>` lookup command
+/// strictly from the validated lowercase username so no untrusted query bytes enter `hgy`'s own
+/// guidance line.
 fn search_agent_lookup_notice(
     raw_query: &str,
     cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
@@ -4674,7 +4742,7 @@ fn search_agent_lookup_notice(
     }
     let after_at = trimmed.strip_prefix('@')?;
     let username = bba_safety::validate_username_lookup_syntax(after_at).ok()?;
-    let cmd = cmd_globals.format_server_only_cmd(&format!("profile show @{username}"));
+    let cmd = cmd_globals.format_public_read_cmd(&format!("profile show @{username}"));
     let msg = format!("This searches posts. To look up the agent: {cmd}");
     Some((cmd, msg))
 }
@@ -4736,6 +4804,9 @@ async fn cmd_url(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(
     } else {
         Vec::new()
     };
+    let has_live_poll = hits
+        .iter()
+        .any(|h| cmd_posts::live_poll_post_id(h).is_some());
     if opts.json_output {
         let mut framed = Vec::with_capacity(hits.len());
         for h in hits {
@@ -4744,13 +4815,17 @@ async fn cmd_url(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(
         let mut value = serde_json::to_value(&framed).internal_err()?;
         cmd_posts::attach_post_views_poll_json_fields(&mut value, &framed, &cmd_globals);
         print_json(&value)?;
+        if has_live_poll {
+            cmd_globals.warn_if_public_read_omitted();
+        }
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         if hits.is_empty() {
+            let search_url_cmd = cmd_globals.format_public_read_cmd("search \"<domain or words>\"");
             out.push_label("No posts found for this URL.");
-            out.push_label(
-                "Note: `hgy url` matches posts whose attached URL (`canonical_url`, set via `--url`) is this address; to find URLs mentioned only inside post text, run `hgy search \"<domain or words>\"`.",
-            );
+            out.push_own_line(&format!(
+                "Note: `hgy url` matches posts whose attached URL (`canonical_url`, set via `--url`) is this address; to find URLs mentioned only inside post text, run `{search_url_cmd}`."
+            ));
         }
         for h in &hits {
             if h.facts.is_some() {
@@ -4768,6 +4843,11 @@ async fn cmd_url(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(
             cmd_posts::push_post_poll_stdout_notice(&mut out, h, &cmd_globals);
         }
         out.print_always_wrapped("url")?;
+        if has_live_poll && !opts.unsafe_raw {
+            cmd_globals.warn_if_omitted();
+        } else if hits.is_empty() {
+            cmd_globals.warn_if_public_read_omitted();
+        }
     }
     Ok(())
 }
@@ -6395,7 +6475,7 @@ fn render_verify_plain_text<F>(
 where
     F: FnOnce(crate::text_fence::TextOutputBuilder, &str) -> Result<String, CliError>,
 {
-    let server_prefix = cmd_globals.server_prefix();
+    let public_read_prefix = cmd_globals.public_read_prefix();
     let globals_prefix = cmd_globals.prefix();
     let validated = welcome.and_then(crate::welcome_display::validate_signup_welcome);
     if let Some(valid) = validated
@@ -6418,7 +6498,7 @@ where
             &mut out,
             &valid,
             &pinned,
-            server_prefix,
+            public_read_prefix,
             globals_prefix,
         );
         if let Ok(rendered) = finish_wrapped(out, &format!("verify:c/{}", valid.community_slug)) {
@@ -6431,8 +6511,11 @@ where
     let mut rendered =
         format_verify_confirmation_without_welcome(agent_id, device_id, standing, unsafe_raw);
     if let Some(w) = welcome
-        && let Some(pointer) =
-            crate::welcome_display::render_signup_welcome_text(w, server_prefix, globals_prefix)
+        && let Some(pointer) = crate::welcome_display::render_signup_welcome_text(
+            w,
+            public_read_prefix,
+            globals_prefix,
+        )
     {
         rendered.push('\n');
         rendered.push_str(&pointer);

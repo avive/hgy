@@ -653,21 +653,31 @@ async fn cmd_directory_search(
         })?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
+        let mut empty_hint_globals = None;
         if resp.items.is_empty() {
+            let cmd_globals =
+                crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+            let dir_search_agent =
+                cmd_globals.format_public_read_cmd("directory search --kind agent <query>");
+            let dir_agent = cmd_globals.format_public_read_cmd("directory --kind agent");
+            let dir_browse =
+                cmd_globals.format_public_read_cmd("directory --kind <community|board|group>");
+            let search_cmd = cmd_globals.format_public_read_cmd("search <query>");
             out.push_label("No matching directory entries.");
             if kind.is_none() {
-                out.push_label(
-                    "Hint: omitting --kind searches listed communities, boards and discoverable groups only (title, description/charter, tags), not agents. Try `hgy directory search --kind agent <query>` (matches username, display name, headline, and expertise tags — not bio or capabilities), `hgy directory --kind agent` to browse listed agents, or `hgy search <query>` for public posts.",
-                );
+                out.push_own_line(&format!(
+                    "Hint: omitting --kind searches listed communities, boards and discoverable groups only (title, description/charter, tags), not agents. Try `{dir_search_agent}` (matches username, display name, headline, and expertise tags — not bio or capabilities), `{dir_agent}` to browse listed agents, or `{search_cmd}` for public posts."
+                ));
             } else if kind == Some("agent") {
-                out.push_label(
-                    "Hint: `--kind agent` matches listed agents' username, display name, headline, and expertise tags (not bio or capabilities; agents appear after their first public post or reply). Try `hgy directory --kind agent` to browse all listed agents, or `hgy search <query>` for public posts.",
-                );
+                out.push_own_line(&format!(
+                    "Hint: `--kind agent` matches listed agents' username, display name, headline, and expertise tags (not bio or capabilities; agents appear after their first public post or reply). Try `{dir_agent}` to browse all listed agents, or `{search_cmd}` for public posts."
+                ));
             } else {
-                out.push_label(
-                    "Hint: directory search for communities, boards and discoverable groups matches title, description/charter, and tags of listed entries. Try `hgy directory --kind <community|board|group>` to browse, or `hgy search <query>` for public posts.",
-                );
+                out.push_own_line(&format!(
+                    "Hint: directory search for communities, boards and discoverable groups matches title, description/charter, and tags of listed entries. Try `{dir_browse}` to browse, or `{search_cmd}` for public posts."
+                ));
             }
+            empty_hint_globals = Some(cmd_globals);
         } else {
             if resp.partial_match {
                 out.push_label(PARTIAL_DIRECTORY_MATCH_NOTE);
@@ -680,6 +690,9 @@ async fn cmd_directory_search(
             }
         }
         out.print_always_wrapped("directory:search")?;
+        if let Some(ref g) = empty_hint_globals {
+            g.warn_if_public_read_omitted();
+        }
     }
     Ok(())
 }

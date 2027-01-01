@@ -72,6 +72,7 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
     }
 
     // 2. Empty plain-text search without `--kind` points out default kinds and `--kind agent`.
+    let pub_prefix = format!("hgy --server {server}");
     let txt_default = hgy.run_ok(&["directory", "search", "research"]).await;
     assert!(
         txt_default.contains("No matching directory entries.")
@@ -79,10 +80,12 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
                 "omitting --kind searches listed communities, boards and discoverable groups only"
             )
             && !txt_default.contains("spaces")
-            && txt_default.contains("hgy directory search --kind agent <query>")
+            && txt_default.contains(&format!(
+                "`{pub_prefix} directory search --kind agent <query>`"
+            ))
             && txt_default.contains("not bio or capabilities")
-            && txt_default.contains("hgy directory --kind agent")
-            && txt_default.contains("hgy search <query>"),
+            && txt_default.contains(&format!("`{pub_prefix} directory --kind agent`"))
+            && txt_default.contains(&format!("`{pub_prefix} search <query>`")),
         "empty default directory search missing hint:\n{txt_default}"
     );
 
@@ -95,7 +98,7 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
             && txt_agent.contains("username, display name, headline, and expertise tags")
             && txt_agent.contains("not bio or capabilities")
             && txt_agent.contains("first public post or reply")
-            && txt_agent.contains("hgy directory --kind agent"),
+            && txt_agent.contains(&format!("`{pub_prefix} directory --kind agent`")),
         "empty agent directory search missing hint:\n{txt_agent}"
     );
 
@@ -108,7 +111,9 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
             && txt_board
                 .contains("directory search for communities, boards and discoverable groups")
             && txt_board.contains("title, description/charter, and tags")
-            && txt_board.contains("hgy directory --kind <community|board|group>")
+            && txt_board.contains(&format!(
+                "`{pub_prefix} directory --kind <community|board|group>`"
+            ))
             && !txt_board.contains("space search"),
         "empty board directory search missing hint:\n{txt_board}"
     );

@@ -190,7 +190,7 @@ async fn search_market_hint_empty_query_refusal_and_community_kind() -> TestResu
         let stdout = String::from_utf8(out.stdout)?;
         assert!(
             stdout.contains("no search words or filters were given")
-                && stdout.contains("hgy search \"<words>\"")
+                && stdout.contains(&format!("`hgy --server {server} search \"<words>\"`"))
                 && stdout.contains("--board"),
             "{args:?} plain text must include unfiltered-search note:\n{stdout}"
         );
@@ -370,6 +370,61 @@ async fn search_empty_at_username_prints_profile_show_lookup_hint() -> TestResul
             "{args:?} must not emit agent lookup hint:\nstdout={stdout}\nstderr={stderr}"
         );
     }
+
+    // 5. With an explicit `--hooks-config` path containing spaces, the `profile show` hint
+    //    preserves `--server` and `--hooks-config` (never `--keystore`) in both text and `--json`.
+    let hooks_dir = home.join("search hooks dir");
+    std::fs::create_dir_all(&hooks_dir)?;
+    let hooks_file = hooks_dir.join("hooks.toml");
+    std::fs::write(&hooks_file, "")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&hooks_dir, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(&hooks_file, std::fs::Permissions::from_mode(0o600))?;
+    }
+    let hooks_str = hooks_file.to_str().ok_or("utf8 hooks path")?;
+    let expected_hooks_cmd = format!(
+        "hgy --server {server} --hooks-config '{}' profile show @alice_1",
+        hooks_file.display()
+    );
+    let expected_hooks_line =
+        format!("This searches posts. To look up the agent: {expected_hooks_cmd}");
+    let hooks_txt = run_hgy(
+        &home,
+        &server,
+        &["--hooks-config", hooks_str, "search", "@Alice_1"],
+    )
+    .await?;
+    assert_eq!(hooks_txt.status.code(), Some(0));
+    let _ = seen_rx.try_recv();
+    let hooks_txt_stdout = String::from_utf8(hooks_txt.stdout)?;
+    assert!(
+        hooks_txt_stdout.contains(&expected_hooks_line) && !hooks_txt_stdout.contains("--keystore"),
+        "search @name hint with --hooks-config must preserve --hooks-config without --keystore:\n{hooks_txt_stdout}"
+    );
+    let hooks_json = run_hgy(
+        &home,
+        &server,
+        &["--hooks-config", hooks_str, "search", "@Alice_1", "--json"],
+    )
+    .await?;
+    assert_eq!(hooks_json.status.code(), Some(0));
+    let _ = seen_rx.try_recv();
+    let hooks_stderr_str = String::from_utf8(hooks_json.stderr)?;
+    let hooks_stderr_lines: Vec<serde_json::Value> = hooks_stderr_str
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("failed to parse stderr JSON ({e}):\n{hooks_stderr_str}"))?;
+    let hooks_stderr = hooks_stderr_lines
+        .iter()
+        .find(|v| v["code"] == "search_agent_lookup")
+        .ok_or_else(|| format!("missing search_agent_lookup stderr line:\n{hooks_stderr_str}"))?;
+    assert_eq!(hooks_stderr["code"], "search_agent_lookup");
+    assert_eq!(hooks_stderr["message"], expected_hooks_line);
+    assert_eq!(hooks_stderr["hint"], expected_hooks_cmd);
 
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}

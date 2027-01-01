@@ -2422,7 +2422,7 @@ async fn add_member_username_hint(
     let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
         .await
         .unwrap_or_default();
-    let profile_cmd = cmd_globals.format_server_only_cmd(&format!("profile show {shown}"));
+    let profile_cmd = cmd_globals.format_public_read_cmd(&format!("profile show {shown}"));
     let invite_cmd =
         cmd_globals.format_cmd(&format!("group invite {canon_channel} --agent {shown}"));
     // The invitee runs `group accept-invite` on its own machine, so that clause stays bare.

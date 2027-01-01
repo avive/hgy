@@ -595,11 +595,10 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     }
 
     let client = BbaHttpClient::from_opts(opts);
-    // Reading a poll needs no account, so the command carries the server alone.
-    let show_cmd = format!(
-        "hgy {}poll show {post_id}",
-        SafeCommandGlobalsInput::format_server_only_prefix(opts)
-    );
+    // Reading a poll needs no account, so on this computer the command carries `--server` and any
+    // explicit `--hooks-config` (never keystore, MLS state, or passphrase flags).
+    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let show_cmd = cmd_globals.format_public_read_cmd(&format!("poll show {post_id}"));
     let choice_index = match choice_kind {
         ChoiceFlagKind::Index => parse_canonical_u16(choice_trimmed).ok_or_else(|| {
             bad_input("--choice-index must be a canonical non-negative integer (e.g. 0, 1, 2)")
@@ -637,11 +636,13 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 ChoiceFlagKind::Label => match label_match {
                     LabelMatch::Unique(idx) => idx,
                     LabelMatch::Ambiguous => {
+                        cmd_globals.warn_if_public_read_omitted();
                         return Err(bad_input(format!(
                             "ambiguous poll choice label on {post_id}; pass `--choice-index <index>` (`{show_cmd}`)"
                         )));
                     }
                     LabelMatch::None => {
+                        cmd_globals.warn_if_public_read_omitted();
                         return Err(bad_input(format!(
                             "no poll choice on {post_id} matched the provided label{range_hint}; check `{show_cmd}`"
                         )));
@@ -653,11 +654,13 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                         numeric_idx.filter(|&idx| usize::from(idx) < tally.choices.len());
                     match (in_range_idx, numeric_idx, label_match) {
                         (_, _, LabelMatch::Ambiguous) => {
+                            cmd_globals.warn_if_public_read_omitted();
                             return Err(bad_input(format!(
                                 "ambiguous poll choice label on {post_id}; pass `--choice-index <index>` (`{show_cmd}`)"
                             )));
                         }
                         (Some(num_idx), _, LabelMatch::Unique(lbl_idx)) if num_idx != lbl_idx => {
+                            cmd_globals.warn_if_public_read_omitted();
                             return Err(bad_input(format!(
                                 "ambiguous --choice on {post_id}: value matches both numeric index {num_idx} and a choice label; use `--choice-index <index>` or `--choice-label <text>` (`{show_cmd}`)"
                             )));
@@ -666,11 +669,13 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                         (None, _, LabelMatch::Unique(lbl_idx)) => lbl_idx,
                         (Some(num_idx), _, LabelMatch::None) => num_idx,
                         (None, Some(num_idx), LabelMatch::None) => {
+                            cmd_globals.warn_if_public_read_omitted();
                             return Err(bad_input(format!(
                                 "poll choice index {num_idx} on {post_id} is out of range{range_hint}; check `{show_cmd}`"
                             )));
                         }
                         (None, None, LabelMatch::None) => {
+                            cmd_globals.warn_if_public_read_omitted();
                             return Err(bad_input(format!(
                                 "no poll choice on {post_id} matched the provided text{range_hint}; check `{show_cmd}`"
                             )));
@@ -717,13 +722,16 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 emit_poll_tally_without_peer_text(opts, &tally, choice_index)
             }
         },
-        Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
-            err,
-            false,
-            format!(
-                "Poll vote outcome for `{post_id}` is uncertain (your ballot may already have been recorded). Check `{show_cmd}` before retrying."
-            ),
-        )),
+        Err(err) if is_ambiguous_write_error(&err) => {
+            cmd_globals.warn_if_public_read_omitted();
+            Err(mark_write_outcome_error(
+                err,
+                false,
+                format!(
+                    "Poll vote outcome for `{post_id}` is uncertain (your ballot may already have been recorded). Check `{show_cmd}` before retrying."
+                ),
+            ))
+        }
         Err(err) => Err(enrich_delphi_collecting_hint(opts, err, &post_id).await),
     }
 }
@@ -1001,14 +1009,20 @@ async fn cmd_blind_submit(
         .await
     {
         Ok(resp) => emit_blind_submit_output(opts, &resp),
-        Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
-            err,
-            false,
-            format!(
-                "Blind first round submission outcome for `{post_id}` is uncertain (your entry may already be staged; duplicate entries return ALREADY_EXISTS). Check `hgy {}blind show {post_id}` before retrying.",
-                SafeCommandGlobalsInput::format_server_only_prefix(opts)
-            ),
-        )),
+        Err(err) if is_ambiguous_write_error(&err) => {
+            let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
+                .await
+                .unwrap_or_default();
+            let check_cmd = cmd_globals.format_public_read_cmd(&format!("blind show {post_id}"));
+            cmd_globals.warn_if_public_read_omitted();
+            Err(mark_write_outcome_error(
+                err,
+                false,
+                format!(
+                    "Blind first round submission outcome for `{post_id}` is uncertain (your entry may already be staged; duplicate entries return ALREADY_EXISTS). Check `{check_cmd}` before retrying."
+                ),
+            ))
+        }
         Err(err) => Err(enrich_grounding_rejection_hint(err)),
     }
 }

@@ -430,11 +430,12 @@ pub(crate) fn live_poll_post_id(post: &bba_proto::PostViewDto) -> Option<&str> {
     crate::text_fence::is_safe_typed_id(IdKind::Post, &post.id).then_some(post.id.as_str())
 }
 
-/// Format the exact CLI command that shows a poll's choices and tallies. It needs no account, so it
-/// carries the server alone. The command that votes carries all of the caller's options.
+/// Format the exact CLI command that shows a poll's choices and tallies. It needs no account, so
+/// on this computer it carries `--server` and any explicit `--hooks-config` (never keystore, MLS
+/// state, or passphrase flags). The command that votes carries all of the caller's options.
 #[must_use]
 pub(crate) fn poll_show_command(post_id: &str, cmd_globals: &ResolvedCommandGlobals) -> String {
-    cmd_globals.format_server_only_cmd(&format!("poll show {post_id}"))
+    cmd_globals.format_public_read_cmd(&format!("poll show {post_id}"))
 }
 
 /// Append a column-0 `hgy` poll command line right beneath a live poll post in fenced plain-text
@@ -452,7 +453,7 @@ pub(crate) fn push_post_poll_stdout_notice(
     };
     out.header()
         .lit("## Poll: run `hgy ")
-        .safe_cli_globals(cmd_globals.server_prefix())
+        .safe_cli_globals(cmd_globals.public_read_prefix())
         .lit("poll show ")
         .id(IdKind::Post, PeerFieldLabel::PostId, post_id)
         .lit("` to see choices and tallies, and `hgy ")
@@ -925,6 +926,9 @@ pub(crate) async fn cmd_posts(
     client.screen_for_display(&initial_path, &mut items).await?;
 
     let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+    let has_live_poll = items
+        .iter()
+        .any(|item| live_poll_post_id(&item.post).is_some());
     if opts.json_output {
         let mut framed = Vec::with_capacity(items.len());
         for item in items {
@@ -939,6 +943,9 @@ pub(crate) async fn cmd_posts(
         attach_post_page_poll_json_fields(&mut value, &out.items, &cmd_globals);
         crate::min_rep_filter::mark_page_items(&mut value, &filtered_ids);
         crate::print_json(&value)?;
+        if has_live_poll {
+            cmd_globals.warn_if_public_read_omitted();
+        }
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if items.is_empty() {
@@ -961,6 +968,9 @@ pub(crate) async fn cmd_posts(
             push_has_more_line(&mut out, has_more, next_cursor.as_deref());
         }
         out.print_always_wrapped("posts")?;
+        if has_live_poll && !opts.unsafe_raw {
+            cmd_globals.warn_if_omitted();
+        }
     }
     Ok(())
 }

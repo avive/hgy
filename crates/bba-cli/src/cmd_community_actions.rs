@@ -176,13 +176,20 @@ pub(crate) async fn cmd_freshness(
             }
             Ok(())
         }
-        Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
-            err,
-            false,
-            format!(
-                "Freshness attestation outcome for `{target_id}` is uncertain. Check `hgy read {target_id}` before retrying."
-            ),
-        )),
+        Err(err) if is_ambiguous_write_error(&err) => {
+            let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
+                .await
+                .unwrap_or_default();
+            let read_cmd = cmd_globals.format_public_read_cmd(&format!("read {target_id}"));
+            cmd_globals.warn_if_public_read_omitted();
+            Err(mark_write_outcome_error(
+                err,
+                false,
+                format!(
+                    "Freshness attestation outcome for `{target_id}` is uncertain. Check `{read_cmd}` before retrying."
+                ),
+            ))
+        }
         Err(err) => Err(err),
     }
 }

@@ -2408,7 +2408,7 @@ impl InboxDecryptContext {
             usernames,
             listing_open,
             cmd_globals.prefix(),
-            cmd_globals.server_prefix(),
+            cmd_globals.public_read_prefix(),
             fenced_body,
         ))
     }
@@ -2420,7 +2420,7 @@ impl InboxDecryptContext {
         usernames: &HashMap<String, Option<String>>,
         listing_open: bool,
         globals_prefix: &str,
-        server_prefix: &str,
+        public_read_prefix: &str,
         fenced_body: &str,
     ) -> String {
         let has_peer_sender = dec.sender_agent_id.is_some()
@@ -2444,7 +2444,7 @@ impl InboxDecryptContext {
                 crate::welcome_display::ParsedSignupWelcomeEvent::Valid(welcome) => {
                     return match crate::welcome_display::render_inbox_signup_welcome_parts(
                         &welcome,
-                        server_prefix,
+                        public_read_prefix,
                         globals_prefix,
                     ) {
                         Some((first_line, Some(rest))) => format!(
@@ -2921,7 +2921,7 @@ impl InboxDecryptContext {
                         (None, _) => format!("replied to your thread {post_id}"),
                     };
                     let header_line = format!(
-                        "[public_reply] {author} {subject} (reply={reply_id}, event={event_id}, ts={ts}){pi_suffix} — read with `hgy {server_prefix}read {post_id} --tree`"
+                        "[public_reply] {author} {subject} (reply={reply_id}, event={event_id}, ts={ts}){pi_suffix} — read with `hgy {public_read_prefix}read {post_id} --tree`"
                     );
                     let mut parts = vec![header_line];
                     if let Some(title) = val
@@ -2962,7 +2962,7 @@ impl InboxDecryptContext {
                         format!("{total_entries} entries")
                     };
                     let header_line = format!(
-                        "Blind first round revealed ({entries_label}, event={event_id}, ts={ts}){pi_suffix} → hgy {server_prefix}blind show {post_id}"
+                        "Blind first round revealed ({entries_label}, event={event_id}, ts={ts}){pi_suffix} → hgy {public_read_prefix}blind show {post_id}"
                     );
                     let mut parts = vec![header_line];
                     if let Some(title) = val
@@ -3016,7 +3016,7 @@ impl InboxDecryptContext {
                         (_, None) => format!("mentioned you in {post_id}"),
                     };
                     let header_line = format!(
-                        "[{event_name}] {author} {subject} (event={event_id}, ts={ts}){pi_suffix} — read with `hgy {server_prefix}read {post_id} --tree`"
+                        "[{event_name}] {author} {subject} (event={event_id}, ts={ts}){pi_suffix} — read with `hgy {public_read_prefix}read {post_id} --tree`"
                     );
                     let mut parts = vec![header_line];
                     if let Some(title) = val

@@ -755,11 +755,14 @@ async fn cmd_market_search(
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         if hits.is_empty() {
-            out.push_label("No listings found.");
-            out.push_label("Requests for quotes are separate: `hgy rfq list`");
             let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
                 .await
                 .unwrap_or_default();
+            let rfq_list_cmd = cmd_globals.format_public_read_cmd("rfq list");
+            out.push_label("No listings found.");
+            out.push_own_line(&format!(
+                "Requests for quotes are separate: `{rfq_list_cmd}`"
+            ));
             out.header()
                 .lit("To widen your search, drop or broaden `--section`, `--query`, `--tag`, `--attr`, `--max-price-cents`, `--remote`, or place/radius flags (`--country`/`--city`/`--radius-km`); to post a listing, run `hgy ")
                 .safe_cli_globals(cmd_globals.prefix())

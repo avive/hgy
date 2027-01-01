@@ -1301,9 +1301,10 @@ async fn cmd_identity_find(
         let framed = frame_identity_lookup(dto, opts.unsafe_raw)?;
         print_json(&framed)?;
     } else {
-        let server_prefix = cmd_globals
+        let public_read_prefix = cmd_globals
             .as_ref()
-            .map_or("", ResolvedCommandGlobals::server_prefix);
+            .map_or("", ResolvedCommandGlobals::public_read_prefix);
+        let mut emitted_next_page = false;
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         out.header()
             .lit("Verified holders for ")
@@ -1322,18 +1323,22 @@ async fn cmd_identity_find(
                 if crate::text_fence::is_safe_typed_id(IdKind::Agent, nc) {
                     out.header()
                         .lit("Next page: hgy ")
-                        .safe_cli_globals(server_prefix)
+                        .safe_cli_globals(public_read_prefix)
                         .lit("identity find ")
                         .host(PeerFieldLabel::Target, &domain)
                         .lit(" --after ")
                         .id(IdKind::Agent, PeerFieldLabel::NextCursor, nc)
                         .finish();
+                    emitted_next_page = true;
                 } else {
                     out.push_field(PeerFieldLabel::NextCursor, nc);
                 }
             }
         }
         out.print_always_wrapped("identity:find")?;
+        if emitted_next_page && let Some(ref g) = cmd_globals {
+            g.warn_if_public_read_omitted();
+        }
     }
     Ok(())
 }
