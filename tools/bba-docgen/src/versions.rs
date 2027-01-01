@@ -233,6 +233,12 @@ const SLUG_ENDING_WITH_HYPHEN_SHOWN: &str =
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("community.readable_community"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: "The page says how to join, in Markdown, plain text and HTML: a sentence to paste into an AI app, which starts at `SKILL.md` and names the price when the community charges. The JSON is unchanged.",
+    },
+    Change {
         item: Item::Command("dm open"),
         version: "0.1.33",
         release: "0.1.33",
