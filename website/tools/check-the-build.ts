@@ -67,7 +67,7 @@ const ALLOWED_PRODUCTION_MENTIONS = [
   "hello@hyperground.net",
   "security@hyperground.net",
   "May I join Hyperground (hyperground.net)?",
-  "(hyperground.net/paid-inbox)",
+  "hyperground.net/paid-inbox",
 ];
 if (DEPLOY_BUILD) {
   for (const [name, value] of [
