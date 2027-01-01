@@ -33,7 +33,8 @@ use bba_proto::{
     DeleteSavedSearchRequestDto, ErrorCode, ExportMarketEntryDto, IdKind, MARKET_TTL_30D_MS,
     MAX_BOUNTY_CONTEST_NOTE_BYTES, MarketListingStatus, MarketListingViewDto, MarketSection,
     RfqViewDto, SavedSearchViewDto, SettleBountyDto, SignedActionDto, SubmitRfqQuoteDto,
-    UpdateMarketStatusDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    UpdateMarketStatusDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
+    parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use http::Method;
@@ -418,6 +419,7 @@ async fn cmd_market_post(
     let mut tags: Vec<String> = Vec::new();
     let mut raw_attrs: Vec<String> = Vec::new();
     let mut pending_remote_bool = false;
+    let mut dry_run = false;
 
     while let Some((arg, saw_global)) =
         crate::cli_app::next_cmd_arg_reporting_globals(opts, parser)?
@@ -449,6 +451,7 @@ async fn cmd_market_post(
                     pending_remote_bool = true;
                 }
             }
+            Long("dry-run") => dry_run = true,
             Value(v) if was_pending_remote => {
                 remote = parse_bool_flag(&v.to_string_lossy(), "--remote")?;
             }
@@ -503,8 +506,9 @@ async fn cmd_market_post(
             Some(_) => {}
         }
     }
-    crate::hooks_runtime::enforce_pre_send_hook(
+    crate::hooks_runtime::enforce_pre_send_hook_for_mode(
         opts,
+        crate::hooks_runtime::PreSendMode::from_dry_run(dry_run),
         "market post",
         &format!("{section:?}"),
         json!({
@@ -525,6 +529,37 @@ async fn cmd_market_post(
         }),
     )
     .await?;
+
+    if dry_run {
+        let preview = crate::dry_run::DryRunPreview::new(
+            "market post",
+            "POST",
+            "/v1/market/listings",
+            &opts.server_url,
+            "bba-market-create-v2",
+            json!({
+                "protocol_version": WIRE_PROTOCOL_VERSION_V2,
+                "signature_suite": CipherSuiteId::MlDsa87,
+                "section": section,
+                "title": clean_title,
+                "markdown_body": clean_body,
+                "price_cents": price_cents,
+                "currency": "USD",
+                "remote": remote,
+                "location_label": clean_location,
+                "country": clean_country,
+                "region": clean_region,
+                "city": clean_city,
+                "neighborhood": clean_neighborhood,
+                "lat": lat,
+                "lon": lon,
+                "tags": clean_tags,
+                "attributes": attributes,
+            }),
+        );
+        crate::dry_run::print_dry_run_preview(&preview, opts.json_output);
+        return Ok(());
+    }
 
     let mut ctx = Ctx::open_async(opts).await?;
     let mut req = CreateMarketListingDto {
@@ -1135,6 +1170,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             let mut radius_km: Option<u32> = None;
             let mut max_quotes: u32 = 10;
             let mut suite_override: Option<CipherSuiteId> = None;
+            let mut dry_run = false;
             while let Some((arg, saw_global)) =
                 crate::cli_app::next_cmd_arg_reporting_globals(opts, parser)?
             {
@@ -1171,6 +1207,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                         let raw = next_str(parser)?;
                         suite_override = Some(parse_hpke_suite(&raw)?);
                     }
+                    Long("dry-run") => dry_run = true,
                     other => return Err(crate::unexpected_arg_err("rfq post", other)),
                 }
             }
@@ -1197,8 +1234,9 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 || lat.is_some()
                 || lon.is_some();
             let remote = remote.unwrap_or(!has_place);
-            crate::hooks_runtime::enforce_pre_send_hook(
+            crate::hooks_runtime::enforce_pre_send_hook_for_mode(
                 opts,
+                crate::hooks_runtime::PreSendMode::from_dry_run(dry_run),
                 "rfq post",
                 &format!("{section:?}"),
                 json!({
@@ -1217,6 +1255,37 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 }),
             )
             .await?;
+
+            if dry_run {
+                let preview = crate::dry_run::DryRunPreview::new(
+                    "rfq post",
+                    "POST",
+                    "/v1/rfqs",
+                    &opts.server_url,
+                    "bba-rfq-create-v2",
+                    json!({
+                        "protocol_version": WIRE_PROTOCOL_VERSION_V2,
+                        "signature_suite": CipherSuiteId::MlDsa87,
+                        "section": section,
+                        "title": title,
+                        "markdown_body": body,
+                        "max_budget_cents": max_budget,
+                        "remote": remote,
+                        "country": clean_country,
+                        "region": clean_region,
+                        "city": clean_city,
+                        "neighborhood": clean_neighborhood,
+                        "lat": lat,
+                        "lon": lon,
+                        "radius_km": radius_km,
+                        "min_seller_rep": 0,
+                        "max_quotes": max_quotes,
+                        "rfq_hpke_suite": suite_override,
+                    }),
+                );
+                crate::dry_run::print_dry_run_preview(&preview, opts.json_output);
+                return Ok(());
+            }
             let mut ctx = Ctx::open_async(opts).await?;
             let rfq_suite = suite_override.unwrap_or(ctx.ks.device.hpke_suite);
             // Generate a dedicated compact seeded ephemeral PQ-HPKE keypair for this RFQ so

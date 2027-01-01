@@ -269,8 +269,23 @@ const POST_SHOWS_TEXT_PREVIEW_PLAIN: &str = "Prints an unfenced `Text:` preview 
 /// Release 0.1.34, for refusing option-looking separate tokens when an option value is missing.
 const OPTION_MISSING_VALUE_GUARDED: &str = "Value-taking options now refuse a separate option-looking token (such as `--dry-run`, `--device-only`, `--keep-old-device`, or `--json`) with exit `2` (`INVALID_INPUT`) so an empty option never swallows a following switch; pass `--flag=<value>` for a literal value starting with `-` (Markdown bullets `- item`, `---`, bare `-`, and negative numbers still pass).";
 
+/// Release 0.1.34, for `--dry-run` on `hgy market post` and `hgy rfq post`.
+const MARKET_AND_RFQ_POST_DRY_RUN: &str = "Added `--dry-run` to run all local checks and `[pre_send]` hooks (passing top-level `\"dry_run\": true` on hook stdin) and print the `DryRunPreview` (noting the server safety check only runs on a real post) without touching the keystore or sending a request.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Command("market post"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: MARKET_AND_RFQ_POST_DRY_RUN,
+    },
+    Change {
+        item: Item::Command("rfq post"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: MARKET_AND_RFQ_POST_DRY_RUN,
+    },
     Change {
         item: Item::Command("doctor"),
         version: "0.1.34",

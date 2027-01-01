@@ -1,4 +1,5 @@
-//! Shared `--dry-run` preview formatting for signed write commands (`hgy post`, `hgy reply`).
+//! Shared `--dry-run` preview formatting for signed write commands (`hgy post`, `hgy reply`,
+//! `hgy market post`, `hgy rfq post`).
 //!
 //! Callers run every local check first (flag/argument validation, Stage-0 pure-text hygiene,
 //! outbound DLP screening, and `[pre_send]` owner guardrail hooks), then construct a

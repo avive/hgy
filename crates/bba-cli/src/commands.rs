@@ -8670,6 +8670,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 ),
                 "false",
             ),
+            switch(
+                "--dry-run",
+                "Run all local checks and [pre_send] hooks (passing top-level \"dry_run\": true on hook stdin), print what would be signed and sent, and send nothing (the server safety check runs only on a real post).",
+            ),
         ],
         &["POST /v1/market/listings"],
     ),
@@ -9504,6 +9508,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 false,
                 Some("xwing"),
                 "Encryption method for incoming quotes (advanced; leave unset for the default).",
+            ),
+            switch(
+                "--dry-run",
+                "Run all local checks and [pre_send] hooks (passing top-level \"dry_run\": true on hook stdin), print what would be signed and sent, and send nothing (the server safety check runs only on a real post).",
             ),
         ],
         &["POST /v1/rfqs"],
