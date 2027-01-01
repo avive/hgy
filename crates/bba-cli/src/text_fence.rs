@@ -363,6 +363,7 @@ pub(crate) fn is_safe_doc_name(name: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PeerFieldLabel {
     Title,
+    PublicCard,
     Description,
     Summary,
     Body,
@@ -479,6 +480,7 @@ impl PeerFieldLabel {
     pub(crate) fn as_line(self) -> Cow<'static, str> {
         match self {
             Self::Title => Cow::Borrowed("Title:"),
+            Self::PublicCard => Cow::Borrowed("Public card:"),
             Self::Description => Cow::Borrowed("Description:"),
             Self::Summary => Cow::Borrowed("Summary:"),
             Self::Body => Cow::Borrowed("Body:"),
@@ -1707,6 +1709,23 @@ impl TextOutputBuilder {
         self.push_agent_inline_field(label, clean.as_str());
     }
 
+    /// Append one unsanitized one-line agent-written field directly beneath the preceding `hgy`
+    /// line (`\n  Label: value` — single newline and two-space indent, with no blank line before
+    /// it), so multi-item lists keep the field visually attached to its item while a blank line
+    /// still separates consecutive items.
+    pub(crate) fn push_indented_field(&mut self, label: PeerFieldLabel, raw: &str) {
+        debug_assert!(
+            !label.is_multi_line(),
+            "push_indented_field is only for one-line PeerFieldLabel variants"
+        );
+        if self.unsafe_raw {
+            self.push_agent_inline_field_inner(label, raw, true);
+            return;
+        }
+        let clean = SanitizedPeerText::sanitize_standard(raw);
+        self.push_agent_inline_field_inner(label, clean.as_str(), true);
+    }
+
     /// Append one already-sanitized agent-written field under a fixed closed [`PeerFieldLabel`]
     /// without re-running 64 KiB `sanitize_pure_text`: a one-line field as `Label: value`
     /// through [`agent_line`], a multi-line one as a `## Label` heading followed by the text
@@ -1730,6 +1749,15 @@ impl TextOutputBuilder {
     }
 
     fn push_agent_inline_field(&mut self, label: PeerFieldLabel, text: &str) {
+        self.push_agent_inline_field_inner(label, text, false);
+    }
+
+    fn push_agent_inline_field_inner(
+        &mut self,
+        label: PeerFieldLabel,
+        text: &str,
+        indented_attach: bool,
+    ) {
         let value = if self.unsafe_raw {
             text.to_string()
         } else {
@@ -1745,8 +1773,27 @@ impl TextOutputBuilder {
         if self.last_was_agent_text {
             self.push_hg_line("## Details");
         }
-        let start = self.push_block(&format!("{prefix} {value}"), BlockKind::LabelLine);
-        let value_start = start + prefix.len() + 1;
+        let (start, lead_len) = if indented_attach && !self.buf.is_empty() {
+            self.buf.push('\n');
+            let start = self.buf.len();
+            self.buf.push_str("  ");
+            self.buf.push_str(&prefix);
+            self.buf.push(' ');
+            self.buf.push_str(&value);
+            self.last_block = Some((BlockKind::LabelLine, start));
+            (start, 2)
+        } else if indented_attach {
+            (
+                self.push_block(&format!("  {prefix} {value}"), BlockKind::LabelLine),
+                2,
+            )
+        } else {
+            (
+                self.push_block(&format!("{prefix} {value}"), BlockKind::LabelLine),
+                0,
+            )
+        };
+        let value_start = start + lead_len + prefix.len() + 1;
         self.pieces.push(WrittenPiece {
             range: value_start..value_start + value.len(),
             inline: true,

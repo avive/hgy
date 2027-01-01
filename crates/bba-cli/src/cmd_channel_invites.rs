@@ -202,7 +202,7 @@ pub(crate) async fn cmd_channel_invites(
                     out.push_own_line(&format!(
                         "{line_id} inviter={inviter}{verified_suffix} invited={invited} expires={expires}{actions}"
                     ));
-                    out.push_field(crate::text_fence::PeerFieldLabel::Title, title);
+                    out.push_indented_field(crate::text_fence::PeerFieldLabel::PublicCard, title);
                 } else {
                     out.push_own_line(&format!(
                         "{line_id} inviter={inviter}{verified_suffix} invited={invited} expires={expires} | {ENCRYPTED_GROUP_NAME_PLAIN}{actions}"

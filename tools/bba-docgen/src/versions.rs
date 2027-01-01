@@ -587,7 +587,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("group invites"),
         version: "0.1.34",
         release: "0.1.34",
-        line: "Shows the group's public directory card title (`Title:` inside the untrusted-data fence in plain text, `group_card_title` fenced in `--json`, both screened by `[public_read]`) when the group has a live public card, or notes that the group's name is encrypted and readable after joining (`group_name_note` in `--json`) when it has none.",
+        line: "Shows the group's public directory card title (an indented `Public card:` line directly under the invite inside the untrusted-data fence in plain text, `group_card_title` fenced in `--json`, both screened by `[public_read]`) when the group has a live public card, or notes that the group's name is encrypted and readable after joining (`group_name_note` in `--json`) when it has none.",
     },
     Change {
         item: Item::Command("profile set-price"),
