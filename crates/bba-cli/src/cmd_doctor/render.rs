@@ -105,6 +105,13 @@ pub(super) struct DoctorDeviceCheck {
 }
 
 #[derive(Debug, Default, Serialize)]
+pub(super) struct DoctorHooksCheck {
+    pub(super) status: &'static str,
+    pub(super) public_read: Option<bool>,
+    pub(super) post_decrypt: Option<bool>,
+}
+
+#[derive(Debug, Default, Serialize)]
 pub(super) struct DoctorChecks {
     pub(super) version: DoctorVersionCheck,
     pub(super) server: DoctorServerCheck,
@@ -112,6 +119,7 @@ pub(super) struct DoctorChecks {
     pub(super) keystore: DoctorKeystoreCheck,
     pub(super) account: DoctorAccountCheck,
     pub(super) device: DoctorDeviceCheck,
+    pub(super) hooks: DoctorHooksCheck,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -351,7 +359,26 @@ pub(super) fn print_plain_report(
     };
     println!("device:     {device_detail}");
 
-    // 7. next line
+    // 7. hooks line (information only; names no file path)
+    let hooks = &report.checks.hooks;
+    let hooks_detail = match hooks.status {
+        "ok" => match (hooks.public_read, hooks.post_decrypt) {
+            (Some(true), Some(true)) => "[public_read] set, [post_decrypt] set",
+            (Some(true), Some(false)) => {
+                "[public_read] set, [post_decrypt] not set (private messages aren't checked)"
+            }
+            (Some(false), Some(true)) => {
+                "[public_read] not set (public posts aren't checked), [post_decrypt] set"
+            }
+            (Some(false), Some(false)) => "none",
+            _ => "error",
+        },
+        "not_checked" => "not checked",
+        _ => "error",
+    };
+    println!("hooks:      {hooks_detail}");
+
+    // 8. next line
     if report.ok {
         if report.next_command.is_some() {
             println!("next:       {}", report.next_step);

@@ -498,7 +498,16 @@ pub(super) struct LocalCheckSnapshot {
     use_keychain: bool,
     has_explicit_passphrase_or_keychain: bool,
     #[cfg(feature = "test-doubles")]
-    test_passwd_home: Option<PathBuf>,
+    floor_paths: crate::hooks_config::FloorPaths,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HooksCheckOutcome {
+    Ok {
+        public_read: bool,
+        post_decrypt: bool,
+    },
+    Error,
 }
 
 pub(super) enum LocalCheckOutcome {
@@ -593,11 +602,7 @@ impl LocalCheckSnapshot {
                 || opts.explicit_passphrase_file_arg.is_some()
                 || opts.explicit_passphrase_fd_arg.is_some(),
             #[cfg(feature = "test-doubles")]
-            test_passwd_home: opts
-                .floor_paths
-                .passwd_home
-                .as_ref()
-                .and_then(|res| res.as_ref().ok().cloned()),
+            floor_paths: opts.floor_paths.clone(),
         }
     }
 
@@ -633,25 +638,72 @@ impl LocalCheckSnapshot {
         }
     }
 
-    pub(super) fn run_blocking(mut self) -> (LocalCheckOutcome, DoctorCommandGlobals) {
+    /// Read the active layered `hooks.toml` strictly read-only (never creating `HGY_HOME`, never
+    /// emitting floor warnings, and never running hooks) to report which of the two reading hooks
+    /// (`[public_read]` and `[post_decrypt]`) are configured.
+    fn inspect_reading_hooks_blocking(&self) -> HooksCheckOutcome {
+        #[cfg(feature = "test-doubles")]
+        let loaded = crate::hooks_config::load_hooks_config_detailed_with_paths_no_create(
+            self.hooks_config.as_deref(),
+            &self.floor_paths,
+        );
+        #[cfg(not(feature = "test-doubles"))]
+        let loaded =
+            crate::hooks_config::load_hooks_config_detailed_no_create(self.hooks_config.as_deref());
+        match loaded {
+            Ok(loaded) => {
+                let public_read = loaded
+                    .config
+                    .as_ref()
+                    .and_then(|c| c.public_read.as_ref())
+                    .is_some_and(|h| !h.hooks.is_empty());
+                let post_decrypt = loaded
+                    .config
+                    .as_ref()
+                    .and_then(|c| c.post_decrypt.as_ref())
+                    .is_some_and(|h| !h.hooks.is_empty());
+                HooksCheckOutcome::Ok {
+                    public_read,
+                    post_decrypt,
+                }
+            }
+            Err(_) => HooksCheckOutcome::Error,
+        }
+    }
+
+    pub(super) fn run_blocking(
+        self,
+    ) -> (LocalCheckOutcome, DoctorCommandGlobals, HooksCheckOutcome) {
+        let hooks_outcome = self.inspect_reading_hooks_blocking();
+        let (local_outcome, globals) = self.run_keystore_blocking();
+        (local_outcome, globals, hooks_outcome)
+    }
+
+    fn run_keystore_blocking(mut self) -> (LocalCheckOutcome, DoctorCommandGlobals) {
         let display_path = safe_display_path(&self.keystore_path)
             .unwrap_or("<keystore path>")
             .to_string();
         let globals = self.resolve_globals(None);
         match std::fs::symlink_metadata(&self.keystore_path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                #[cfg(feature = "test-doubles")]
+                let test_passwd_home = self
+                    .floor_paths
+                    .passwd_home
+                    .as_ref()
+                    .and_then(|res| res.as_ref().ok().map(PathBuf::as_path));
                 let legacy = existing_legacy_keystore_when_hgy_home_missing_from_parts(
                     &self.keystore_path,
                     self.has_explicit_keystore_arg,
                     #[cfg(feature = "test-doubles")]
-                    self.test_passwd_home.as_deref(),
+                    test_passwd_home,
                 );
                 let legacy_error = legacy.map(|_| {
                     missing_account_keystore_error(
                         &self.keystore_path,
                         self.has_explicit_keystore_arg,
                         #[cfg(feature = "test-doubles")]
-                        self.test_passwd_home.as_deref(),
+                        test_passwd_home,
                     )
                 });
                 return (

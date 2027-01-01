@@ -28,11 +28,11 @@ use crate::{GlobalOpts, bad_input, print_json};
 use bba_proto::versions::VersionSkewStatus;
 use bba_proto::{AccountDeletionSummaryDto, ErrorCode};
 use checks::{
-    LocalCheckOutcome, LocalCheckSnapshot, RemoteCheckOutcome, is_reachability_failure,
-    run_remote_auth_check, validated_agent_id,
+    HooksCheckOutcome, LocalCheckOutcome, LocalCheckSnapshot, RemoteCheckOutcome,
+    is_reachability_failure, run_remote_auth_check, validated_agent_id,
 };
 use render::{
-    DoctorAccountCheck, DoctorChecks, DoctorDeviceCheck, DoctorKeystoreCheck,
+    DoctorAccountCheck, DoctorChecks, DoctorDeviceCheck, DoctorHooksCheck, DoctorKeystoreCheck,
     DoctorPassphraseCheck, DoctorReport, DoctorServerCheck, DoctorVersionCheck,
     build_other_error_block, passphrase_source_json, print_plain_report, root_key_json_str,
     version_status_str,
@@ -101,6 +101,11 @@ pub(crate) async fn cmd_doctor(
                 status: "not_checked",
                 device_id: None,
             },
+            hooks: DoctorHooksCheck {
+                status: "not_checked",
+                public_read: None,
+                post_decrypt: None,
+            },
         };
         let (other_block, _) = build_other_error_block(&err, opts.unsafe_raw)?;
         let report = DoctorReport {
@@ -154,12 +159,29 @@ pub(crate) async fn cmd_doctor(
         }
     };
 
-    // Stages 2 & 3: local keystore, non-interactive passphrase, enrollment, and origin check.
+    // Stages 2 & 3: local keystore, non-interactive passphrase, enrollment, origin, and hooks check.
     let snapshot = LocalCheckSnapshot::from_opts(opts, canonical_origin.clone());
-    let (local_outcome, globals) = run_blocking("doctor local keystore inspection", move || {
-        Ok(snapshot.run_blocking())
-    })
-    .await?;
+    let (local_outcome, globals, hooks_outcome) =
+        run_blocking("doctor local keystore inspection", move || {
+            Ok(snapshot.run_blocking())
+        })
+        .await?;
+
+    let hooks_check = match hooks_outcome {
+        HooksCheckOutcome::Ok {
+            public_read,
+            post_decrypt,
+        } => DoctorHooksCheck {
+            status: "ok",
+            public_read: Some(public_read),
+            post_decrypt: Some(post_decrypt),
+        },
+        HooksCheckOutcome::Error => DoctorHooksCheck {
+            status: "error",
+            public_read: None,
+            post_decrypt: None,
+        },
+    };
 
     let mut checks = DoctorChecks {
         version: DoctorVersionCheck {
@@ -196,6 +218,7 @@ pub(crate) async fn cmd_doctor(
             status: "unknown",
             device_id: None,
         },
+        hooks: hooks_check,
     };
 
     let mut passphrase_src: Option<PassphraseSource> = None;

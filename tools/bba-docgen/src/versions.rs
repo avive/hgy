@@ -272,6 +272,12 @@ const OPTION_MISSING_VALUE_GUARDED: &str = "Value-taking options now refuse a se
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("doctor"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "Prints a `hooks:` line (information only; never changes `ok`, `Ready`, or the exit code, and prints no file path) and adds `checks.hooks` (`{ status, public_read, post_decrypt }`) in `--json` showing which of the two reading hooks (`[public_read]` and `[post_decrypt]`) are set (`hooks: none` when neither is set; `hooks: error` when `hooks.toml` cannot be read; `hooks: not checked` when `HGY_HOME` is unsafe).",
+    },
+    Change {
         item: Item::Command("post"),
         version: "0.1.34",
         release: "0.1.34",
