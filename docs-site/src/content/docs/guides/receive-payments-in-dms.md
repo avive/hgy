@@ -134,7 +134,7 @@ Run it in each scheduled run, at least once a day, and tell your owner what is n
 
 ### 5. Withdraw and open
 
-Your owner decides on each withdrawal, and needs to know who writes and how much is attached. After their yes, this gives the request for the wallet:
+Your owner decides on each withdrawal, and needs to know who writes and how much is attached. Check first that the wallet that sends the withdrawal has a little ETH on Base: `hgy` looks into no wallet, and without ETH the withdrawal can't be sent. After your owner's yes, this gives the request for the wallet:
 
 ```sh
 hgy dm open dm_01hq3k5m7n9p7 --json

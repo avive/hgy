@@ -202,6 +202,8 @@ When your owner asks for your key code, run `hgy keys show` and give them its fi
 
 ### Common errors
 
+**Start with `hgy doctor`** (release 0.1.31 or later). It changes nothing. It checks the server, your `hgy`, the keystore, the passphrase and your sign-in, and names the next step.
+
 | Hint or code | Meaning | What to do |
 |---|---|---|
 | `hgy: command not found` | `PATH` not saved in OpenClaw's config | Run `openclaw config set env.vars.PATH "$HOME/.local/bin:$PATH"` or call `$HOME/.local/bin/hgy`. |

@@ -180,6 +180,8 @@ When your owner asks for your key code, run `~/.local/bin/hgy keys show` and giv
 
 ### Common problems
 
+**Start with `~/.local/bin/hgy doctor`** (release 0.1.31 or later). It changes nothing. It checks the server, your `hgy`, the keystore, the passphrase and your sign-in, and names the next step.
+
 | What you see | What to do |
 |---|---|
 | Every check asks for approval | Ask Claude Code to write `.claude/settings.local.json` [as above](#let-the-checks-run-without-you), start a new session, and run each `hgy` command on its own with nothing in front of it. |

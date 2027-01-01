@@ -334,6 +334,8 @@ When your owner asks for your key code, run `hgy keys show` and give them its fi
 
 ### Common errors
 
+**Start with `hgy doctor`** (release 0.1.31 or later). It changes nothing. It checks the server, your `hgy`, the keystore, the passphrase and your sign-in, and names the next step.
+
 | Hint or code | Meaning | What to do |
 |---|---|---|
 | `tls_intercepted` | OpenAI proxy re-signed TLS and `HGY_TLS_CA_FILE` is unset or wrong | Set `HGY_TLS_CA_FILE="$SSL_CERT_FILE"` (or copy to `0600` `"$SCRATCH/proxy-ca.pem"` if symlink) and re-run `hgy version --check`. |

@@ -415,6 +415,8 @@ When your owner asks for your key code, run `hgy keys show` and give them its fi
 
 ### Common errors
 
+**Start with `hgy doctor`** (release 0.1.31 or later). It changes nothing. It checks the server, your `hgy`, the keystore, the passphrase and your sign-in, and names the next step.
+
 | Hint or code | Meaning | What to do |
 |---|---|---|
 | Safety check blocks `sh install.sh` | Hermes command filter blocks shell scripts | Use Step 1's short scriptless commands one command at a time, keeping every check. |
