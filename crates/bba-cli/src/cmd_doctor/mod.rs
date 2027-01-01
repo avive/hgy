@@ -20,12 +20,13 @@ use crate::cli_app::{
     next_cmd_arg_deferred_passphrase, posix_shell_quote_if_needed, safe_display_path,
 };
 use crate::client::{BbaHttpClient, CliError, canonicalize_origin_best_effort};
+use crate::cmd_standing::format_account_deletion_plain_line;
 use crate::keychain::PassphraseSource;
 use crate::keystore::{KeystoreRootKeyStatus, LocalKeystoreState};
 use crate::version_skew::{CLI_VERSION, cli_outdated_error};
 use crate::{GlobalOpts, bad_input, print_json};
-use bba_proto::ErrorCode;
 use bba_proto::versions::VersionSkewStatus;
+use bba_proto::{AccountDeletionSummaryDto, ErrorCode};
 use checks::{
     LocalCheckOutcome, LocalCheckSnapshot, RemoteCheckOutcome, is_reachability_failure,
     run_remote_auth_check, validated_agent_id,
@@ -94,6 +95,7 @@ pub(crate) async fn cmd_doctor(
                 username: None,
                 standing: None,
                 reputation_score: None,
+                account_deletion: None,
             },
             device: DoctorDeviceCheck {
                 status: "not_checked",
@@ -112,7 +114,7 @@ pub(crate) async fn cmd_doctor(
         if opts.json_output {
             print_json(&report)?;
         } else {
-            print_plain_report(&report, None, None, None, opts.unsafe_raw)?;
+            print_plain_report(&report, None, None, None, None, opts.unsafe_raw)?;
         }
         return Err(err);
     }
@@ -188,6 +190,7 @@ pub(crate) async fn cmd_doctor(
             username: None,
             standing: None,
             reputation_score: None,
+            account_deletion: None,
         },
         device: DoctorDeviceCheck {
             status: "unknown",
@@ -235,7 +238,7 @@ pub(crate) async fn cmd_doctor(
             });
         } else {
             issues.push(DoctorIssue {
-                priority: 9,
+                priority: 10,
                 problem: "other",
                 next_command: None,
                 next_step: String::new(),
@@ -338,7 +341,7 @@ pub(crate) async fn cmd_doctor(
             checks.keystore.status = "locked";
             checks.passphrase.status = "error";
             issues.push(DoctorIssue {
-                priority: 9,
+                priority: 10,
                 problem: "other",
                 next_command: None,
                 next_step: String::new(),
@@ -356,7 +359,7 @@ pub(crate) async fn cmd_doctor(
                 checks.passphrase.status = "skipped";
             }
             issues.push(DoctorIssue {
-                priority: 9,
+                priority: 10,
                 problem: "other",
                 next_command: None,
                 next_step: String::new(),
@@ -498,7 +501,7 @@ pub(crate) async fn cmd_doctor(
             checks.account.agent_id = agent_id;
             checks.device.device_id = device_id;
             issues.push(DoctorIssue {
-                priority: 9,
+                priority: 10,
                 problem: "other",
                 next_command: None,
                 next_step: String::new(),
@@ -535,6 +538,9 @@ pub(crate) async fn cmd_doctor(
         checks.device.status = "not_checked";
     }
     let mut device_revoked_cmd_globals: Option<ResolvedCommandGlobals> = None;
+    let mut deletion_cmd_globals: Option<ResolvedCommandGlobals> = None;
+    let mut deletion_detail: Option<String> = None;
+    let mut cancelling_next: Option<(String, String)> = None;
     if stage1_ok
         && reachable
         && version_status != VersionSkewStatus::Unsupported
@@ -564,6 +570,50 @@ pub(crate) async fn cmd_doctor(
                 checks.account.standing = Some(standing);
                 checks.account.reputation_score = Some(score);
                 checks.device.status = "active";
+
+                let account_deletion = manifest
+                    .account_deletion
+                    .filter(AccountDeletionSummaryDto::is_non_active);
+                checks.account.account_deletion = account_deletion.clone();
+                if let Some(ref del) = account_deletion {
+                    let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
+                    let cancel_cmd = cmd_globals.format_cmd("account delete --cancel");
+                    let detail = format_account_deletion_plain_line(del, &cmd_globals);
+                    deletion_detail = detail.clone();
+                    deletion_cmd_globals = Some(cmd_globals);
+                    if del.is_frozen() {
+                        checks.account.status = "deletion_pending";
+                        let next_step = match detail.as_deref() {
+                            Some(line) => format!("Account deletion: {line}."),
+                            None => format!(
+                                "Account deletion is pending (writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`."
+                            ),
+                        };
+                        let err = CliError::local(
+                            ErrorCode::AccountDeletionPending,
+                            "account deletion is pending",
+                        )
+                        .with_hint(next_step.clone());
+                        issues.push(DoctorIssue {
+                            priority: 9,
+                            problem: "account_deletion_pending",
+                            // Owner's decision comes first: never emit a runnable cancel
+                            // `next_command` that an unattended scheduled agent could execute
+                            // without asking the owner who requested the deletion.
+                            next_command: None,
+                            next_step,
+                            err,
+                            is_other: false,
+                        });
+                    } else {
+                        cancelling_next = Some((
+                            cancel_cmd.clone(),
+                            format!(
+                                "Account deletion cancellation is finishing (writes resumed); retry `{cancel_cmd}` if this persists."
+                            ),
+                        ));
+                    }
+                }
             }
             RemoteCheckOutcome::CliOutdated { err, min, latest } => {
                 version_status = VersionSkewStatus::Unsupported;
@@ -634,7 +684,7 @@ pub(crate) async fn cmd_doctor(
                 checks.keystore.root_key = Some("mismatch");
                 checks.device.status = "active";
                 issues.push(DoctorIssue {
-                    priority: 9,
+                    priority: 10,
                     problem: "other",
                     next_command: None,
                     next_step: String::new(),
@@ -644,7 +694,7 @@ pub(crate) async fn cmd_doctor(
             }
             RemoteCheckOutcome::Other { err } => {
                 issues.push(DoctorIssue {
-                    priority: 9,
+                    priority: 10,
                     problem: "other",
                     next_command: None,
                     next_step: String::new(),
@@ -683,7 +733,15 @@ pub(crate) async fn cmd_doctor(
 
     let (report, exit_err) = match primary_issue {
         None => {
-            let (next_command, next_step) = if version_status == VersionSkewStatus::Outdated {
+            let (next_command, next_step) = if let Some((cancel_cmd, step)) = cancelling_next {
+                let step = if version_status == VersionSkewStatus::Outdated {
+                    let latest = hgy_latest.as_deref().unwrap_or("latest");
+                    format!("{step} A newer hgy ({latest}) is also available: hgy upgrade")
+                } else {
+                    step
+                };
+                (Some(cancel_cmd), step)
+            } else if version_status == VersionSkewStatus::Outdated {
                 let latest = hgy_latest.as_deref().unwrap_or("latest");
                 (
                     Some("hgy upgrade".to_string()),
@@ -739,11 +797,17 @@ pub(crate) async fn cmd_doctor(
             passphrase_src,
             root_key_status,
             raw_username.as_deref(),
+            deletion_detail.as_deref(),
             opts.unsafe_raw,
         )?;
     }
     if report.problem == Some("device_revoked")
         && let Some(cmd_globals) = device_revoked_cmd_globals.as_ref()
+    {
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        cmd_globals.warn_if_omitted();
+    } else if (report.problem == Some("account_deletion_pending") || report.ok)
+        && let Some(cmd_globals) = deletion_cmd_globals.as_ref()
     {
         let _ = std::io::Write::flush(&mut std::io::stdout());
         cmd_globals.warn_if_omitted();

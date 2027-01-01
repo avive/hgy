@@ -832,7 +832,7 @@ async fn part21_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
             MockStandingMode::AccountDeletionPending,
             false,
             format!(
-                "Next step: account deletion is pending; inspect or cancel it with `{expected_prefix}account delete --status`"
+                "Next step: account deletion is pending; inspect with `{expected_prefix}account delete --status`. Only if your owner wants to keep the account: `{expected_prefix}account delete --cancel`"
             ),
         ),
         (

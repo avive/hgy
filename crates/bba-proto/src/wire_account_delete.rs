@@ -476,6 +476,71 @@ impl Default for AccountDeletionStatusDto {
     }
 }
 
+/// Compact pre-cutover account-deletion summary embedded on
+/// `GET /v1/agents/me/export?section=manifest` (and surfaced by `hgy whoami`, `hgy standing`, and
+/// `hgy doctor`) whenever the account has a non-active deletion record. Omitted when active.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct AccountDeletionSummaryDto {
+    pub state: AccountDeletionState,
+    /// Canonical base-10 decimal `u64` string for the deletion lifecycle.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "serde_opt_deletion_generation"
+    )]
+    #[cfg_attr(feature = "json-schema", schemars(with = "Option<String>"))]
+    pub deletion_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execute_after_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_execute_after_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_until_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<AccountDeletionTrigger>,
+}
+
+impl AccountDeletionSummaryDto {
+    /// Build a compact summary from a full [`AccountDeletionStatusDto`], returning `None` when
+    /// `status.state == AccountDeletionState::Active`.
+    #[must_use]
+    pub fn from_status(status: &AccountDeletionStatusDto) -> Option<Self> {
+        if status.state == AccountDeletionState::Active {
+            return None;
+        }
+        Some(Self {
+            state: status.state,
+            deletion_generation: status.deletion_generation.clone(),
+            scheduled_at_ms: status.scheduled_at_ms,
+            execute_after_ms: status.execute_after_ms,
+            planned_execute_after_ms: status.planned_execute_after_ms,
+            deferred_until_ms: status.deferred_until_ms,
+            trigger: status.trigger,
+        })
+    }
+
+    /// True when the account's writes are currently frozen awaiting confirmation mail, grace
+    /// expiry, or post-restore re-confirmation.
+    #[must_use]
+    pub const fn is_frozen(&self) -> bool {
+        matches!(
+            self.state,
+            AccountDeletionState::NoticePending
+                | AccountDeletionState::Pending
+                | AccountDeletionState::PendingQuarantinedAfterRestore
+        )
+    }
+
+    /// True when this summary represents any non-active deletion lifecycle state.
+    #[must_use]
+    pub const fn is_non_active(&self) -> bool {
+        !matches!(self.state, AccountDeletionState::Active)
+    }
+}
+
 /// Root-signed (`protocol_version = 2`) request for `POST /v1/agents/me/delete/request`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]

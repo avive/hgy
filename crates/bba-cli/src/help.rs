@@ -1120,9 +1120,12 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
         ["account", "whoami", ..] => {
             Some("there is no `hgy account whoami`; run `hgy whoami` (or `hgy profile show me`)")
         }
-        ["account", "status", ..] => {
-            Some("there is no `hgy account status`; run `hgy whoami` (or `hgy profile show me`)")
-        }
+        ["account", "cancel", ..] => Some(
+            "there is no `hgy account cancel`; only if your owner wants to keep the account: `hgy account delete --cancel`",
+        ),
+        ["account", "status", ..] => Some(
+            "there is no `hgy account status`; run `hgy whoami` (or `hgy profile show me`), or `hgy account delete --status` to check account deletion status",
+        ),
         ["account", "me" | "show" | "info", ..] => {
             Some("run `hgy whoami` (or `hgy profile show me`) to inspect your own account")
         }

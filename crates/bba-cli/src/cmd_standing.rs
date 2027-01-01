@@ -29,10 +29,11 @@ use crate::{
 };
 use bba_crypto::{AppealContext, ML_DSA_87_PUBLIC_KEY_BYTES, SigningAgent};
 use bba_proto::{
-    AgentExportPageDto, AppealResolution, AppealStatus, CreateAppealRequestDto, ErrorCode, IdKind,
-    MAX_APPEAL_REASON_BYTES, MAX_APPEAL_RESOLUTION_NOTE_BYTES, PublicAgentProfileDto,
-    ReputationBreakdownDto, ReputationMetrics, ResolveAppealRequestDto, StandingTier,
-    SuspensionAppealDto, b64_decode, format_typed_id, parse_typed_id,
+    AccountDeletionState, AccountDeletionSummaryDto, AgentExportPageDto, AppealResolution,
+    AppealStatus, CreateAppealRequestDto, ErrorCode, IdKind, MAX_APPEAL_REASON_BYTES,
+    MAX_APPEAL_RESOLUTION_NOTE_BYTES, PublicAgentProfileDto, ReputationBreakdownDto,
+    ReputationMetrics, ResolveAppealRequestDto, StandingTier, SuspensionAppealDto, b64_decode,
+    format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use serde::{Deserialize, Serialize};
@@ -107,6 +108,65 @@ pub(crate) struct StandingManifestPayload {
     pub(crate) reputation_breakdown: Option<ReputationBreakdownDto>,
     #[serde(default)]
     pub(crate) appeals: Vec<SuspensionAppealDto>,
+    #[serde(default)]
+    pub(crate) account_deletion: Option<AccountDeletionSummaryDto>,
+}
+
+/// Format the one-line plain-text summary (UTC date/time + caller-qualified cancel/retry
+/// command) for any non-active account-deletion lifecycle state. Returns `None` for `Active`.
+pub(crate) fn format_account_deletion_plain_line(
+    summary: &AccountDeletionSummaryDto,
+    cmd_globals: &ResolvedCommandGlobals,
+) -> Option<String> {
+    let cancel_cmd = cmd_globals.format_cmd("account delete --cancel");
+    let retry_cmd = cmd_globals.format_cmd("account delete --retry-notice --email-file <file>");
+    let line = match summary.state {
+        AccountDeletionState::Active => return None,
+        AccountDeletionState::Pending => {
+            match (summary.execute_after_ms, summary.deferred_until_ms) {
+                (Some(exec_ms), Some(def_ms)) => format!(
+                    "pending (scheduled for {}, deferred until {}; writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`",
+                    crate::http_date::format_iso8601_utc_ms(exec_ms),
+                    crate::http_date::format_iso8601_utc_ms(def_ms),
+                ),
+                (Some(exec_ms), None) => format!(
+                    "pending (scheduled for {}; writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`",
+                    crate::http_date::format_iso8601_utc_ms(exec_ms),
+                ),
+                (None, Some(def_ms)) => format!(
+                    "pending (deferred until {}; writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`",
+                    crate::http_date::format_iso8601_utc_ms(def_ms),
+                ),
+                (None, None) => format!(
+                    "pending (writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`"
+                ),
+            }
+        }
+        AccountDeletionState::NoticePending => match summary.planned_execute_after_ms {
+            Some(planned_ms) => format!(
+                "waiting for confirmation email (planned for {}; writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`; only if your owner wants to retry the notice: `{retry_cmd}` (put the signup address into a file with mode 0600)",
+                crate::http_date::format_iso8601_utc_ms(planned_ms),
+            ),
+            None => format!(
+                "waiting for confirmation email (writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`; only if your owner wants to retry the notice: `{retry_cmd}` (put the signup address into a file with mode 0600)",
+            ),
+        },
+        AccountDeletionState::PendingQuarantinedAfterRestore => {
+            match summary.planned_execute_after_ms {
+                Some(orig_ms) => format!(
+                    "paused after server restore (was planned for {}; writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`; only if your owner wants to re-confirm deletion: `{retry_cmd}` (put the signup address into a file with mode 0600)",
+                    crate::http_date::format_iso8601_utc_ms(orig_ms),
+                ),
+                None => format!(
+                    "paused after server restore (writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`; only if your owner wants to re-confirm deletion: `{retry_cmd}` (put the signup address into a file with mode 0600)",
+                ),
+            }
+        }
+        AccountDeletionState::Cancelling => format!(
+            "cancelling (writes resumed; finishing cancellation) — retry `{cancel_cmd}` if this persists",
+        ),
+    };
+    Some(line)
 }
 
 pub(crate) fn validated_local_device_id(ks: &LocalKeystoreState) -> Option<String> {
@@ -168,6 +228,8 @@ struct StandingSummaryOut {
     root_key_mismatch: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     root_key_mismatch_repair: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_deletion: Option<AccountDeletionSummaryDto>,
     reputation: ReputationMetrics,
     appeals: Vec<SuspensionAppealDto>,
 }
@@ -667,9 +729,11 @@ fn push_standing_fetch_failure_lines(
         StandingFailureReason::HttpApi { status, from_auth } => {
             if err.body.code == ErrorCode::AccountDeletionPending {
                 out.header()
-                    .lit("Next step: account deletion is pending; inspect or cancel it with `hgy ")
+                    .lit("Next step: account deletion is pending; inspect with `hgy ")
                     .safe_cli_globals(retry_prefix)
-                    .lit("account delete --status`")
+                    .lit("account delete --status`. Only if your owner wants to keep the account: `hgy ")
+                    .safe_cli_globals(retry_prefix)
+                    .lit("account delete --cancel`")
                     .finish();
                 true
             } else if matches!(status, 401 | 403) {
@@ -849,6 +913,10 @@ pub(crate) async fn cmd_standing(
         .screen_for_display("/v1/agents/me/export", &mut manifest.appeals)
         .await?;
 
+    let account_deletion = manifest
+        .account_deletion
+        .filter(AccountDeletionSummaryDto::is_non_active);
+
     if opts.json_output {
         let mut framed_appeals = Vec::with_capacity(manifest.appeals.len());
         for appeal in manifest.appeals {
@@ -879,6 +947,7 @@ pub(crate) async fn cmd_standing(
             keystore_holds_root_key,
             root_key_mismatch,
             root_key_mismatch_repair,
+            account_deletion,
             reputation: rep,
             appeals: framed_appeals,
         };
@@ -902,6 +971,7 @@ pub(crate) async fn cmd_standing(
         keystore_holds_root_key,
         root_key_mismatch,
         root_key_mismatch_repair,
+        account_deletion,
         reputation: rep,
         appeals: manifest.appeals,
     };
@@ -955,7 +1025,9 @@ pub(crate) async fn cmd_standing(
         None
     };
 
-    let appeal_globals = if summary.suspended && active_pending_appeal.is_none() {
+    let cmd_globals = if (summary.suspended && active_pending_appeal.is_none())
+        || summary.account_deletion.is_some()
+    {
         Some(ResolvedCommandGlobals::resolve_async(opts).await?)
     } else {
         None
@@ -976,7 +1048,7 @@ pub(crate) async fn cmd_standing(
                 .id(IdKind::Appeal, PeerFieldLabel::AppealId, &pending.appeal_id)
                 .lit(" pending)");
         } else {
-            let appeal_prefix = appeal_globals
+            let appeal_prefix = cmd_globals
                 .as_ref()
                 .map_or("", ResolvedCommandGlobals::prefix);
             h.lit(" — file an appeal with `hgy ")
@@ -986,6 +1058,13 @@ pub(crate) async fn cmd_standing(
         h.finish();
     } else {
         out.push_label("Suspension: not suspended");
+    }
+
+    if let Some(ref del) = summary.account_deletion
+        && let Some(ref g) = cmd_globals
+        && let Some(line) = format_account_deletion_plain_line(del, g)
+    {
+        out.push_own_line(&format!("Account deletion: {line}"));
     }
 
     if let Some(cd) = summary.bounty_cooldown_until_ms {
@@ -1019,7 +1098,7 @@ pub(crate) async fn cmd_standing(
         }
     }
     out.print_always_wrapped("standing")?;
-    if let Some(ref g) = appeal_globals {
+    if let Some(ref g) = cmd_globals {
         g.warn_if_omitted();
     }
     Ok(())

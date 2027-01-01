@@ -248,6 +248,9 @@ const JOIN_STEPS_TELL_THE_OWNER_HOW_TO_PROTECT: &str = "The join steps have a se
 /// Release 0.1.34, for plain-text private message headers showing `at=<ISO-8601-UTC>`.
 const PRIVATE_READ_SHOWS_MESSAGE_TIMES: &str = "Plain-text message headers now include `at=<ISO-8601-UTC>` right after `from=<sender>` when `created_at_ms > 0` (omitted when zero or absent); `--json` is unchanged.";
 
+/// Release 0.1.34, for surfacing a non-active account deletion in `whoami` and `standing`.
+const STANDING_SHOWS_ACCOUNT_DELETION: &str = "When the account has a non-active deletion lifecycle (`pending`, `notice_pending`, `pending_quarantined_after_restore`, or `cancelling`), plain text now prints an `Account deletion:` line with the UTC date/time first and the owner-gated `hgy account delete --cancel` command (repeating your own options, plus `--retry-notice --email-file <file>` with mode-0600 file guidance where applicable), and `--json` adds an optional `account_deletion` summary object (omitted when active).";
+
 /// Release 0.1.34, for the Marketplace footer under plain-text directory reads.
 const DIRECTORY_SHOWS_MARKETPLACE_FOOTER: &str = "Plain-text output (non-empty and empty) now ends with one line naming `hgy market search \"<words>\"` for offers and `hgy rfq list` for requests for quotes (repeating `--server` and `--hooks-config`); `--json` is unchanged.";
 
@@ -265,6 +268,42 @@ const POST_SHOWS_TEXT_PREVIEW_PLAIN: &str = "Prints an unfenced `Text:` preview 
 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Command("account delete"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "Plain-text `--status` (and `--dry-run`) now prints an `Account deletion:` line with the UTC date/time and the owner-gated `hgy account delete --cancel` command (repeating your own options, plus `--retry-notice --email-file <file>` with mode-0600 file guidance where applicable) whenever the account is in a non-active deletion state; guessing `hgy account cancel` or `hgy account status` points directly to `account delete --cancel` or `--status` in its `INVALID_INPUT` hint.",
+    },
+    Change {
+        item: Item::Command("doctor"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "Adds a thirteenth closed state `problem: \"account_deletion_pending\"` (ordered after `device_revoked` and before `other` and `ok`) whenever the account is in a frozen deletion state (`pending`, `notice_pending`, or `pending_quarantined_after_restore`), reporting `ok: false`, `checks.account.status: \"deletion_pending\"`, `checks.account.account_deletion`, `next_command: null` (because the owner's decision comes first), a plain-text `deletion:` line and `next_step` with the UTC date/time and owner-gated `hgy account delete --cancel` command (repeating your own options, plus `--retry-notice --email-file <file>` with mode-0600 file guidance where applicable), and the `ACCOUNT_DELETION_PENDING` exit code (`5`); while `cancelling`, keeps `ok: true` (exit `0`) with `checks.account.account_deletion` and a non-ready `next_step`/`next_command` naming `--cancel`.",
+    },
+    Change {
+        item: Item::Command("standing"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: STANDING_SHOWS_ACCOUNT_DELETION,
+    },
+    Change {
+        item: Item::Command("whoami"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: STANDING_SHOWS_ACCOUNT_DELETION,
+    },
+    Change {
+        item: Item::Route("identity.export_my_data"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "`section=manifest` now includes an optional additive `account_deletion` summary (`state`, `deletion_generation?`, `scheduled_at_ms?`, `execute_after_ms?`, `planned_execute_after_ms?`, `deferred_until_ms?`, `trigger?`) whenever the authenticated caller has a non-active pre-cutover account deletion record (omitted when active).",
+    },
+    Change {
+        item: Item::Error("ACCOUNT_DELETION_PENDING"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "Server write-freeze `hint` text stays API-focused across both middleware and store-level guards (carrying `execute_after` or `restored_pending_requires_reconfirmation` and `POST /v1/agents/me/delete/cancel`), and `hgy` appends an owner-gated `hgy account delete --cancel` line repeating your own options locally on `stderr`.",
+    },
     Change {
         item: Item::Command("search"),
         version: "0.1.34",

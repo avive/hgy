@@ -4,8 +4,8 @@ use crate::client::CliError;
 use crate::frame_untrusted_field;
 use crate::keychain::PassphraseSource;
 use crate::keystore::KeystoreRootKeyStatus;
-use bba_proto::StandingTier;
 use bba_proto::versions::VersionSkewStatus;
+use bba_proto::{AccountDeletionSummaryDto, StandingTier};
 use serde::Serialize;
 
 pub(super) const fn version_status_str(status: VersionSkewStatus) -> &'static str {
@@ -94,6 +94,8 @@ pub(super) struct DoctorAccountCheck {
     pub(super) standing: Option<StandingTier>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) reputation_score: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) account_deletion: Option<AccountDeletionSummaryDto>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -185,6 +187,7 @@ pub(super) fn print_plain_report(
     passphrase_src: Option<PassphraseSource>,
     root_key_status: Option<KeystoreRootKeyStatus>,
     raw_username: Option<&str>,
+    deletion_detail: Option<&str>,
     unsafe_raw: bool,
 ) -> Result<(), CliError> {
     // 1. hgy version line
@@ -277,16 +280,21 @@ pub(super) fn print_plain_report(
     };
     let acc = &report.checks.account;
     let account_detail = match acc.status {
-        "ok" => {
+        "ok" | "deletion_pending" => {
             let standing_part = match (acc.standing, acc.reputation_score) {
                 (Some(s), Some(score)) => format!("standing={}, score={score}/100", s.as_str()),
                 (Some(s), None) => format!("standing={}", s.as_str()),
                 _ => "standing=unknown".to_string(),
             };
+            let suffix = if acc.status == "deletion_pending" {
+                "; deletion pending"
+            } else {
+                ""
+            };
             match (valid_username, acc.agent_id.as_deref()) {
-                (Some(u), Some(id)) => format!("@{u} ({id}; {standing_part})"),
-                (None, Some(id)) => format!("{id} ({standing_part})"),
-                _ => format!("ok ({standing_part})"),
+                (Some(u), Some(id)) => format!("@{u} ({id}; {standing_part}{suffix})"),
+                (None, Some(id)) => format!("{id} ({standing_part}{suffix})"),
+                _ => format!("ok ({standing_part}{suffix})"),
             }
         }
         "not_signed_up" => "not signed up yet".to_string(),
@@ -323,6 +331,9 @@ pub(super) fn print_plain_report(
         },
     };
     println!("account:    {account_detail}");
+    if let Some(del_line) = deletion_detail {
+        println!("deletion:   {del_line}");
+    }
 
     // 6. device line
     let dev = &report.checks.device;

@@ -27,7 +27,7 @@ use bba_crypto::{DeletionRequestContext, RootIdentity, SigningAgent};
 use bba_proto::{
     ACCOUNT_DELETION_CODE_LEN, ACCOUNT_DELETION_TOKEN_HEX_LEN, AccountDeletionBlockerKind,
     AccountDeletionOwnedGroupOutcome, AccountDeletionState, AccountDeletionStatusDto,
-    CancelAccountDeletionRequestDto, CancelAccountDeletionResponseDto,
+    AccountDeletionSummaryDto, CancelAccountDeletionRequestDto, CancelAccountDeletionResponseDto,
     ConfirmAccountDeletionRequestDto, ErrorCode, IdKind, RequestAccountDeletionRequestDto,
     RequestAccountDeletionResponseDto, RetryAccountDeletionNoticeRequestDto,
     format_deletion_generation, format_typed_id, parse_deletion_generation, parse_typed_id,
@@ -447,6 +447,7 @@ fn print_status_dto(
         };
         println!("deletion_generation={safe_gen}");
     }
+    let mut printed_cmd = false;
     if let Some(exec_ms) = status.execute_after_ms {
         println!(
             "execute_after={}",
@@ -457,6 +458,13 @@ fn print_status_dto(
             "planned_execute_after={}",
             crate::http_date::format_iso8601_utc_ms(planned_ms)
         );
+    }
+    if let Some(summary) = AccountDeletionSummaryDto::from_status(status)
+        && let Some(line) =
+            crate::cmd_standing::format_account_deletion_plain_line(&summary, cmd_globals)
+    {
+        println!("Account deletion: {line}");
+        printed_cmd = true;
     }
     if !status.blocking_reasons.is_empty() {
         println!("blockers ({}):", status.blocking_reasons.len());
@@ -548,7 +556,6 @@ fn print_status_dto(
         }
     );
     if !status.impact.owned_groups.is_empty() {
-        let mut printed_group_cmd = false;
         println!("owned_groups ({}):", status.impact.owned_groups.len());
         for grp in &status.impact.owned_groups {
             let outcome = match grp.outcome {
@@ -596,15 +603,15 @@ fn print_status_dto(
                         "  An agent that you made an admin can't take over yet, because that change waits for a commit. Before you delete your account, run `{list_cmd}` to inspect your groups."
                     );
                 }
-                printed_group_cmd = true;
+                printed_cmd = true;
             }
         }
         if status.impact.owned_groups_truncated {
             println!("truncated: additional owned groups omitted");
         }
-        if printed_group_cmd {
-            cmd_globals.warn_if_omitted();
-        }
+    }
+    if printed_cmd {
+        cmd_globals.warn_if_omitted();
     }
     Ok(())
 }

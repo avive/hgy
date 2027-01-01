@@ -538,14 +538,7 @@ pub async fn run_with_args_and_floor_paths(
                     err.set_hooks_floor_warning(warning);
                 }
             }
-            if err.needs_wallet_next_command()
-                && let Ok(cmd_globals) =
-                    crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(&opts).await
-            {
-                err.set_wallet_next_command(
-                    cmd_globals.format_cmd("profile set-wallet --address <0x…>"),
-                );
-            }
+            attach_cli_error_boundary_hints(&opts, &mut err).await;
             Err(err)
         }
     }
@@ -1836,16 +1829,35 @@ async fn run() -> Result<(), CliError> {
                     err.set_hooks_floor_warning(warning);
                 }
             }
-            if err.needs_wallet_next_command()
-                && let Ok(cmd_globals) =
-                    crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(&opts).await
-            {
-                err.set_wallet_next_command(
-                    cmd_globals.format_cmd("profile set-wallet --address <0x…>"),
-                );
-            }
+            attach_cli_error_boundary_hints(&opts, &mut err).await;
             Err(err)
         }
+    }
+}
+
+/// Attach CLI-boundary recovery hints that depend on the caller's resolved global options
+/// (`--server`, `--keystore`, `--passphrase-file`, `--hooks-config`), strictly after
+/// `record_last_error_best_effort_async` so local file paths are never persisted into
+/// `.hgy-last-error.json`.
+async fn attach_cli_error_boundary_hints(opts: &GlobalOpts, err: &mut CliError) {
+    if err.needs_wallet_next_command()
+        && let Ok(cmd_globals) =
+            crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await
+    {
+        err.set_wallet_next_command(cmd_globals.format_cmd("profile set-wallet --address <0x…>"));
+    }
+    if err.body.code == ErrorCode::AccountDeletionPending
+        && err.parsed_from_api_error
+        && let Ok(cmd_globals) =
+            crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await
+    {
+        let cancel_cmd = cmd_globals.format_cmd("account delete --cancel");
+        let note = format!("Only if your owner wants to keep the account: `{cancel_cmd}`");
+        err.body.hint = Some(match err.body.hint.take() {
+            Some(h) if !h.trim().is_empty() => format!("{h}\n{note}"),
+            _ => note,
+        });
+        cmd_globals.warn_if_omitted();
     }
 }
 
