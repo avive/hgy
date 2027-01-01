@@ -936,15 +936,23 @@ pub(crate) fn unexpected_arg_err(command_path: &str, arg: impl Into<CmdArg>) -> 
             .and_then(|raw| typed_id_flag_for(command_path, raw).map(|flag| (flag, raw))),
         _ => None,
     };
-    bad_input(message).with_hint(match id_flag {
+    let hint = match id_flag {
         Some((flag, id)) => format!(
             "`hgy {command_path}` takes this ID as `{flag} {id}`; run `{help_cmd}` to see accepted flags and arguments"
         ),
         None => match unknown_option_or_arg_hint(command_path, is_value, &rendered) {
-            Some(custom) => format!("{custom}; run `{help_cmd}` to see accepted flags and arguments"),
+            Some(custom) => {
+                format!("{custom}; run `{help_cmd}` to see accepted flags and arguments")
+            }
             None => format!("run `{help_cmd}` to see accepted flags and arguments"),
         },
-    })
+    };
+    let hint = if is_value {
+        hint
+    } else {
+        crate::help::with_installed_release_upgrade_hint(hint)
+    };
+    bad_input(message).with_hint(hint)
 }
 
 /// The flag of `command_path` that takes an ID like `raw` (a well-formed typed ID such as

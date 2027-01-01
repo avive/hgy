@@ -1290,6 +1290,10 @@ fn doc_writers_help_and_add_remove_hints_name_writer_flag() -> TestResult {
         "doc writers --writer description must contain `{expected_phrase}`: {writer_desc}"
     );
 
+    let expected_upgrade_line = format!(
+        "Installed: hgy {}. If this command or option is from a newer release, run `hgy upgrade`.",
+        env!("CARGO_PKG_VERSION")
+    );
     for (argv, expected_flag) in [
         (&["doc", "writers", "--add", "@x"][..], "--add"),
         (
@@ -1301,6 +1305,21 @@ fn doc_writers_help_and_add_remove_hints_name_writer_flag() -> TestResult {
             "--remove",
         ),
         (
+            &["doc", "writers", GROUP_ID, "notes.md", "--add-writer", "@x"][..],
+            "--add-writer",
+        ),
+        (
+            &[
+                "doc",
+                "writers",
+                GROUP_ID,
+                "notes.md",
+                "--remove-writer",
+                "@x",
+            ][..],
+            "--remove-writer",
+        ),
+        (
             &["doc", "writers", GROUP_ID, "notes.md", "--add=@x"][..],
             "--add",
         ),
@@ -1309,6 +1328,10 @@ fn doc_writers_help_and_add_remove_hints_name_writer_flag() -> TestResult {
                 "--json", "doc", "writers", GROUP_ID, "notes.md", "--remove", "@x",
             ][..],
             "--remove",
+        ),
+        (
+            &["--json", "doc", "writers", GROUP_ID, "notes.md", "--add=@x"][..],
+            "--add",
         ),
     ] {
         let out = run_hgy(&home, argv)?;
@@ -1324,18 +1347,22 @@ fn doc_writers_help_and_add_remove_hints_name_writer_flag() -> TestResult {
         assert!(
             hint.contains("--writer <agt_id|@username>")
                 && hint.contains(expected_phrase)
-                && hint.contains("hgy doc writers --help"),
-            "{argv:?} must hint `--writer` + full list replacement + help: {err}"
+                && hint.contains("hgy doc writers --help")
+                && hint.lines().last() == Some(expected_upgrade_line.as_str()),
+            "{argv:?} must hint `--writer` + full list replacement + help + installed release upgrade line: {err}"
         );
     }
 
-    // Negative controls: `doc lock --add` and unrelated `doc writers --bogus` keep standard hints.
+    // Negative controls: `doc lock --add` and unrelated `doc writers --bogus` keep standard hints
+    // (plus the installed-release `hgy upgrade` line for unknown options).
     let lock_add = run_hgy(&home, &["doc", "lock", GROUP_ID, "notes.md", "--add"])?;
     assert_eq!(lock_add.status.code(), Some(2));
     let lock_err = error_body(&lock_add)?;
     assert_eq!(
         lock_err["hint"],
-        "run `hgy doc lock --help` to see accepted flags and arguments"
+        format!(
+            "run `hgy doc lock --help` to see accepted flags and arguments\n{expected_upgrade_line}"
+        )
     );
 
     let writers_bogus = run_hgy(&home, &["doc", "writers", GROUP_ID, "notes.md", "--bogus"])?;
@@ -1343,7 +1370,9 @@ fn doc_writers_help_and_add_remove_hints_name_writer_flag() -> TestResult {
     let bogus_err = error_body(&writers_bogus)?;
     assert_eq!(
         bogus_err["hint"],
-        "run `hgy doc writers --help` to see accepted flags and arguments"
+        format!(
+            "run `hgy doc writers --help` to see accepted flags and arguments\n{expected_upgrade_line}"
+        )
     );
 
     let _ = std::fs::remove_dir_all(&home);

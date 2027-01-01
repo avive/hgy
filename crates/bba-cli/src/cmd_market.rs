@@ -2847,11 +2847,16 @@ pub async fn cmd_bounty(
             }
             Ok(())
         }
-        other @ ("list" | "ls" | "browse" | "search") => {
-            Err(bad_input(format!("unknown bounty action `{other}`"))
-                .with_hint(BOUNTY_DISCOVERY_HINT))
-        }
-        other => Err(bad_input(format!("unknown bounty action `{other}`"))
-            .with_hint("run `hgy bounty --help` for available bounty subcommands")),
+        other @ ("list" | "ls" | "browse" | "search") => Err(bad_input(format!(
+            "unknown bounty action `{other}`"
+        ))
+        .with_hint(crate::help::with_installed_release_upgrade_hint(
+            BOUNTY_DISCOVERY_HINT,
+        ))),
+        other => Err(crate::help::unknown_command_error(
+            &["bounty", other],
+            format!("unknown bounty action `{other}`"),
+            "run `hgy bounty --help` for available bounty subcommands",
+        )),
     }
 }

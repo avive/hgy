@@ -51,9 +51,9 @@ pub(crate) async fn cmd_doc_access(
                     );
                 let mut err = crate::unexpected_arg_err(&format!("doc {action}"), other);
                 if is_add_or_remove {
-                    err = err.with_hint(
+                    err = err.with_hint(crate::help::with_installed_release_upgrade_hint(
                         "use `--writer <agt_id|@username>` instead (repeat to pass the full list of writers: include everyone who should keep access, yourself too; or use `hgy doc lock` to clear named writers); run `hgy doc writers --help` to see accepted flags and arguments",
-                    );
+                    ));
                 }
                 return Err(err);
             }

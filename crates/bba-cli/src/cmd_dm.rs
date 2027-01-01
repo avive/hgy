@@ -2456,9 +2456,11 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         cmd_globals.warn_if_omitted();
         let list_cmd = cmd_globals.format_cmd("dm list");
         return Err(
-            bad_input(format!("unexpected option for dm read: --{flag}")).with_hint(format!(
-                "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{list_cmd}`; run `hgy dm read --help` to see accepted flags and arguments"
-            )),
+            bad_input(format!("unexpected option for dm read: --{flag}")).with_hint(
+                crate::help::with_installed_release_upgrade_hint(format!(
+                    "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{list_cmd}`; run `hgy dm read --help` to see accepted flags and arguments"
+                )),
+            ),
         );
     }
     let dm_id = dm_id.ok_or_else(|| {

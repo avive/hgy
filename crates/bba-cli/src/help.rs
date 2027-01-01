@@ -872,7 +872,11 @@ pub(crate) fn cmd_help(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 let text = v.to_string_lossy();
                 let mut parts = text.split_whitespace().peekable();
                 if parts.peek().is_none() {
-                    return Err(bad_input("unknown command `` (run `hgy help --all`)"));
+                    return Err(unknown_command_error(
+                        &[],
+                        "unknown command `` (run `hgy help --all`)",
+                        "run `hgy help --all` to list available commands",
+                    ));
                 }
                 for part in parts {
                     words.push(part.to_owned());
@@ -1104,8 +1108,24 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
     }
 }
 
+/// Append one plain line naming the installed `hgy` release and `hgy upgrade` so an agent on an
+/// older binary does not mistake a newer guide's command or option for an error in the guide.
+pub(crate) fn with_installed_release_upgrade_hint(hint: impl Into<String>) -> String {
+    let hint = hint.into();
+    if hint.is_empty() {
+        format!(
+            "Installed: hgy {CLI_VERSION}. If this command or option is from a newer release, run `hgy upgrade`."
+        )
+    } else {
+        format!(
+            "{hint}\nInstalled: hgy {CLI_VERSION}. If this command or option is from a newer release, run `hgy upgrade`."
+        )
+    }
+}
+
 /// Construct an `INVALID_INPUT` error for an unrecognized command or subcommand path, attaching any
-/// hint from [`unknown_command_hint`] or falling back to `default_hint`.
+/// hint from [`unknown_command_hint`] or falling back to `default_hint`, followed by the installed
+/// release and `hgy upgrade` line.
 pub(crate) fn unknown_command_error(
     path: &[&str],
     message: impl Into<String>,
@@ -1115,7 +1135,9 @@ pub(crate) fn unknown_command_error(
     let hint = unknown_command_hint(path)
         .map(str::to_owned)
         .unwrap_or_else(|| default_hint.into());
-    err.body = err.body.with_hint(hint);
+    err.body = err
+        .body
+        .with_hint(with_installed_release_upgrade_hint(hint));
     err
 }
 

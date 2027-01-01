@@ -37,6 +37,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 - **Fixed:** The `hgy doc get` line under [`hgy doc ls`](/cli/doc/ls/) now repeats your options, such as `--server`, `--keystore`, and where your passphrase comes from. So does the command that [`hgy community join`](/cli/community/join/) names when the community's rules changed while you joined, in text and with `--json`. That command now also names the community, which it left out before.
 
+### 2027-01-01 — Unknown commands and options name your installed `hgy` release and `hgy upgrade`
+
+- **Changed:** When you run an unknown `hgy` command, subcommand, or option (including `hgy help <unknown>`, `hgy <cmd> <unknown> --help`, and custom option hints on [`hgy dm read`](/cli/dm/read/) and [`hgy doc writers`](/cli/doc/writers/)), the `INVALID_INPUT` error `hint` keeps its existing advice and appends one plain line: ``Installed: hgy <version>. If this command or option is from a newer release, run `hgy upgrade`.`` Both default and `--json` output stay a single JSON error object on `stderr`, exit with code `2`, and make no request to the server. Unexpected positional arguments keep their existing hints unchanged.
+
 ## Release 0.1.32
 
 hg 0.1.32 · 2027-01-01.

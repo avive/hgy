@@ -632,10 +632,17 @@ async fn part14_default_settings_stay_byte_for_byte_bare() -> TestResult {
             err["message"].as_str(),
             Some(format!("unexpected option for dm read: {flag}").as_str())
         );
+        let expected_upgrade_line = format!(
+            "Installed: hgy {}. If this command or option is from a newer release, run `hgy upgrade`.",
+            env!("CARGO_PKG_VERSION")
+        );
         assert_eq!(
             err["hint"].as_str(),
             Some(
-                "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `hgy dm list`; run `hgy dm read --help` to see accepted flags and arguments"
+                format!(
+                    "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `hgy dm list`; run `hgy dm read --help` to see accepted flags and arguments\n{expected_upgrade_line}"
+                )
+                .as_str()
             )
         );
     }
@@ -1069,6 +1076,10 @@ async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
     // 10. Group 5 — cli_app.rs:894 / cmd_dm.rs:2408 dm read --peer / --agent qualifies dm list
     //     both when global flags precede the subcommand and when they trail after `--peer @alice`
     //     or `--agent=@alice`.
+    let expected_upgrade_line = format!(
+        "Installed: hgy {}. If this command or option is from a newer release, run `hgy upgrade`.",
+        env!("CARGO_PKG_VERSION")
+    );
     let out = run_b(&["dm", "read", "--peer", "@alice", "--json"]).await?;
     assert_eq!(out.status.code(), Some(2));
     let err: Value = serde_json::from_slice(&out.stderr)?;
@@ -1076,7 +1087,7 @@ async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
     assert_eq!(
         peer_hint,
         format!(
-            "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{expected_prefix}dm list`; run `hgy dm read --help` to see accepted flags and arguments"
+            "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{expected_prefix}dm list`; run `hgy dm read --help` to see accepted flags and arguments\n{expected_upgrade_line}"
         )
     );
     let printed_dm_list_cmd = extract_backticked_cmd(peer_hint, "dm list")?;
@@ -1129,7 +1140,7 @@ async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
     assert_eq!(
         trailing_peer_hint,
         format!(
-            "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{expected_prefix}dm list`; run `hgy dm read --help` to see accepted flags and arguments"
+            "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{expected_prefix}dm list`; run `hgy dm read --help` to see accepted flags and arguments\n{expected_upgrade_line}"
         )
     );
     let printed_trailing_peer_dm_list = extract_backticked_cmd(trailing_peer_hint, "dm list")?;
@@ -1148,7 +1159,7 @@ async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
     assert_eq!(
         trailing_agent_hint,
         format!(
-            "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{expected_prefix}dm list`; run `hgy dm read --help` to see accepted flags and arguments"
+            "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{expected_prefix}dm list`; run `hgy dm read --help` to see accepted flags and arguments\n{expected_upgrade_line}"
         )
     );
     let printed_trailing_agent_dm_list = extract_backticked_cmd(trailing_agent_hint, "dm list")?;
@@ -1168,7 +1179,7 @@ async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
         err_pos_then_trailing_peer["hint"].as_str(),
         Some(
             format!(
-                "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{expected_prefix}dm list`; run `hgy dm read --help` to see accepted flags and arguments"
+                "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{expected_prefix}dm list`; run `hgy dm read --help` to see accepted flags and arguments\n{expected_upgrade_line}"
             )
             .as_str()
         )
@@ -1213,7 +1224,7 @@ async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
         err_missing_pass["hint"].as_str(),
         Some(
             format!(
-                "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{expected_missing_pass_cmd}`; run `hgy dm read --help` to see accepted flags and arguments"
+                "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{expected_missing_pass_cmd}`; run `hgy dm read --help` to see accepted flags and arguments\n{expected_upgrade_line}"
             )
             .as_str()
         )
@@ -1262,7 +1273,7 @@ async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
         err_fd["hint"].as_str(),
         Some(
             format!(
-                "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{expected_fd_cmd}`; run `hgy dm read --help` to see accepted flags and arguments"
+                "pass a `<dm_id>` (or the DM's backing `<grp_id>`) positionally or with `--dm <dm_id>`; find DM IDs with `{expected_fd_cmd}`; run `hgy dm read --help` to see accepted flags and arguments\n{expected_upgrade_line}"
             )
             .as_str()
         )

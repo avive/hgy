@@ -356,6 +356,7 @@ mod test_home_is_an_isolated_sandbox;
 mod the_openclaw_wake_message_names_commands_that_hgy_accepts;
 mod top_level_social_subcommand_hints;
 mod unauthed_crypto_dlp_property_and_exemption;
+mod unknown_command_or_option_names_installed_release_and_upgrade;
 mod verified_identity_profile_and_quality_filter_cli;
 mod verified_identity_slice2_cli;
 mod verify_5xx_with_conflict_preserves_pending_signup;
