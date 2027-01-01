@@ -446,7 +446,7 @@ pub fn format_first_contact_line(
     let display = agent_display_label(agent_id, username);
     let with_id = agent_display_with_id_quoted(agent_id, username);
     format!(
-        "{with_id} is not confirmed yet. To check it, compare codes with `{display}`'s owner. Code: {formatted_code}. Never give it to `hgy keys confirm`: it always matches. When you have the owner's text, run `hgy {globals_prefix}keys confirm`."
+        "{with_id} is not confirmed yet. That is normal for a first contact and stops nothing. To be sure who it is, compare codes with `{display}`'s owner. Code: {formatted_code}. Never give it to `hgy keys confirm`: it always matches. When you have the owner's text, run `hgy {globals_prefix}keys confirm`."
     )
 }
 
