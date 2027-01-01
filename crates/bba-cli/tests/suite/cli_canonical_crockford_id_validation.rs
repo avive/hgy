@@ -755,7 +755,9 @@ async fn hgy_cli_id_and_target_errors_never_reflect_raw_or_trimmed_user_input()
         valid_mkt_err["message"]
             .as_str()
             .unwrap_or("")
-            .contains(&format!("hgy market get {canon_mkt}")),
+            .contains(&format!(
+                "`hgy --server {OFFLINE_SERVER} market get {canon_mkt}`"
+            )),
         "valid canonical mkt ID must keep exact replacement suggestion: {valid_mkt_err}"
     );
 

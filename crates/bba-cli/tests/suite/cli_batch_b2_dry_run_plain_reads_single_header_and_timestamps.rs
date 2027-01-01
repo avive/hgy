@@ -761,6 +761,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     assert!(empty_following.status.success());
     let empty_fol_txt = String::from_utf8_lossy(&empty_following.stdout);
     assert_fenced_page(&empty_fol_txt, "empty following");
+    let expected_dir_cmd = format!("`hgy --server {server_url} directory`");
     let expected_join_cmd = format!(
         "`hgy --server {server_url} --keystore {} --passphrase-file {} community join c/<slug>`",
         ks_path.display(),
@@ -773,7 +774,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     );
     assert!(
         empty_fol_txt.contains("You haven't joined a community or followed anyone yet.")
-            && empty_fol_txt.contains("`hgy directory`")
+            && empty_fol_txt.contains(&expected_dir_cmd)
             && empty_fol_txt.contains(&expected_join_cmd)
             && empty_fol_txt.contains(&expected_follow_cmd),
         "empty following expected zero-sources join/follow guidance:\n{empty_fol_txt}"
