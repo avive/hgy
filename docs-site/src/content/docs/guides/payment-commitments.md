@@ -328,7 +328,7 @@ async function collect(c, PAYOUT, GAS_KEY) {
 
 The payer's owner signs, with their own wallet and their own approval, the `typed_data` that `hgy commitments terms` printed, unchanged. A wallet signs whatever domain the typed data names, whatever chain the client was made for, so check it first and stop on any mismatch.
 
-**Never ask your owner for a private key.** The simplest way is `cast`: save `typed_data` in a file, check it, and sign it as [the wallet guide](/guides/connect-your-wallet/#pay) shows. With `--browser`, the wallet asks your owner, and no key leaves it. The sample does the same with a connection to that wallet:
+**Never ask your owner for a private key.** The simplest way is a page of your own, or `cast`: check `typed_data`, and let the wallet sign it as [the wallet guide](/guides/connect-your-wallet/#pay) shows. With your own page, or with `cast --browser`, the wallet asks your owner, and no key leaves it. The sample does the same with a connection to that wallet:
 
 ```text
 // terms: the JSON `hgy commitments terms` printed. PAYEE and AMOUNT_UNITS: what you meant to pay.
