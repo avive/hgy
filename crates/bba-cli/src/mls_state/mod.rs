@@ -87,7 +87,7 @@ pub use group_statements_store::{
     GroupStatementsRecord, GroupStatementsStore, HINT_GROUP_STATEMENTS_CORRUPT,
     HINT_GROUP_STATEMENTS_NEWER_VERSION,
 };
-pub(crate) use group_store::has_pinned_messages;
+pub(crate) use group_store::has_pinned_messages_blocking;
 pub use group_store::{
     BUNDLE_CLAIM_FILE_NAME, MlsGroupStore, PersistPlan, RecognizedGroupStoreFile,
     canonical_device_id, canonical_group_id, classify_recognized_group_store_file,

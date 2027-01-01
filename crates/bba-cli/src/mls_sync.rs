@@ -2581,6 +2581,41 @@ impl MlsSession {
         .await
     }
 
+    /// Like [`Self::with_existing_async`], but checks inside the same `spawn_blocking` leaf worker
+    /// whether this device has a `feed-pins.enc` sidecar first. When absent (or when the keystore
+    /// has no `device_id`), returns `Ok(None)` without acquiring `.bba-mls-state.lock` or opening
+    /// `mls-state.enc`.
+    pub(crate) async fn with_existing_if_pinned_async<T, F>(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+        max_wait: Option<Duration>,
+        op_name: &'static str,
+        f: F,
+    ) -> Result<Option<T>, CliError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Self, &[u8]) -> Result<T, CliError> + Send + 'static,
+    {
+        let Some(device_id) = ks.device_id.clone() else {
+            return Ok(None);
+        };
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        run_blocking(op_name, move || {
+            let mls_state_path =
+                resolve_mls_state_path(params.mls_state_path.as_deref(), &params.keystore_path);
+            if !crate::mls_state::has_pinned_messages_blocking(&mls_state_path, &device_id) {
+                return Ok(None);
+            }
+            let Some(mut session) = Self::open_if_exists_from_params(&params, max_wait.into())?
+            else {
+                return Ok(None);
+            };
+            f(&mut session, &params.passphrase).map(Some)
+        })
+        .await
+    }
+
     /// Return the on-disk path of `mls-state.enc` (used to locate sibling `<mls-state>.budget`).
     #[must_use]
     pub fn state_path(&self) -> &std::path::Path {

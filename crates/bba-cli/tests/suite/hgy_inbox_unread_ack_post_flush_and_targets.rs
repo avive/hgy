@@ -274,6 +274,16 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     )
     .await?;
     assert!(ack_dm.status.success());
+    let (_, rec_lock_path) = bba_cli::inbox_recovery::resolve_inbox_recovery_paths(&ks_path);
+    assert!(
+        !rec_lock_path.exists(),
+        "absent inbox-filtered-recovery.enc must take the fast path without creating {}",
+        rec_lock_path.display()
+    );
+    assert!(
+        !dir.join(".bba-mls-state.lock").exists(),
+        "absent feed-pins.enc / mls-state.enc must take the fast path without creating .bba-mls-state.lock"
+    );
     let after_dm = run_hgy(
         &dir,
         &url,
@@ -301,6 +311,10 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
         out_ack.status.success(),
         "unread --ack --json failed: {}",
         String::from_utf8_lossy(&out_ack.stderr)
+    );
+    assert!(
+        !dir.join(".bba-mls-state.lock").exists() && !rec_lock_path.exists(),
+        "absent pin/recovery files during --unread --ack must not create lockfiles"
     );
     let v_ack: Value = serde_json::from_slice(&out_ack.stdout)?;
     assert_eq!(v_ack["has_new"], true, "{v_ack}");

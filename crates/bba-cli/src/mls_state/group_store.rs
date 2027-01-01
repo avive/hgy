@@ -145,7 +145,9 @@ pub fn device_groups_dir(mls_state_path: &Path, device_id: &str) -> Result<PathB
 }
 
 /// Whether this device has pinned any cached message, without opening the state.
-pub(crate) fn has_pinned_messages(mls_state_path: &Path, device_id: &str) -> bool {
+///
+/// Performs a synchronous filesystem metadata check; call only inside a blocking worker.
+pub(crate) fn has_pinned_messages_blocking(mls_state_path: &Path, device_id: &str) -> bool {
     device_groups_dir(mls_state_path, device_id)
         .is_ok_and(|dir| dir.join(FEED_PINS_FILE_NAME).exists())
 }

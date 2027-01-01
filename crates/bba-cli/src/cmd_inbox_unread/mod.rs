@@ -529,20 +529,11 @@ async fn release_acked_latest_pins(
     pass: &[u8],
     acked: &[AckedMessages],
 ) {
-    let has_pins = ks.device_id.as_deref().is_some_and(|device_id| {
-        crate::mls_state::has_pinned_messages(
-            &crate::mls_state::resolve_mls_state_path(
-                opts.mls_state_path.as_deref(),
-                &opts.keystore_path,
-            ),
-            device_id,
-        )
-    });
-    if !has_pins {
+    if acked.is_empty() || ks.device_id.is_none() {
         return;
     }
     let acked_owned = acked.to_vec();
-    let released = crate::mls_sync::MlsSession::with_existing_async(
+    let released = crate::mls_sync::MlsSession::with_existing_if_pinned_async(
         opts,
         ks,
         pass,
@@ -632,11 +623,7 @@ async fn retire_acked_silent_kept_for_markers(
             );
         }
     }
-    if crate::inbox_recovery::resolve_inbox_recovery_paths(&opts.keystore_path)
-        .0
-        .exists()
-        && let (Some(agent_id), Some(device_id)) = (ks.agent_id.as_deref(), ks.device_id.as_deref())
-    {
+    if let (Some(agent_id), Some(device_id)) = (ks.agent_id.as_deref(), ks.device_id.as_deref()) {
         let trusted_origin = ks
             .trusted_origin_str()
             .map(str::to_string)
