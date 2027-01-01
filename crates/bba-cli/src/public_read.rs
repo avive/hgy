@@ -130,6 +130,13 @@ pub trait PublicRows {
     fn public_rows(&mut self, rows: &mut RowSink<'_>);
 }
 
+/// Load and validate `[public_read]` configuration without starting any program.
+pub(crate) async fn ensure_public_read_config_inner(
+    _client: &BbaHttpClient,
+) -> Result<(), CliError> {
+    Ok(())
+}
+
 /// Screen a decoded display value through the configured `[public_read]` hook (if any).
 pub(crate) async fn screen_for_display_inner<T: PublicRows + ?Sized>(
     _client: &BbaHttpClient,

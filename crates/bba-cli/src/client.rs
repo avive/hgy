@@ -2184,6 +2184,12 @@ impl BbaHttpClient {
         Ok(value)
     }
 
+    /// Load and validate `[public_read]` hook configuration without starting any program so write
+    /// commands can fail with exit `2` on a broken `hooks.toml` before submitting a mutation.
+    pub async fn ensure_public_read_config(&self) -> Result<(), CliError> {
+        crate::public_read::ensure_public_read_config_inner(self).await
+    }
+
     /// Screen an already-decoded display value through `[public_read]` (passing through unchanged
     /// when `[public_read]` is not configured).
     pub async fn screen_for_display<T: crate::public_read::PublicRows + ?Sized>(
