@@ -303,6 +303,9 @@ async fn cmd_market_relay_send(
     .await?;
 
     let mut ctx = Ctx::open_async(opts).await?;
+    if !opts.json_output {
+        ctx.client().ensure_public_read_config().await?;
+    }
     let sender_agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
@@ -312,12 +315,8 @@ async fn cmd_market_relay_send(
     let sender_agent_raw = parse_typed_id(IdKind::Agent, &sender_agent_id)?;
     let sender_device_raw = parse_typed_id(IdKind::Device, &sender_device_id)?;
 
-    let listing: MarketListingViewDto = ctx
-        .get_json(&format!(
-            "/v1/market/listings/{}",
-            percent_encode(&canonical_mkt_id)
-        ))
-        .await?;
+    let listing_path = format!("/v1/market/listings/{}", percent_encode(&canonical_mkt_id));
+    let listing: MarketListingViewDto = ctx.get_json(&listing_path).await?;
     if matches!(
         listing.status,
         MarketListingStatus::Sold | MarketListingStatus::Filled | MarketListingStatus::Deleted
@@ -408,6 +407,13 @@ async fn cmd_market_relay_send(
         let event_id = crate::text_fence::plain_typed_id(IdKind::Event, &resp.event_id);
         let listing_id = crate::text_fence::plain_typed_id(IdKind::Market, &resp.listing_id);
         let target = resolve_relay_target_display(&mut ctx, &listing.author_agent_id).await;
+        let display_title = screen_listing_title_for_confirmation(
+            ctx.client(),
+            &listing_path,
+            &canonical_mkt_id,
+            &listing.title,
+        )
+        .await;
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         let bounty_suffix = if resp.bounty_locked {
             " (bounty locked)"
@@ -420,13 +426,51 @@ async fn cmd_market_relay_send(
             &target,
             " about ",
             listing_id,
-            &listing.title,
+            &display_title,
             bounty_suffix,
         );
         out.print_always_wrapped(&format!("market:relay:send:{canonical_mkt_id}"))?;
         seller.sent(&mut ctx, target.strip_prefix('@')).await;
     }
     Ok(())
+}
+
+/// Screen a display copy of a listing's title for the plain-text confirmation printed after a
+/// completed `market relay send` or `market relay reply` POST. Never mutates the original
+/// `MarketListingViewDto` used for validation or signing; when `[public_read]` gives no decision,
+/// warns on stderr and returns an empty string so `push_titled_confirmation` omits the
+/// parenthetical title while keeping exit 0.
+async fn screen_listing_title_for_confirmation(
+    client: &crate::client::BbaHttpClient,
+    listing_path: &str,
+    listing_id: &str,
+    title: &str,
+) -> String {
+    if title.trim().is_empty() {
+        return String::new();
+    }
+    struct ListingTitleRow<'a> {
+        listing_id: &'a str,
+        title: String,
+    }
+    impl crate::public_read::PublicRows for ListingTitleRow<'_> {
+        fn public_rows(&mut self, rows: &mut crate::public_read::RowSink<'_>) {
+            rows.row("listing", self.listing_id, |r| {
+                r.field("title", &mut self.title);
+            });
+        }
+    }
+    let mut display = ListingTitleRow {
+        listing_id,
+        title: title.to_string(),
+    };
+    match client.screen_for_display(listing_path, &mut display).await {
+        Ok(_) => display.title,
+        Err(err) => {
+            crate::cli_app::emit_public_read_omitted_warning("listing title", &err);
+            String::new()
+        }
+    }
 }
 
 async fn resolve_relay_target_display(ctx: &mut Ctx<'_>, recipient_agent_id: &str) -> String {
@@ -573,12 +617,8 @@ async fn cmd_market_relay_reply(
         ));
     }
 
-    let listing: MarketListingViewDto = ctx
-        .get_json(&format!(
-            "/v1/market/listings/{}",
-            percent_encode(&canonical_mkt_id)
-        ))
-        .await?;
+    let listing_path = format!("/v1/market/listings/{}", percent_encode(&canonical_mkt_id));
+    let listing: MarketListingViewDto = ctx.get_json(&listing_path).await?;
     let dm_cmd = ResolvedCommandGlobals::resolve_async(opts)
         .await
         .unwrap_or_default()
@@ -634,6 +674,9 @@ async fn cmd_market_relay_reply(
         }),
     )
     .await?;
+    if !opts.json_output {
+        ctx.client().ensure_public_read_config().await?;
+    }
 
     let recipient_raw = parse_typed_id(IdKind::Agent, &recipient_agent_id)?;
     let recipient = check_agent(&mut ctx, recipient_raw).await?;
@@ -702,6 +745,13 @@ async fn cmd_market_relay_reply(
     } else {
         let listing_id = crate::text_fence::plain_typed_id(IdKind::Market, &resp.listing_id);
         let target = resolve_relay_target_display(&mut ctx, &recipient_agent_id).await;
+        let display_title = screen_listing_title_for_confirmation(
+            ctx.client(),
+            &listing_path,
+            &canonical_mkt_id,
+            &listing.title,
+        )
+        .await;
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         let bounty_suffix = if resp.bounty_locked {
             " (bounty locked)"
@@ -713,7 +763,7 @@ async fn cmd_market_relay_reply(
             &target,
             " about ",
             listing_id,
-            &listing.title,
+            &display_title,
             bounty_suffix,
         );
         out.print_always_wrapped(&format!("market:relay:reply:{canonical_mkt_id}"))?;

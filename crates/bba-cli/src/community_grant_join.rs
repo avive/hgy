@@ -734,6 +734,53 @@ pub(crate) async fn verify_rejoin_agent_community_grant(
     }
 }
 
+/// Screen a single community badge name for display through `[public_read]`.
+///
+/// Only the selected badge's name is sent to the hook (as a `community` row keyed by
+/// `community_id`). When the badge name is hidden, fails pure-text checks, or the hook gives no
+/// decision, returns `None` so callers fall back to `badge #<id>` / `<badge-name>` without
+/// altering grant lookup, refusal code, or exit status. Without `[public_read]`, returns the
+/// original validated name unchanged.
+async fn screen_selected_badge_name(
+    client: &crate::client::BbaHttpClient,
+    community_path: &str,
+    community_id: &str,
+    raw_name: Option<&str>,
+    warn_on_no_decision: bool,
+) -> Option<String> {
+    let name = safe_badge_name(raw_name)?;
+    struct SelectedBadgeNameRow<'a> {
+        community_id: &'a str,
+        badge_name: String,
+    }
+    impl crate::public_read::PublicRows for SelectedBadgeNameRow<'_> {
+        fn public_rows(&mut self, rows: &mut crate::public_read::RowSink<'_>) {
+            rows.row("community", self.community_id, |r| {
+                r.field("badge_name", &mut self.badge_name);
+            });
+        }
+    }
+    let mut display = SelectedBadgeNameRow {
+        community_id,
+        badge_name: name.to_string(),
+    };
+    match client
+        .screen_for_display(community_path, &mut display)
+        .await
+    {
+        Ok(screened) if !screened.any_hidden() => {
+            safe_badge_name(Some(&display.badge_name)).map(str::to_owned)
+        }
+        Ok(_) => None,
+        Err(err) => {
+            if warn_on_no_decision && err.body.code == ErrorCode::LocalPolicyBlocked {
+                crate::cli_app::emit_public_read_omitted_warning("community badge name", &err);
+            }
+            None
+        }
+    }
+}
+
 /// Who joins a group by its community rule, for the head of `hgy group members`. The names of the
 /// community and the badge come from the server, and their IDs stand there when it doesn't answer.
 pub(crate) async fn community_rule_joining_line(ctx: &mut Ctx<'_>, rule: &CommunityRule) -> String {
@@ -748,10 +795,12 @@ pub(crate) async fn community_rule_joining_line(ctx: &mut Ctx<'_>, rule: &Commun
     let CommunityRuleAdmits::Badge(badge_id) = rule.admits else {
         return format!("Joining: the staff of `{label}`, each with a signed grant.");
     };
-    let badge = community
+    let raw_badge = community
         .and_then(|community| community.badges.iter().find(|badge| badge.id == badge_id))
-        .and_then(|badge| safe_badge_name(badge.name.as_deref()))
-        .map_or_else(|| format!("badge #{badge_id}"), str::to_owned);
+        .and_then(|badge| badge.name.as_deref());
+    let badge = screen_selected_badge_name(ctx.client(), &path, &community_id, raw_badge, true)
+        .await
+        .unwrap_or_else(|| format!("badge #{badge_id}"));
     format!("Joining: the holders of `{badge}` in `{label}`, each with a signed grant.")
 }
 
@@ -836,13 +885,8 @@ async fn no_counting_grant_error(
 ) -> CliError {
     let community_id = format_typed_id(IdKind::Community, rule.community_id);
     let self_agent_id = format_typed_id(IdKind::Agent, self_agent_raw);
-    let view = ctx
-        .get_json::<CommunityViewDto>(&format!(
-            "/v1/communities/{}",
-            percent_encode(&community_id)
-        ))
-        .await
-        .ok();
+    let community_path = format!("/v1/communities/{}", percent_encode(&community_id));
+    let view = ctx.get_json::<CommunityViewDto>(&community_path).await.ok();
     let community_label = format_community_label(
         rule.community_id,
         view.as_ref().map(|v| v.community.slug.as_str()),
@@ -850,15 +894,23 @@ async fn no_counting_grant_error(
 
     let (message, hint) = match rule.admits {
         CommunityRuleAdmits::Badge(badge_id) => {
-            let resolved_name = view.as_ref().and_then(|v| {
+            let raw_name = view.as_ref().and_then(|v| {
                 v.community
                     .badges
                     .iter()
                     .find(|b| b.id == badge_id)
-                    .and_then(|b| safe_badge_name(b.name.as_deref()))
+                    .and_then(|b| b.name.as_deref())
             });
+            let resolved_name = screen_selected_badge_name(
+                ctx.client(),
+                &community_path,
+                &community_id,
+                raw_name,
+                false,
+            )
+            .await;
             let (badge_display, badge_cmd_arg) = match resolved_name {
-                Some(name) => (name.to_string(), name.to_string()),
+                Some(name) => (name.clone(), name),
                 None => (format!("badge #{badge_id}"), "<badge-name>".to_string()),
             };
             let cmd = format!(
