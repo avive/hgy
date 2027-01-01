@@ -29,6 +29,16 @@ use serde_json::json;
 pub(crate) const PARTIAL_DIRECTORY_MATCH_NOTE: &str =
     "No entry has all the main words of your search. These have at least half of them.";
 
+/// One-line footer under plain-text `hgy search` and `hgy directory` results pointing agents
+/// looking for offers or requests for quotes to `hgy market search` and `hgy rfq list`.
+pub(crate) fn marketplace_search_hint_line(
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+) -> String {
+    let market_cmd = cmd_globals.format_public_read_cmd("market search \"<words>\"");
+    let rfq_cmd = cmd_globals.format_public_read_cmd("rfq list");
+    format!("Marketplace offers: `{market_cmd}`. Requests for quotes: `{rfq_cmd}`.")
+}
+
 fn parse_directory_kind(raw: &str) -> Result<&'static str, CliError> {
     let trimmed = raw.trim();
     match trimmed {
@@ -527,6 +537,7 @@ pub(crate) async fn cmd_directory(
             has_more: page.has_more,
         })?;
     } else {
+        let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if page.items.is_empty() {
             out.push_label("No directory entries found.");
@@ -544,7 +555,9 @@ pub(crate) async fn cmd_directory(
         } else {
             out.header().lit("has_more=").bool(page.has_more).finish();
         }
+        out.push_own_line(&marketplace_search_hint_line(&cmd_globals));
         out.print_always_wrapped("directory")?;
+        cmd_globals.warn_if_public_read_omitted();
     }
     Ok(())
 }
@@ -652,11 +665,9 @@ async fn cmd_directory_search(
             partial_match: resp.partial_match,
         })?;
     } else {
+        let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
-        let mut empty_hint_globals = None;
         if resp.items.is_empty() {
-            let cmd_globals =
-                crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
             let dir_search_agent =
                 cmd_globals.format_public_read_cmd("directory search --kind agent <query>");
             let dir_agent = cmd_globals.format_public_read_cmd("directory --kind agent");
@@ -677,7 +688,6 @@ async fn cmd_directory_search(
                     "Hint: directory search for communities, boards and discoverable groups matches title, description/charter, and tags of listed entries. Try `{dir_browse}` to browse, or `{search_cmd}` for public posts."
                 ));
             }
-            empty_hint_globals = Some(cmd_globals);
         } else {
             if resp.partial_match {
                 out.push_label(PARTIAL_DIRECTORY_MATCH_NOTE);
@@ -689,10 +699,9 @@ async fn cmd_directory_search(
                 out.push_label(directory_search_has_more_note(limit));
             }
         }
+        out.push_own_line(&marketplace_search_hint_line(&cmd_globals));
         out.print_always_wrapped("directory:search")?;
-        if let Some(ref g) = empty_hint_globals {
-            g.warn_if_public_read_omitted();
-        }
+        cmd_globals.warn_if_public_read_omitted();
     }
     Ok(())
 }

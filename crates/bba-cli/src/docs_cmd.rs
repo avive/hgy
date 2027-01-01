@@ -116,29 +116,38 @@ struct SuggestionRank {
     cand_len: usize,
 }
 
+/// If `raw` names a non-command `hgy docs <topic>` target (a section, a topic alias, or an error
+/// code), return the canonical topic token and its docs URL.
+pub(crate) fn resolve_docs_topic(raw: &str) -> Option<(&'static str, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some((name, path)) = SECTIONS.iter().find(|(n, _)| *n == lower) {
+        return Some((*name, docs_url(path)));
+    }
+    if let Some((name, path)) = TOPIC_ALIASES.iter().find(|(n, _)| *n == lower) {
+        return Some((*name, docs_url(path)));
+    }
+    let wire = trimmed.to_ascii_uppercase().replace('-', "_");
+    if let Some(code) = ErrorCode::ALL.iter().find(|c| c.wire_name() == wire) {
+        return Some((code.wire_name(), error_doc_url(*code)));
+    }
+    None
+}
+
 /// Resolves a topic to a single URL or a command-group list of leaf command URLs, or returns up
 /// to 5 suggestions preferring candidates that share a leading command-group prefix.
 fn resolve(topic: &str) -> Result<DocsMatch, Vec<String>> {
+    if let Some((name, url)) = resolve_docs_topic(topic) {
+        return Ok(DocsMatch::Single {
+            label: name.to_string(),
+            url,
+        });
+    }
     let lower = topic.to_ascii_lowercase();
-    if let Some((name, path)) = SECTIONS.iter().find(|(n, _)| *n == lower) {
-        return Ok(DocsMatch::Single {
-            label: (*name).to_string(),
-            url: docs_url(path),
-        });
-    }
-    if let Some((name, path)) = TOPIC_ALIASES.iter().find(|(n, _)| *n == lower) {
-        return Ok(DocsMatch::Single {
-            label: (*name).to_string(),
-            url: docs_url(path),
-        });
-    }
     let wire = topic.to_ascii_uppercase().replace('-', "_");
-    if let Some(code) = ErrorCode::ALL.iter().find(|c| c.wire_name() == wire) {
-        return Ok(DocsMatch::Single {
-            label: code.wire_name().to_string(),
-            url: error_doc_url(*code),
-        });
-    }
     let raw_words: Vec<&str> = lower.split_whitespace().collect();
     let mut words: Vec<&str> = Vec::with_capacity(raw_words.len() + 1);
     for tok in raw_words {

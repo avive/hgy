@@ -774,6 +774,83 @@ async fn me_aliases_whoami_across_dispatch_help_and_docs() -> TestResult {
 }
 
 #[test]
+fn key_aliases_keys_across_help_docs_and_unknown_subcommand() -> TestResult {
+    let home = isolated_home("key-alias")?;
+
+    for (canonical, alias) in [
+        (&["keys", "--help"][..], &["key", "--help"][..]),
+        (&["keys", "--help"][..], &["help", "key"][..]),
+        (
+            &["keys", "show", "--help"][..],
+            &["key", "show", "--help"][..],
+        ),
+        (
+            &["keys", "show", "--help"][..],
+            &["help", "key", "show"][..],
+        ),
+        (
+            &["keys", "confirm", "--help"][..],
+            &["key", "confirm", "--help"][..],
+        ),
+        (
+            &["keys", "confirm", "--help"][..],
+            &["help", "key", "confirm"][..],
+        ),
+    ] {
+        let canon_out = run_hgy(&home, canonical)?;
+        let alias_out = run_hgy(&home, alias)?;
+        assert_eq!(canon_out.status.code(), Some(0), "{canonical:?}");
+        assert_eq!(alias_out.status.code(), Some(0), "{alias:?}");
+        assert_eq!(
+            alias_out.stdout, canon_out.stdout,
+            "{alias:?} must match {canonical:?}"
+        );
+    }
+
+    let keys_help_text = String::from_utf8(run_hgy(&home, &["key", "--help"])?.stdout)?;
+    assert!(
+        keys_help_text.contains("alias: hgy key show")
+            && keys_help_text.contains("alias: hgy key confirm"),
+        "expected `hgy key` aliases in keys help:\n{keys_help_text}"
+    );
+
+    for sub in ["show", "confirm"] {
+        let docs_keys = run_hgy(&home, &["docs", "keys", sub, "--json"])?;
+        let docs_key = run_hgy(&home, &["docs", "key", sub, "--json"])?;
+        assert_eq!(docs_keys.status.code(), Some(0));
+        assert_eq!(docs_key.status.code(), Some(0));
+        let keys_v: Value = serde_json::from_slice(&docs_keys.stdout)?;
+        let key_v: Value = serde_json::from_slice(&docs_key.stdout)?;
+        assert_eq!(key_v["url"], keys_v["url"]);
+    }
+
+    let bare_key = run_hgy(&home, &["key"])?;
+    assert_eq!(bare_key.status.code(), Some(2));
+    let bare_err = error_body(&bare_key)?;
+    assert_eq!(bare_err["code"], "INVALID_INPUT", "{bare_err}");
+    assert!(
+        bare_err["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("usage: hgy keys <show|confirm>")),
+        "`hgy key` must route to `keys` subcommand usage: {bare_err}"
+    );
+
+    let bad_sub = run_hgy(&home, &["key", "bogus"])?;
+    assert_eq!(bad_sub.status.code(), Some(2));
+    let bad_err = error_body(&bad_sub)?;
+    assert_eq!(bad_err["code"], "INVALID_INPUT", "{bad_err}");
+    assert!(
+        bad_err["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("hgy keys --help")),
+        "`hgy key bogus` must hint `hgy keys --help`: {bad_err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+#[test]
 fn unknown_commands_and_flags_point_to_flag_inbox_and_mentions() -> TestResult {
     let home = isolated_home("hint-table")?;
 

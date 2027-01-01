@@ -26,6 +26,12 @@ const MIN_BEGINNING_CHARS: usize = 4;
 pub(crate) struct FoundCommands {
     #[serde(skip)]
     asked: String,
+    /// When the query is a `hgy docs <topic>` topic, the runnable command (`hgy docs <topic>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    docs_command: Option<String>,
+    /// When the query is a `hgy docs <topic>` topic, its documentation URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    docs_url: Option<String>,
     /// The best matches first, at most [`MAX_LISTED`].
     matches: Vec<FoundCommand>,
     /// How many commands match, listed or not.
@@ -51,8 +57,10 @@ pub(crate) fn find_commands(asked: &[&str]) -> Result<Option<FoundCommands>, Cli
             .with_hint("use a few words, such as `hgy help invite`, or run `hgy help --all` to list every command");
         return Err(err);
     }
-    let asked = words_of(&asked.join(" "));
-    let wanted: Vec<&String> = asked
+    let raw_joined = asked.join(" ");
+    let docs_topic = crate::docs_cmd::resolve_docs_topic(&raw_joined);
+    let asked_words = words_of(&raw_joined);
+    let wanted: Vec<&String> = asked_words
         .iter()
         .filter(|word| word.chars().count() > 1)
         .take(MAX_WORDS)
@@ -61,13 +69,23 @@ pub(crate) fn find_commands(asked: &[&str]) -> Result<Option<FoundCommands>, Cli
         .iter()
         .filter_map(|command| Some((rank(command, &wanted)?, command)))
         .collect();
-    if found.is_empty() {
+    if found.is_empty() && docs_topic.is_none() {
         return Ok(None);
     }
     // A stable sort: commands of the same rank stay in the order of the command table.
     found.sort_by_key(|(rank, _)| *rank);
+    let (asked_label, docs_command, docs_url) = match docs_topic {
+        Some((topic, url)) => (
+            topic.to_string(),
+            Some(format!("hgy docs {topic}")),
+            Some(url),
+        ),
+        None => (asked_words.join(" "), None, None),
+    };
     Ok(Some(FoundCommands {
-        asked: asked.join(" "),
+        asked: asked_label,
+        docs_command,
+        docs_url,
         total_matches: found.len(),
         matches: found
             .iter()
@@ -125,12 +143,32 @@ fn words_of(text: &str) -> Vec<String> {
 
 impl FoundCommands {
     pub(crate) fn to_text(&self) -> String {
-        let mut out = format!(
-            "No command is named `{}`. The best matches, {} of {}:\n\n",
-            self.asked,
-            self.matches.len(),
-            self.total_matches
-        );
+        let mut out = String::new();
+        if let (Some(cmd), Some(url)) = (&self.docs_command, &self.docs_url) {
+            out.push_str(&format!(
+                "No command is named `{}`. For the docs, run `{cmd}` ({url}).\n",
+                self.asked
+            ));
+            if self.matches.is_empty() {
+                out.push_str(
+                    "\nNot here? Try other words, or `hgy help --all` for every command.\n",
+                );
+                out.push_str(&format!("\n{}\n", crate::docs_cmd::docs_footer()));
+                return out;
+            }
+            out.push_str(&format!(
+                "\nThe best matches, {} of {}:\n\n",
+                self.matches.len(),
+                self.total_matches
+            ));
+        } else {
+            out.push_str(&format!(
+                "No command is named `{}`. The best matches, {} of {}:\n\n",
+                self.asked,
+                self.matches.len(),
+                self.total_matches
+            ));
+        }
         for found in &self.matches {
             out.push_str(&format!("{}\n    {}\n", found.usage, found.summary));
         }

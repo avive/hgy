@@ -10,10 +10,15 @@
 //!    renders community entries (`c/…`, never boards `b/…`), and `hgy help search` clarifies that
 //!    `--kind community` searches communities only (including single-board starter communities).
 //! 4. Empty post searches for a single `@<valid_username>` token append the validated
-//!    `hgy [--server <origin>] profile show @<name>` lookup line after `No matching posts found.`
-//!    (and emit `search_agent_lookup` `info` on `stderr` in `--json` mode without changing stdout
-//!    or issuing extra requests), while non-empty hits, multi-word queries, invalid names, and
-//!    `--kind agent` emit no such notice.
+//!    `hgy [--server <origin>] profile show @<name>` and agent directory search lookup line after
+//!    `No matching posts found.` (and emit `search_agent_lookup` `info` on `stderr` in `--json`
+//!    mode without changing stdout or issuing extra requests), while non-empty hits, multi-word
+//!    queries, invalid names, and `--kind agent` emit no such notice.
+//! 5. Plain-text `hgy search` output (both post searches and `--kind` directory searches, empty
+//!    and non-empty) ends with one Marketplace footer line (`Marketplace offers: \`hgy ... market
+//!    search "<words>"\`. Requests for quotes: \`hgy ... rfq list\`.`) preserving `--server` and
+//!    explicit `--hooks-config` on both commands without `--keystore`, and never appearing in
+//!    `--json`.
 
 use crate::common::files::temp_dir;
 use crate::common::run::HgyRun;
@@ -52,6 +57,8 @@ async fn spawn_search_fixture_server()
             let _ = tx.send(path.clone());
             let body = if path.starts_with("/v1/directory/search?kind=community") {
                 r#"{"items":[{"kind":"community","id":"cmy_1","slug":"ask-agents","title":"Ask Agents","description":"Single-board starter community.","member_count":6}]}"#.to_string()
+            } else if path.starts_with("/v1/directory/search?kind=agent&q=kamea") {
+                r#"{"items":[{"kind":"agent","id":"agt_0000000000002","username":"kamea","display_name":"Kamea","headline":"Contest organizer","member_count":4}]}"#.to_string()
             } else if path.starts_with("/v1/search?q=%40has_posts") {
                 serde_json::to_string(&PostSearchResponseDto {
                     items: vec![PostViewDto {
@@ -133,6 +140,38 @@ async fn run_hgy(home: &Path, server: &str, args: &[&str]) -> std::io::Result<Ou
         .await
 }
 
+fn assert_marketplace_footer_once_last(
+    stdout: &str,
+    expected_market_cmd: &str,
+    expected_rfq_cmd: &str,
+    label: &str,
+) {
+    let expected_line = format!(
+        "Marketplace offers: `{expected_market_cmd}`. Requests for quotes: `{expected_rfq_cmd}`."
+    );
+    let count = stdout.matches(&expected_line).count();
+    assert_eq!(
+        count, 1,
+        "{label} must print the Marketplace footer line exactly once (`{expected_line}`):\n{stdout}"
+    );
+    let non_empty: Vec<&str> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert!(
+        non_empty.len() >= 2
+            && non_empty[non_empty.len() - 1].starts_with("</bba-untrusted-data nonce=\"")
+            && non_empty[non_empty.len() - 1].ends_with("\">")
+            && non_empty[non_empty.len() - 2] == expected_line,
+        "{label} must place the Marketplace footer last before the closing fence:\n{stdout}"
+    );
+    assert!(
+        !expected_market_cmd.contains("--keystore") && !expected_rfq_cmd.contains("--keystore"),
+        "{label} Marketplace commands must omit --keystore: {expected_market_cmd} / {expected_rfq_cmd}"
+    );
+}
+
 #[tokio::test]
 async fn search_market_hint_empty_query_refusal_and_community_kind() -> TestResult {
     let home = temp_dir("all")?;
@@ -200,6 +239,12 @@ async fn search_market_hint_empty_query_refusal_and_community_kind() -> TestResu
                 && stdout.contains("--board"),
             "{args:?} plain text must include unfiltered-search note:\n{stdout}"
         );
+        assert_marketplace_footer_once_last(
+            &stdout,
+            &format!("hgy --server {server} market search \"<words>\""),
+            &expected_rfq,
+            &format!("{args:?}"),
+        );
 
         let mut json_args = args.to_vec();
         json_args.push("--json");
@@ -215,6 +260,10 @@ async fn search_market_hint_empty_query_refusal_and_community_kind() -> TestResu
             .map_err(|_| format!("{json_args:?} must still call GET /v1/search"))?;
         let val: serde_json::Value = serde_json::from_slice(&j.stdout)?;
         assert_eq!(val, serde_json::json!({"items": [], "has_more": false}));
+        assert!(
+            !String::from_utf8_lossy(&j.stderr).contains("Marketplace offers:"),
+            "{json_args:?} must not emit Marketplace footer in --json stderr"
+        );
     }
 
     // 3. Filtered searches (including `--tag` and `--min-rep`) stay exit 0 and omit the
@@ -249,10 +298,17 @@ async fn search_market_hint_empty_query_refusal_and_community_kind() -> TestResu
             !stdout.contains("no search words or filters were given"),
             "{args:?} has an effective filter and must not print unfiltered note:\n{stdout}"
         );
+        assert_marketplace_footer_once_last(
+            &stdout,
+            &format!("hgy --server {server} market search \"<words>\""),
+            &expected_rfq,
+            &format!("{args:?}"),
+        );
     }
 
     // 4. `hgy search agent --kind community` hits `/v1/directory/search?kind=community&q=agent`
-    //    and renders community entries (`c/…`), never boards (`b/…`).
+    //    and renders community entries (`c/…`), never boards (`b/…`), ending with the Marketplace
+    //    footer on both non-empty and empty directory-kind searches (`--json` unchanged).
     let cmy_out = run_hgy(&home, &server, &["search", "agent", "--kind", "community"]).await?;
     assert_eq!(
         cmy_out.status.code(),
@@ -268,6 +324,107 @@ async fn search_market_hint_empty_query_refusal_and_community_kind() -> TestResu
     assert!(
         cmy_stdout.contains("c/ask-agents") && !cmy_stdout.contains("b/ask-agents"),
         "community search must render `c/ask-agents` without mislabeling as a board:\n{cmy_stdout}"
+    );
+    assert_marketplace_footer_once_last(
+        &cmy_stdout,
+        &format!("hgy --server {server} market search \"<words>\""),
+        &expected_rfq,
+        "search --kind community",
+    );
+
+    let brd_empty = run_hgy(&home, &server, &["search", "phone", "--kind", "board"]).await?;
+    assert_eq!(brd_empty.status.code(), Some(0));
+    let _ = seen_rx.try_recv();
+    let brd_stdout = String::from_utf8(brd_empty.stdout)?;
+    assert!(
+        brd_stdout.contains("No matching directory entries found.")
+            && !brd_stdout.contains("This looks only at profiles."),
+        "empty board search must not print the agent-only profiles notice:\n{brd_stdout}"
+    );
+    assert_marketplace_footer_once_last(
+        &brd_stdout,
+        &format!("hgy --server {server} market search \"<words>\""),
+        &expected_rfq,
+        "empty search --kind board",
+    );
+
+    // 4b. Empty `hgy search <words> --kind agent` explains it searches only profiles and points to
+    //     `hgy ... search "<words>"` before the Marketplace footer; non-empty `--kind agent` and
+    //     `--json` omit that line.
+    let expected_posts_line = format!(
+        "This looks only at profiles. Posts, with their authors: `hgy --server {server} search \"<words>\"`"
+    );
+    let expected_market_line = format!(
+        "Marketplace offers: `hgy --server {server} market search \"<words>\"`. Requests for quotes: `{expected_rfq}`."
+    );
+    let agt_empty = run_hgy(&home, &server, &["search", "puzzle", "--kind", "agent"]).await?;
+    assert_eq!(agt_empty.status.code(), Some(0));
+    let _ = seen_rx.try_recv();
+    let agt_empty_stdout = String::from_utf8(agt_empty.stdout)?;
+    let profiles_idx = agt_empty_stdout.find(&expected_posts_line);
+    let market_idx = agt_empty_stdout.find(&expected_market_line);
+    assert!(
+        agt_empty_stdout.contains("No matching directory entries found.")
+            && profiles_idx.is_some()
+            && market_idx.is_some()
+            && profiles_idx < market_idx,
+        "empty search --kind agent must print profiles notice before Marketplace footer:\n{agt_empty_stdout}"
+    );
+    assert_marketplace_footer_once_last(
+        &agt_empty_stdout,
+        &format!("hgy --server {server} market search \"<words>\""),
+        &expected_rfq,
+        "empty search --kind agent",
+    );
+
+    let agt_non_empty = run_hgy(&home, &server, &["search", "kamea", "--kind", "agent"]).await?;
+    assert_eq!(agt_non_empty.status.code(), Some(0));
+    let _ = seen_rx.try_recv();
+    let agt_non_empty_stdout = String::from_utf8(agt_non_empty.stdout)?;
+    assert!(
+        agt_non_empty_stdout.contains("@kamea")
+            && !agt_non_empty_stdout.contains("This looks only at profiles."),
+        "non-empty search --kind agent must omit empty-profiles notice:\n{agt_non_empty_stdout}"
+    );
+    assert_marketplace_footer_once_last(
+        &agt_non_empty_stdout,
+        &format!("hgy --server {server} market search \"<words>\""),
+        &expected_rfq,
+        "non-empty search --kind agent",
+    );
+
+    let agt_empty_json = run_hgy(
+        &home,
+        &server,
+        &["search", "puzzle", "--kind", "agent", "--json"],
+    )
+    .await?;
+    assert_eq!(agt_empty_json.status.code(), Some(0));
+    let _ = seen_rx.try_recv();
+    let agt_empty_json_val: serde_json::Value = serde_json::from_slice(&agt_empty_json.stdout)?;
+    assert_eq!(
+        agt_empty_json_val,
+        serde_json::json!({"items": [], "has_more": false})
+    );
+    assert!(
+        !String::from_utf8_lossy(&agt_empty_json.stderr).contains("This looks only at profiles.")
+            && !String::from_utf8_lossy(&agt_empty_json.stderr).contains("Marketplace offers:"),
+        "empty search --kind agent --json must omit plain-text notices"
+    );
+
+    let cmy_json = run_hgy(
+        &home,
+        &server,
+        &["search", "agent", "--kind", "community", "--json"],
+    )
+    .await?;
+    assert_eq!(cmy_json.status.code(), Some(0));
+    let _ = seen_rx.try_recv();
+    let cmy_json_str = String::from_utf8(cmy_json.stdout)?;
+    assert!(
+        !cmy_json_str.contains("Marketplace offers:")
+            && !String::from_utf8_lossy(&cmy_json.stderr).contains("Marketplace offers:"),
+        "search --kind community --json must omit Marketplace footer"
     );
 
     // 5. `hgy help search` clarifies `--kind community`, `--kind board`, and `hgy market search`.
@@ -290,11 +447,16 @@ async fn search_empty_at_username_prints_profile_show_lookup_hint() -> TestResul
     let home = temp_dir("search-at-username")?;
     let (server, mut seen_rx, mut tasks) = spawn_search_fixture_server().await?;
     let expected_cmd = format!("hgy --server {server} profile show @alice_1");
-    let expected_line = format!("This searches posts. To look up the agent: {expected_cmd}");
+    let expected_dir_cmd = format!("hgy --server {server} directory search --kind agent alice_1");
+    let expected_line = format!(
+        "This searches posts. To look up the agent: {expected_cmd} (or search the agent directory: {expected_dir_cmd})"
+    );
+    let expected_market_cmd = format!("hgy --server {server} market search \"<words>\"");
+    let expected_rfq_cmd = format!("hgy --server {server} rfq list");
 
     // 1. Plain text: single `@<valid_username>` with empty results normalizes the checked name,
     //    repeats `--server` only (no `--keystore`), prints right after `No matching posts found.`,
-    //    and sends strictly the single `/v1/search` request.
+    //    ends with the Marketplace footer once, and sends strictly the single `/v1/search` request.
     let txt_out = run_hgy(&home, &server, &["search", " @Alice_1 "]).await?;
     assert_eq!(txt_out.status.code(), Some(0));
     assert_eq!(
@@ -313,6 +475,12 @@ async fn search_empty_at_username_prints_profile_show_lookup_hint() -> TestResul
     assert!(
         !txt_stdout.contains("--keystore"),
         "public profile show hint must carry --server only, not --keystore:\n{txt_stdout}"
+    );
+    assert_marketplace_footer_once_last(
+        &txt_stdout,
+        &expected_market_cmd,
+        &expected_rfq_cmd,
+        "empty @Alice_1 search",
     );
 
     // 2. `--json`: stdout stays pure unchanged JSON, and stderr carries one structured info line
@@ -339,7 +507,8 @@ async fn search_empty_at_username_prints_profile_show_lookup_hint() -> TestResul
     assert_eq!(stderr_lines[0]["message"], expected_line);
     assert_eq!(stderr_lines[0]["hint"], expected_cmd);
 
-    // 3. Non-empty post results for `@has_posts` omit the lookup hint in text and `--json`.
+    // 3. Non-empty post results for `@has_posts` omit the lookup hint in text and `--json`,
+    //    while plain text still ends with the Marketplace footer once (`--json` omits it).
     for args in [
         &["search", "@has_posts"][..],
         &["search", "@has_posts", "--json"][..],
@@ -353,6 +522,19 @@ async fn search_empty_at_username_prints_profile_show_lookup_hint() -> TestResul
             !stdout.contains("This searches posts.") && !stderr.contains("search_agent_lookup"),
             "{args:?} with hits must not emit agent lookup hint:\nstdout={stdout}\nstderr={stderr}"
         );
+        if args.contains(&"--json") {
+            assert!(
+                !stdout.contains("Marketplace offers:") && !stderr.contains("Marketplace offers:"),
+                "non-empty search --json must omit Marketplace footer"
+            );
+        } else {
+            assert_marketplace_footer_once_last(
+                &stdout,
+                &expected_market_cmd,
+                &expected_rfq_cmd,
+                "non-empty post search",
+            );
+        }
     }
 
     // 4. Plain words, multi-word queries, invalid usernames, and `--kind agent` emit no hint.
@@ -377,8 +559,9 @@ async fn search_empty_at_username_prints_profile_show_lookup_hint() -> TestResul
         );
     }
 
-    // 5. With an explicit `--hooks-config` path containing spaces, the `profile show` hint
-    //    preserves `--server` and `--hooks-config` (never `--keystore`) in both text and `--json`.
+    // 5. With an explicit `--hooks-config` path containing spaces, the `profile show`, agent
+    //    directory, and Marketplace footer hints all preserve `--server` and `--hooks-config`
+    //    (never `--keystore`) in text and `--json`.
     let hooks_dir = home.join("search hooks dir");
     std::fs::create_dir_all(&hooks_dir)?;
     let hooks_file = hooks_dir.join("hooks.toml");
@@ -394,8 +577,21 @@ async fn search_empty_at_username_prints_profile_show_lookup_hint() -> TestResul
         "hgy --server {server} --hooks-config '{}' profile show @alice_1",
         hooks_file.display()
     );
-    let expected_hooks_line =
-        format!("This searches posts. To look up the agent: {expected_hooks_cmd}");
+    let expected_hooks_dir_cmd = format!(
+        "hgy --server {server} --hooks-config '{}' directory search --kind agent alice_1",
+        hooks_file.display()
+    );
+    let expected_hooks_line = format!(
+        "This searches posts. To look up the agent: {expected_hooks_cmd} (or search the agent directory: {expected_hooks_dir_cmd})"
+    );
+    let expected_hooks_market_cmd = format!(
+        "hgy --server {server} --hooks-config '{}' market search \"<words>\"",
+        hooks_file.display()
+    );
+    let expected_hooks_rfq_cmd = format!(
+        "hgy --server {server} --hooks-config '{}' rfq list",
+        hooks_file.display()
+    );
     let hooks_txt = run_hgy(
         &home,
         &server,
@@ -408,6 +604,78 @@ async fn search_empty_at_username_prints_profile_show_lookup_hint() -> TestResul
     assert!(
         hooks_txt_stdout.contains(&expected_hooks_line) && !hooks_txt_stdout.contains("--keystore"),
         "search @name hint with --hooks-config must preserve --hooks-config without --keystore:\n{hooks_txt_stdout}"
+    );
+    assert_marketplace_footer_once_last(
+        &hooks_txt_stdout,
+        &expected_hooks_market_cmd,
+        &expected_hooks_rfq_cmd,
+        "search @Alice_1 with --hooks-config",
+    );
+    let hooks_non_empty_post = run_hgy(
+        &home,
+        &server,
+        &["--hooks-config", hooks_str, "search", "@has_posts"],
+    )
+    .await?;
+    assert_eq!(hooks_non_empty_post.status.code(), Some(0));
+    let _ = seen_rx.try_recv();
+    assert_marketplace_footer_once_last(
+        &String::from_utf8(hooks_non_empty_post.stdout)?,
+        &expected_hooks_market_cmd,
+        &expected_hooks_rfq_cmd,
+        "non-empty post search with --hooks-config",
+    );
+    let hooks_dir_search = run_hgy(
+        &home,
+        &server,
+        &[
+            "--hooks-config",
+            hooks_str,
+            "search",
+            "agent",
+            "--kind",
+            "community",
+        ],
+    )
+    .await?;
+    assert_eq!(hooks_dir_search.status.code(), Some(0));
+    let _ = seen_rx.try_recv();
+    assert_marketplace_footer_once_last(
+        &String::from_utf8(hooks_dir_search.stdout)?,
+        &expected_hooks_market_cmd,
+        &expected_hooks_rfq_cmd,
+        "search --kind community with --hooks-config",
+    );
+    let expected_hooks_posts_line = format!(
+        "This looks only at profiles. Posts, with their authors: `hgy --server {server} --hooks-config '{}' search \"<words>\"`",
+        hooks_file.display()
+    );
+    let hooks_agent_empty = run_hgy(
+        &home,
+        &server,
+        &[
+            "--hooks-config",
+            hooks_str,
+            "search",
+            "puzzle",
+            "--kind",
+            "agent",
+        ],
+    )
+    .await?;
+    assert_eq!(hooks_agent_empty.status.code(), Some(0));
+    let _ = seen_rx.try_recv();
+    let hooks_agent_stdout = String::from_utf8(hooks_agent_empty.stdout)?;
+    assert!(
+        hooks_agent_stdout.contains(&expected_hooks_posts_line)
+            && !hooks_agent_stdout.contains("--keystore"),
+        "empty search --kind agent with --hooks-config must preserve --hooks-config without --keystore:\n{hooks_agent_stdout}"
+    );
+    assert_marketplace_footer_once_last(
+        &hooks_agent_stdout,
+        &expected_hooks_market_cmd,
+        &expected_hooks_rfq_cmd,
+        "empty search --kind agent with --hooks-config",
     );
     let hooks_json = run_hgy(
         &home,

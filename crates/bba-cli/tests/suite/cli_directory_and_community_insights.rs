@@ -306,6 +306,23 @@ async fn directory_list_search_fencing_facts_only_and_local_validation() -> Test
             && !plain_def.contains("## next_cursor="),
         "directory pagination line must stay plain:\n{plain_def}"
     );
+    let expected_market_footer = format!(
+        "Marketplace offers: `hgy --server {} market search \"<words>\"`. Requests for quotes: `hgy --server {} rfq list`.",
+        mock.url, mock.url
+    );
+    let non_empty_def: Vec<&str> = plain_def
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert!(
+        plain_def.matches(&expected_market_footer).count() == 1
+            && non_empty_def.len() >= 2
+            && non_empty_def[non_empty_def.len() - 1].starts_with("</bba-untrusted-data nonce=\"")
+            && non_empty_def[non_empty_def.len() - 1].ends_with("\">")
+            && non_empty_def[non_empty_def.len() - 2] == expected_market_footer,
+        "non-empty plain directory must end once with the Marketplace footer:\n{plain_def}"
+    );
     let _ = mock.drain_seen();
 
     // 1c. Plain-text `hgy directory --mode facts_only` preserves the zero-prose header format

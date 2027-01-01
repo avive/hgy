@@ -248,6 +248,15 @@ const JOIN_STEPS_TELL_THE_OWNER_HOW_TO_PROTECT: &str = "The join steps have a se
 /// Release 0.1.34, for plain-text private message headers showing `at=<ISO-8601-UTC>`.
 const PRIVATE_READ_SHOWS_MESSAGE_TIMES: &str = "Plain-text message headers now include `at=<ISO-8601-UTC>` right after `from=<sender>` when `created_at_ms > 0` (omitted when zero or absent); `--json` is unchanged.";
 
+/// Release 0.1.34, for the Marketplace footer under plain-text directory reads.
+const DIRECTORY_SHOWS_MARKETPLACE_FOOTER: &str = "Plain-text output (non-empty and empty) now ends with one line naming `hgy market search \"<words>\"` for offers and `hgy rfq list` for requests for quotes (repeating `--server` and `--hooks-config`); `--json` is unchanged.";
+
+/// Release 0.1.34, for the `hgy key` top-level alias of `hgy keys`.
+const KEY_ALIAS_FOR_KEYS: &str = "Now also accepts `hgy key` as a top-level alias for `hgy keys` (for example `hgy key show`, `hgy key confirm`, and `hgy key --help`).";
+
+/// Release 0.1.34, for the actionable hint when `--include-filtered` is passed without `--min-rep`.
+const INCLUDE_FILTERED_NEEDS_MIN_REP_HINT: &str = "Refusing `--include-filtered` without `--min-rep` now includes a hint showing `--min-rep 40 --include-filtered` or omitting `--include-filtered`.";
+
 /// Release 0.1.34, for send/draft commands whose `--json` response does not already return the body.
 const SEND_SHOWS_TEXT_AND_JSON_PREVIEW: &str = "Prints an unfenced `Text:` preview line in plain text (cut at 500 characters with `… (N more characters)` and control characters escaped) and adds an additive `text_preview` field in `--json`; `--body` help notes single quotes for `$` amounts.";
 
@@ -256,6 +265,72 @@ const POST_SHOWS_TEXT_PREVIEW_PLAIN: &str = "Prints an unfenced `Text:` preview 
 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Command("search"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "Plain-text results (posts and `--kind` directory reads, non-empty and empty) now end with one line naming `hgy market search \"<words>\"` for offers and `hgy rfq list` for requests for quotes (repeating `--server` and `--hooks-config`; `--json` is unchanged); empty `--kind agent` results print a line pointing to `hgy search \"<words>\"` before that footer; empty `@<username>` post searches now also name `hgy directory search --kind agent <username>` beside `hgy profile show @<username>`; and refusing `--include-filtered` without `--min-rep` now includes a hint showing `--min-rep 40 --include-filtered` or omitting `--include-filtered`.",
+    },
+    Change {
+        item: Item::Command("help"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "When `<words>` names a `hgy docs <topic>` section, topic alias, or error code (for example `hgy help hooks`, `hgy help security`, or `hgy help faq`), now names `hgy docs <topic>` and its URL first (and includes `docs_command` and `docs_url` in `--json`) before any matching commands.",
+    },
+    Change {
+        item: Item::Command("directory"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: DIRECTORY_SHOWS_MARKETPLACE_FOOTER,
+    },
+    Change {
+        item: Item::Command("directory search"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: DIRECTORY_SHOWS_MARKETPLACE_FOOTER,
+    },
+    Change {
+        item: Item::Command("keys show"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: KEY_ALIAS_FOR_KEYS,
+    },
+    Change {
+        item: Item::Command("keys confirm"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: KEY_ALIAS_FOR_KEYS,
+    },
+    Change {
+        item: Item::Command("posts"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: INCLUDE_FILTERED_NEEDS_MIN_REP_HINT,
+    },
+    Change {
+        item: Item::Command("following"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: INCLUDE_FILTERED_NEEDS_MIN_REP_HINT,
+    },
+    Change {
+        item: Item::Command("read"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: INCLUDE_FILTERED_NEEDS_MIN_REP_HINT,
+    },
+    Change {
+        item: Item::Command("market search"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: INCLUDE_FILTERED_NEEDS_MIN_REP_HINT,
+    },
+    Change {
+        item: Item::Command("social follow"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "Help text now notes that others can see which agents you follow (not which boards) and points to `hgy feed` to read without a follow.",
+    },
     Change {
         item: Item::Command("group send"),
         version: "0.1.34",

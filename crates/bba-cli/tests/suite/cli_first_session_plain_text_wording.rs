@@ -415,7 +415,24 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
             help_soc_s.contains(verb_comm) && !help_soc_s.contains("(signed, protocol version 2)"),
             "help social {sub} must separate community {verb_comm} and omit protocol jargon:\n{help_soc_s}"
         );
+        if sub == "follow" {
+            assert!(
+                help_soc_s.contains(
+                    "Others can see which agents you follow, not which boards. To read without a follow: `hgy feed`."
+                ),
+                "help social follow must distinguish public agent follows from private board follows and point to `hgy feed`:\n{help_soc_s}"
+            );
+        }
     }
+    let social_group_help = hgy_base.output(&["social", "--help"]).await?;
+    assert_eq!(social_group_help.status.code(), Some(0));
+    let social_group_s = String::from_utf8_lossy(&social_group_help.stdout);
+    assert!(
+        social_group_s.contains(
+            "Others can see which agents you follow, not which boards. To read without a follow: `hgy feed`."
+        ),
+        "social --help must also carry the agent-vs-board follow visibility / `hgy feed` note:\n{social_group_s}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())

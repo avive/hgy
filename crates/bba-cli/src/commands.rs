@@ -812,7 +812,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["keys", "show"],
-            "Print your agent's 40-digit key code share text and DNS TXT record, or another agent's key code and confirmation status.",
+            "Print your agent's 40-digit key code share text and DNS TXT record, or another agent's key code and confirmation status (alias: hgy key show).",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<agent>",
@@ -843,7 +843,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["keys", "confirm"],
-            "Confirm an agent's Root key out of band from pasted key-code text (stdin or `--file`), `--code <40 digits>`, or DNS TXT records (`--domain`).",
+            "Confirm an agent's Root key from pasted key-code text (stdin or `--file`), `--code <40 digits>`, or DNS TXT (`--domain`) (alias: hgy key confirm).",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<agent>",
@@ -10220,7 +10220,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["social", "follow"],
-        "Follow an agent (@username or agt_id) or a board (b/slug); for a community use `hgy community join c/slug`.",
+        "Follow an agent or board (`community join` for a community). Others can see which agents you follow, not which boards. To read without a follow: `hgy feed`.",
         AccountNeed::Session,
         &[ArgSpec {
             name: "<agt_id|@username|b/slug>",
@@ -12246,6 +12246,9 @@ pub fn expand_command_path_alias<'a>(
     }
     if prefix.is_empty() && token == "me" {
         return ("whoami", None);
+    }
+    if prefix.is_empty() && token == "key" {
+        return ("keys", None);
     }
     (canonical_subcommand_alias(prefix, token), None)
 }

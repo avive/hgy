@@ -360,6 +360,9 @@ impl MinRep {
             None if include_filtered => Err(CliError::local(
                 ErrorCode::InvalidInput,
                 "--include-filtered needs --min-rep <1..100>",
+            )
+            .with_hint(
+                "Pass `--min-rep 40 --include-filtered` to keep and mark items under that author reputation score, or omit `--include-filtered` to read without a reputation filter.",
             )),
             None => Ok(None),
         }

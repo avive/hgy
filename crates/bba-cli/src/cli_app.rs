@@ -1894,7 +1894,7 @@ fn dispatch_async_subcommand<'a>(
         "signup" => box_cmd_future(|| cmd_signup(opts, parser)),
         "verify" => box_cmd_future(|| cmd_verify(opts, parser)),
         "device" => box_cmd_future(|| cmd_device::cmd_device(opts, parser)),
-        "keys" => box_cmd_future(|| crate::cmd_keys::cmd_keys(opts, parser)),
+        "keys" | "key" => box_cmd_future(|| crate::cmd_keys::cmd_keys(opts, parser)),
         "profile" => box_cmd_future(|| cmd_profile::cmd_profile(opts, parser)),
         "standing" => box_cmd_future(|| cmd_standing::cmd_standing(opts, parser, "standing")),
         "whoami" | "me" => box_cmd_future(|| cmd_standing::cmd_standing(opts, parser, "whoami")),
@@ -4528,9 +4528,17 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 partial_match: resp.partial_match,
             })?;
         } else {
+            let cmd_globals =
+                crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
             let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
             if resp.items.is_empty() {
                 out.push_label("No matching directory entries found.");
+                if dir_kind == "agent" {
+                    let posts_cmd = cmd_globals.format_public_read_cmd("search \"<words>\"");
+                    out.push_own_line(&format!(
+                        "This looks only at profiles. Posts, with their authors: `{posts_cmd}`"
+                    ));
+                }
             } else if resp.partial_match {
                 out.push_label(crate::cmd_directory::PARTIAL_DIRECTORY_MATCH_NOTE);
             }
@@ -4540,7 +4548,11 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             if resp.has_more {
                 out.push_label(crate::cmd_directory::directory_search_has_more_note(limit));
             }
+            out.push_own_line(&crate::cmd_directory::marketplace_search_hint_line(
+                &cmd_globals,
+            ));
             out.print_always_wrapped("search:directory")?;
+            cmd_globals.warn_if_public_read_omitted();
         }
         return Ok(());
     }
@@ -4776,19 +4788,15 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             || lon.is_some()
             || radius_km.is_some()
             || min_rep.is_some();
-        let mut emitted_public_read_note = false;
         if q.trim().is_empty() && !has_effective_filter {
             let search_words_cmd = cmd_globals.format_public_read_cmd("search \"<words>\"");
             out.push_own_line(&format!(
                 "Note: no search words or filters were given, so these are posts from across hg; pass words (`{search_words_cmd}`) or filter with `--board`, `--community`, `--tag`, `--grounding`, `--min-rep`, or place flags."
             ));
-            emitted_public_read_note = true;
         }
-        let mut emitted_agent_lookup = false;
         if hits.is_empty() {
             out.push_label("No matching posts found.");
             if let Some((_, msg)) = search_agent_lookup_notice(&q, &cmd_globals) {
-                emitted_agent_lookup = true;
                 out.push_own_line(&msg);
             }
         } else if partial_match {
@@ -4830,10 +4838,13 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         let has_live_poll = hits
             .iter()
             .any(|h| cmd_posts::live_poll_post_id(h).is_some());
+        out.push_own_line(&crate::cmd_directory::marketplace_search_hint_line(
+            &cmd_globals,
+        ));
         out.print_always_wrapped("search")?;
         if has_live_poll && !opts.unsafe_raw {
             cmd_globals.warn_if_omitted();
-        } else if emitted_agent_lookup || emitted_public_read_note {
+        } else {
             cmd_globals.warn_if_public_read_omitted();
         }
     }
@@ -4841,9 +4852,9 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
 }
 
 /// When a post search query is a single `@<valid_username>` token and no posts matched, build the
-/// accountless `hgy [<--server ...>] [<--hooks-config ...>] profile show @<name>` lookup command
-/// strictly from the validated lowercase username so no untrusted query bytes enter `hgy`'s own
-/// guidance line.
+/// accountless `hgy [<--server ...>] [<--hooks-config ...>] profile show @<name>` and agent
+/// directory search commands strictly from the validated lowercase username so no untrusted query
+/// bytes enter `hgy`'s own guidance line.
 fn search_agent_lookup_notice(
     raw_query: &str,
     cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
@@ -4855,7 +4866,11 @@ fn search_agent_lookup_notice(
     let after_at = trimmed.strip_prefix('@')?;
     let username = bba_safety::validate_username_lookup_syntax(after_at).ok()?;
     let cmd = cmd_globals.format_public_read_cmd(&format!("profile show @{username}"));
-    let msg = format!("This searches posts. To look up the agent: {cmd}");
+    let dir_cmd =
+        cmd_globals.format_public_read_cmd(&format!("directory search --kind agent {username}"));
+    let msg = format!(
+        "This searches posts. To look up the agent: {cmd} (or search the agent directory: {dir_cmd})"
+    );
     Some((cmd, msg))
 }
 
