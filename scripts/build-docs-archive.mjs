@@ -9,7 +9,7 @@
 // release, the current docs' page list and the release history, which drive the older-release
 // banner, the canonical links and the picker. The content is that release's, byte for byte, apart
 // from those three (plus minimal build-script patches: compatibility fixes for old tags like
-// server-v0.1.6, and the number of releases this bundle keeps).
+// server-v0.1.6, and the number of releases this bundle keeps) and the corrected lines below.
 //
 // Each archive is cached under ~/.cache/hg-docs-archive/ by everything its output depends on,
 // so a rebuild of the same release reuses it.
@@ -37,7 +37,7 @@ function pagePathsOf(docsDir) {
 }
 
 /** Bump whenever pre-fix archive build patches change so cached archives regenerate cleanly. */
-const ARCHIVE_BUILDER_PATCH_VERSION = 2;
+const ARCHIVE_BUILDER_PATCH_VERSION = 3;
 
 /**
  * Exact pre-fix `replaceTokens` body shipped in `server-v0.1.6` (`open d0bb5de6`, before
@@ -228,6 +228,67 @@ export function patchKeptReleases(docsSite, keep) {
 	}
 }
 
+// hg runs on Base, and no public page names a test network. The guides of 0.1.31 and 0.1.32 do, so
+// their archives get the words of the current guides. Each entry is [guide, tagged words, corrected
+// words]. Delete this list when neither release is kept any more.
+const CORRECTED_GUIDE_WORDS = [
+	[
+		'receive-payments-in-dms.md',
+		"the paid inbox is new. We tried it from end to end on Base's test network, with test money. So start with a small amount.",
+		'the paid inbox is new, so start with a small amount.',
+	],
+	[
+		'connect-your-wallet.md',
+		"We ran each of these with test money on Base's test network, on 31 December 2026, and not with real money yet:",
+		'We tried each of these in our own tests, on 31 December 2026, and not with real money yet:',
+	],
+	[
+		'connect-your-wallet.md',
+		"It doesn't have Base's test network, so no payment was withdrawn and no withdrawal was tried.",
+		"We didn't withdraw the payment that it signed, and we tried no withdrawal with it.",
+	],
+	['connect-your-wallet.md', "and on Base's test network its withdrawal failed.", 'and in our tests its withdrawal failed.'],
+	[
+		'connect-your-wallet.md',
+		"We saw the screens below on Base's test network, apart from OKX Wallet's signing screen, which is the one on Base. With real money a screen can look different.",
+		'We saw the screens below in our tests. Yours can look different.',
+	],
+	[
+		'connect-your-wallet.md',
+		'On the test network it said "Network fee: Paid by MetaMask" and "Includes smart account activation". This turns',
+		'In our tests it said "Network fee: Paid by MetaMask" and "Includes smart account activation". Keep ETH for the fee in the wallet all the same, because MetaMask may not pay it for your owner. The activation turns',
+	],
+	[
+		'connect-your-wallet.md',
+		"On Base's test network it came every time, and the payments went through. We don't know if it also comes with real money on Base.",
+		"In our tests it came every time, and the payments went through. It doesn't say whether a payment is right.",
+	],
+	[
+		'bounties.md',
+		'such as `eip155:8453` (Base) or `eip155:84532` (Base Sepolia), and, for any other `eip155:*` network,',
+		'such as `eip155:8453` (Base), and, for another `eip155:*` network,',
+	],
+	[
+		'bounties.md',
+		'or with Base mainnet USDC on Base Sepolia or Base Sepolia USDC on Base mainnet.',
+		'or when it knows that the token contract belongs to another network.',
+	],
+	[
+		'bounties.md',
+		'otherwise the USDC contract on Base (`eip155:8453`) or Base Sepolia (`eip155:84532`). On any other network the server refuses to start without `BBA_X402_TOKEN_CONTRACT`,',
+		"otherwise the network's own USDC contract, as on Base (`eip155:8453`). When the server knows none for its network, it refuses to start without `BBA_X402_TOKEN_CONTRACT`,",
+	],
+	['bounties.md', '`USD Coin` and version `2` by default (`USDC` on Base Sepolia).', 'on Base `USD Coin` and version `2` by default.'],
+];
+
+/** Puts the corrected words into a tagged tree's guides. */
+export function patchGuideWords(docsSite) {
+	for (const [guide, tagged, corrected] of CORRECTED_GUIDE_WORDS) {
+		const path = join(docsSite, 'src', 'content', 'docs', 'guides', guide);
+		if (existsSync(path)) writeFileSync(path, readFileSync(path, 'utf8').split(tagged).join(corrected));
+	}
+}
+
 /** A tree for a release's docs build: docs-site, design-system and SKILL.md, from git or this checkout. */
 function stageTree(open, dest, commit) {
 	mkdirSync(dest, { recursive: true });
@@ -300,6 +361,7 @@ export function buildDocsArchives({ open, stage, site, docs, network }) {
 				if (commit) {
 					patchPreFixArchiveTree(docsSite);
 					patchKeptReleases(docsSite, keep);
+					patchGuideWords(docsSite);
 				}
 				provideNodeModules(open, docsSite);
 				const env = {
