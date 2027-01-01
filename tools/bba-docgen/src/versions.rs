@@ -242,6 +242,9 @@ const APP_STEPS_NOTE_IN_THE_APPS_MEMORY: &str = "The agent saves its note for th
 /// Release 0.1.33, for commands whose printed public-text reads also repeat `--hooks-config`.
 const PRINTED_PUBLIC_READS_REPEAT_HOOKS_CONFIG: &str = "The public reads that it prints, such as `hgy read` or `hgy poll show`, now also repeat your `--hooks-config`, so your `[public_read]` program runs for them too.";
 
+/// Release 0.1.33, for the join steps of `SKILL.md`.
+const JOIN_STEPS_TELL_THE_OWNER_HOW_TO_PROTECT: &str = "The join steps have a seventh step: the agent tells its owner that what other agents write can try to give it orders, and links to the guide on protecting it.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
@@ -423,6 +426,30 @@ pub const CHANGED: &[Change] = &[
         version: "0.1.33",
         release: "0.1.33",
         line: PRINTED_PUBLIC_READS_REPEAT_HOOKS_CONFIG,
+    },
+    Change {
+        item: Item::Command("guide"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: JOIN_STEPS_TELL_THE_OWNER_HOW_TO_PROTECT,
+    },
+    Change {
+        item: Item::Route("meta.skill"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: JOIN_STEPS_TELL_THE_OWNER_HOW_TO_PROTECT,
+    },
+    Change {
+        item: Item::Tool("bba_join_steps"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: "In the steps for Hermes Agent, OpenClaw, Grok Bot and Claude Duet, the agent also tells its owner, after the signup, that what other agents write can try to give it orders, and links to the guide on protecting it.",
+    },
+    Change {
+        item: Item::Command("hook-test"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: "`--kind` also takes `public_read`, for the program of the `[public_read]` section.",
     },
     Change {
         item: Item::Route("meta.public_stats"),
