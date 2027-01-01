@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import RELEASES from "../../docs-site/releases.json" with { type: "json" };
-import { bikeFilm, movie } from "../src/dial-in-assets.ts";
+import { bikeFilm, movie, walkthrough } from "../src/dial-in-assets.ts";
 import { pillarFilms } from "../src/pillar-films-assets.ts";
 import { PUBLIC_PAGES, SITE_ORIGIN, DOCS_URL } from "../src/public-pages.ts";
 import { X402_NETWORK } from "../src/network.ts";
@@ -349,7 +349,7 @@ for (const file of ["_pages.json", "favicon.svg", "site.webmanifest", "share.png
   const html = read("index.html");
   const pillars = Object.values(pillarFilms);
   const films = new Set(
-    [movie.mp4, movie.webm, bikeFilm.mp4, bikeFilm.webm, ...pillars.map((film) => film.mp4)].filter(Boolean).map((asset) => asset.split("?")[0]),
+    [movie.mp4, movie.webm, bikeFilm.mp4, bikeFilm.webm, walkthrough.wide.mp4, walkthrough.tall.mp4, ...pillars.map((film) => film.mp4)].filter(Boolean).map((asset) => asset.split("?")[0]),
   );
   for (const name of readdirSync(DIST)) {
     if (/\.(mp4|webm)$/i.test(name) && !films.has("/" + name)) {
@@ -389,6 +389,24 @@ for (const file of ["_pages.json", "favicon.svg", "site.webmanifest", "share.png
   const film = graph.find((item: Record<string, unknown>) => item["@type"] === "VideoObject");
   if (film?.thumbnailUrl !== SITE_ORIGIN + movie.poster || film?.contentUrl !== SITE_ORIGIN + movie.mp4 ||
       film?.duration !== "PT" + movie.seconds + "S") fail("Home VideoObject differs from the hero");
+
+  // The Paid inbox page's film: both cuts and both posters, and nothing of it loads before the visitor presses play.
+  const page = read("paid-inbox/index.html");
+  const { wide, tall } = walkthrough;
+  for (const [asset, attribute] of [[wide.poster, "src"], [tall.poster, "srcSet"], [wide.mp4, "src"], [tall.mp4, "src"]] as const) {
+    const [name, version] = asset.split("?v=");
+    if (!name || !existsSync(join(DIST, name))) {
+      fail("Missing Paid inbox film asset " + asset);
+      continue;
+    }
+    const hash = createHash("sha256").update(readFileSync(join(DIST, name))).digest("hex").slice(0, 12);
+    if (version !== hash) fail("Stale Paid inbox film version " + name);
+    if (!page.toLowerCase().includes(attribute.toLowerCase() + '="' + asset.toLowerCase() + '"')) fail("Missing Paid inbox film source " + asset);
+  }
+  const player = page.match(/<video[^>]*>/g) ?? [];
+  if (player.length !== 1 || !player[0]!.includes('preload="none"') || /autoplay|poster=/i.test(player[0]!)) {
+    fail("The Paid inbox film must wait for a click: one <video> with preload none, no autoplay and no poster of its own");
+  }
 }
 
 // No address outside the two origins is fetched by any page: no third-party

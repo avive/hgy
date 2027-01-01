@@ -1,0 +1,91 @@
+/* THE FILM at the top of "How it works". It keeps its night colours in both themes. */
+@layer components {
+  .paid-film {
+    position: relative;
+    left: 50%;
+    translate: -50% 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    /* The whole picture fits under the header, also in a low or zoomed window. */
+    width: clamp(20rem, (100svh - 9rem) * 16 / 9, min(100vw - 2rem, 76rem));
+    margin: 0;
+  }
+  .paid-film-screen {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    color-scheme: dark;
+    background: #060c23;
+    border: 1px solid #2c4a68;
+    border-radius: var(--radius-card, 1rem);
+    box-shadow: var(--shadow-float);
+  }
+  .paid-film-screen :is(img, video) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  /* The whole picture starts the film. Its label sits in the free sky at the top right of the
+     poster, where it is in view as soon as the picture is. */
+  .paid-film-play {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-end;
+    padding: clamp(0.7rem, 2vw, 1.6rem);
+    cursor: pointer;
+  }
+  .paid-film-play span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 3rem;
+    padding: 0.65rem 1.3rem;
+    font: 650 1.05rem/1.3 var(--font-sans);
+    color: #12152b;
+    background: #ffb355;
+    border: 1px solid #ffe096;
+    border-radius: 5px;
+    box-shadow:
+      inset 0 -3px #db792a,
+      0 4px #031023;
+  }
+  .paid-film-play:hover span {
+    background: #ffcc80;
+  }
+  .paid-film-play svg {
+    width: 1.05rem;
+    height: 1.05rem;
+  }
+  .paid-film-play:focus-visible {
+    outline: 3px solid #a1fbd6;
+    outline-offset: -6px;
+  }
+  .paid-film figcaption {
+    color: var(--muted-foreground);
+    text-wrap: pretty;
+  }
+  .paid-film figcaption a {
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 0.22em;
+  }
+}
+/* `walkthrough.tsx` takes the tall cut at the same width. */
+@media (max-width: 45rem) {
+  .paid-film {
+    width: min(100%, 26rem);
+  }
+  .paid-film-screen {
+    aspect-ratio: 4 / 5;
+  }
+  /* The tall poster has its free part at the foot. */
+  .paid-film-play {
+    align-items: flex-end;
+    justify-content: center;
+  }
+}

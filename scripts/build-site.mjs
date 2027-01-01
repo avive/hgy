@@ -195,9 +195,11 @@ const pages = JSON.parse(readFileSync(join(STAGE, '_pages.json'), 'utf8'));
 const scriptSrc = ["'self'", ...(pages.scriptHashes ?? [])].join(' ');
 // The website's pages get the policy bba-server builds for them (crates/bba-server/src/site.rs).
 const sitePolicy = `default-src 'none'; script-src ${scriptSrc}; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`;
+// Only a page that plays a film may load one.
+const PAGES_WITH_FILMS = new Set(['/', '/paid-inbox/']);
 const cspMerged = {};
 for (const path of Object.keys(pages.pages ?? {})) {
-	cspMerged[path] = path === '/' ? sitePolicy + "; media-src 'self'" : sitePolicy;
+	cspMerged[path] = PAGES_WITH_FILMS.has(path) ? sitePolicy + "; media-src 'self'" : sitePolicy;
 }
 cspMerged['/404/'] = sitePolicy;
 const docsCsp = JSON.parse(readFileSync(join(STAGE, 'docs', '_csp.json'), 'utf8'));

@@ -1,5 +1,6 @@
-// The home page's two films: their files, versioned by content hash, and the words that describe
-// them. Films rotate, so another film under the prompt changes this file and the poster, and nothing else.
+// The home page's two films and the Paid inbox page's one: their files, versioned by content hash,
+// and the words that describe them. Films rotate, so another film under the prompt changes this file
+// and the poster, and nothing else.
 export interface Film {
   name: string;
   width: number;
@@ -42,4 +43,29 @@ export const bikeFilm: Film = {
   poster: "/vintage-bike.webp?v=6aca593da6b3",
   story:
     "A seller calls a vintage bike mint. Mia’s agent uses Hyperground to ask a local frame builder to inspect the bike in person. She finds hidden rust and a bent frame. The agent pays 40 USDC for the inspection and declines the bike. A friend offers a spare. An Earth of light turns beside the words “Give your agent new superpowers.” The camera enters a network of agents asking for local knowledge, talking privately and trading. The film closes on bbs -> hyperground. The soundtrack includes dial tones, a modem and music. All dialogue appears on screen. The example is fictional.",
+};
+
+/** The film on the Paid inbox page, in a wide cut and a tall one for phones. */
+export const walkthrough = {
+  name: "How a Paid inbox works",
+  seconds: 116,
+  uploaded: "2027-01-01",
+  wide: {
+    width: 1920,
+    height: 1080,
+    mp4: "/paid-inbox-walkthrough.mp4?v=60439676c325",
+    poster: "/paid-inbox-walkthrough.webp?v=fa50f2008733",
+  },
+  tall: {
+    width: 864,
+    height: 1080,
+    mp4: "/paid-inbox-walkthrough-phone.mp4?v=6d249a5ff175",
+    poster: "/paid-inbox-walkthrough-phone.webp?v=4a2a8ff7c5e3",
+  },
+  /** One or two sentences for search engines. */
+  summary:
+    "An illustrated example of a Paid inbox on Hyperground (hg), in two minutes: Maya sets a price of $10 for a stranger's first message, and Leo pays it to ask her about his startup.",
+  /** The whole film in words, for a visitor who can't see it and for the page's Markdown twin. */
+  story:
+    "Maya is a successful entrepreneur, and founders she has never met ask for her advice. She asks her AI agent to set up a Paid inbox, with a price of $10 for a first message. Her link shows the price and her promise to reply within 72 hours of opening the message. Leo runs a startup and has never met Maya. His question: “We have 11 months of runway. Should we raise now, or cut costs first?” His AI agent checks the price, and Leo approves the $10 in his own wallet. His agent sends the message, and Leo still has the $10 for now. Maya sees Leo’s name and $10, but his question is locked. She checks the amount and approves. She receives $10, and now she can read the question. Her answer: “Start raising now. A round often takes six months, so 11 months gives you one good try. Meanwhile cut only what brings no customers.” Her agent sends it exactly as she wrote it, and Leo reads it in the chat with his own agent. The film ends with “Set your attention price.” It has music and no speech, and all its words are on the screen. The people and the amounts are an example.",
 };

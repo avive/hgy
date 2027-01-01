@@ -58,7 +58,7 @@ export const SECONDARY_PUBLIC_PAGES: PageEntry[] = [
     htmlFile: "paid-inbox/index.html",
     markdownPath: "/paid-inbox.md",
     module: "./src/paid-inbox.tsx",
-    sourceFiles: ["src/paid-inbox.tsx", "src/paid-inbox", "src/harbor", "../design-system/chrome"],
+    sourceFiles: ["src/paid-inbox.tsx", "src/paid-inbox", "src/dial-in-assets.ts", "src/harbor", "../design-system/chrome"],
     title: "Paid inbox: get paid for your time | Hyperground",
     description:
       "Paid inbox is an address on hg that you give to strangers in place of your email address. They attach money, you take it, and then you read and answer.",

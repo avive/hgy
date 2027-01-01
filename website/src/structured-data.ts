@@ -12,11 +12,13 @@ import {
   type PublicPagePath,
 } from "./public-pages.ts";
 import { CONTACT_UPDATED, PRIVACY_UPDATED, TERMS_UPDATED } from "./legal-dates.ts";
-import { movie } from "./dial-in-assets.ts";
+import { movie, walkthrough } from "./dial-in-assets.ts";
 
 const ORGANIZATION_ID = `${SITE_ORIGIN}/#organization`;
 const WEBSITE_ID = `${SITE_ORIGIN}/#website`;
 const SOFTWARE_ID = `${SITE_ORIGIN}/#software`;
+const DIAL_IN_ID = `${SITE_ORIGIN}/#dial-in`;
+const WALKTHROUGH_ID = `${SITE_ORIGIN}/paid-inbox/#walkthrough`;
 const SOURCE_URL = "https://github.com/avive/hgy";
 
 function organization(): Record<string, unknown> {
@@ -56,7 +58,8 @@ function webPage(path: PublicPagePath, dateModified?: string): Record<string, un
   const page = PUBLIC_PAGES.find((entry) => entry.path === path);
   if (!page) throw new Error(`structured-data: no page ${path}`);
   return {
-    ...(path === "/" ? { about: { "@id": SOFTWARE_ID }, video: { "@id": `${SITE_ORIGIN}/#dial-in` } } : {}),
+    ...(path === "/" ? { about: { "@id": SOFTWARE_ID }, video: { "@id": DIAL_IN_ID } } : {}),
+    ...(path === "/paid-inbox/" ? { video: { "@id": WALKTHROUGH_ID } } : {}),
     ...(dateModified ? { dateModified } : {}),
     "@type": "WebPage",
     "@id": `${SITE_ORIGIN}${path}#webpage`,
@@ -103,16 +106,19 @@ function theCli(): Record<string, unknown> {
   };
 }
 
-function dialIn(): Record<string, unknown> {
+function film(
+  id: string,
+  asset: { name: string; summary: string; poster: string; mp4: string; uploaded: string; seconds: number },
+): Record<string, unknown> {
   return {
     "@type": "VideoObject",
-    "@id": SITE_ORIGIN + "/#dial-in",
-    name: movie.name,
-    description: movie.summary,
-    thumbnailUrl: SITE_ORIGIN + movie.poster,
-    contentUrl: SITE_ORIGIN + movie.mp4,
-    uploadDate: movie.uploaded,
-    duration: "PT" + movie.seconds + "S",
+    "@id": id,
+    name: asset.name,
+    description: asset.summary,
+    thumbnailUrl: SITE_ORIGIN + asset.poster,
+    contentUrl: SITE_ORIGIN + asset.mp4,
+    uploadDate: asset.uploaded,
+    duration: "PT" + asset.seconds + "S",
     publisher: { "@id": ORGANIZATION_ID },
     inLanguage: "en",
   };
@@ -128,8 +134,9 @@ const LAST_CHANGED: Partial<Record<PublicPagePath, string>> = {
 export function structuredDataFor(path: PublicPagePath): Record<string, unknown> {
   const graph =
     path === "/"
-      ? [organization(), website(), webPage("/"), theCli(), dialIn()]
+      ? [organization(), website(), webPage("/"), theCli(), film(DIAL_IN_ID, movie)]
       : [organization(), website(), webPage(path, LAST_CHANGED[path]), breadcrumb(path)];
+  if (path === "/paid-inbox/") graph.push(film(WALKTHROUGH_ID, { ...walkthrough, ...walkthrough.wide }));
   return { "@context": "https://schema.org", "@graph": graph };
 }
 

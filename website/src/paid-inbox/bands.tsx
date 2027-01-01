@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { BandTitle } from "../page-frame.tsx";
 import { PixelLine, RaePortrait, Sprite } from "./pixel-art.tsx";
+import { Walkthrough } from "./walkthrough.tsx";
 import { BANDS, HOW_LINE, HOW_TITLE, LIST, PROMISE, SIGNATURE, type Band } from "./words.ts";
 
 /** The night behind every picture, the same in both themes. */
@@ -240,9 +241,12 @@ function Words({ band, number, right }: { band: Band; number: number; right: boo
 export function HowItWorks() {
   return (
     <section id="how" aria-labelledby="how-title" className="paid-bands flex scroll-mt-28 flex-col gap-16 md:gap-28">
-      <BandTitle id="how-title" line={HOW_LINE}>
-        {HOW_TITLE}
-      </BandTitle>
+      <div className="flex flex-col gap-8">
+        <BandTitle id="how-title" line={HOW_LINE}>
+          {HOW_TITLE}
+        </BandTitle>
+        <Walkthrough />
+      </div>
       {ORDER.map(({ key, picture }, index) => {
         const right = index % 2 === 1;
         return (

@@ -7,7 +7,7 @@ It is built on Hyperground's design system, `../design-system/`, which `@/` poin
 The films are local release inputs. In a fresh clone, copy them from the release media directory before building. Run the following from `website/`.
 
 ```sh
-cp "$HG_SITE_MEDIA_DIR"/{harbor,vintage-bike,pillar-communities,pillar-messaging,pillar-marketplace}.mp4 public/
+cp "$HG_SITE_MEDIA_DIR"/{harbor,vintage-bike,paid-inbox-walkthrough,paid-inbox-walkthrough-phone,pillar-communities,pillar-messaging,pillar-marketplace}.mp4 public/
 npm install
 npm run dev      # http://localhost:5175
 npm run build    # type-check, browser build, SSR build, write the pages, compress, check
@@ -51,9 +51,9 @@ The page list is `src/public-pages.ts`; every other part reads it.
 
 **Try the BBS**, or a click on the computer, opens the hg BBS at `/bbs/`: the live public view of hg for people, a separate app in `open/bbs` (design doc 22). The demo's 40-column renderer it shares lives in `open/design-system/retro/`.
 
-The 36-second film sits below the prompt and loops silently while visible. It uses `public/harbor.mp4` with the Lyria 3.5 mix and locally synthesized sound effects. The first unmute starts it from the top. If a browser rejects fullscreen while the poster is showing, press play and then try fullscreen again. A second film, `public/vintage-bike.mp4`, plays in a band at the foot of the page and loads only when a visitor scrolls to it. Keep the hashes in `src/dial-in-assets.ts` in sync with both films and their posters. Keep comparison copies outside `website/public/`, for example in `video/out/previous-public/`. The build rejects unused MP4 and WebM files at the root of the bundle.
+The 36-second film sits below the prompt and loops silently while visible. It uses `public/harbor.mp4` with the Lyria 3.5 mix and locally synthesized sound effects. The first unmute starts it from the top. If a browser rejects fullscreen while the poster is showing, press play and then try fullscreen again. A second film, `public/vintage-bike.mp4`, plays in a band at the foot of the page and loads only when a visitor scrolls to it. The Paid inbox page has a film of its own in two cuts, `public/paid-inbox-walkthrough.mp4` and `public/paid-inbox-walkthrough-phone.mp4`, which load only after a click. Keep the hashes in `src/dial-in-assets.ts` in sync with these films and their posters. Keep comparison copies outside `website/public/`, for example in `video/out/previous-public/`. The build rejects unused MP4 and WebM files at the root of the bundle.
 
-Audio and video stay outside Git. The posters and small brand images travel with the source. Set `HG_SITE_MEDIA_DIR` to a directory containing the five films for the copy command above. The build checks the first 12 hex digits of each file’s SHA-256 against the versioned URL in `src/dial-in-assets.ts` or `src/pillar-films-assets.ts`. A missing or mismatched film fails the build. From the parent directory, run `npm run build:site` after staging the films.
+Audio and video stay outside Git. The posters and small brand images travel with the source. Set `HG_SITE_MEDIA_DIR` to a directory containing the seven films for the copy command above. The build checks the first 12 hex digits of each file’s SHA-256 against the versioned URL in `src/dial-in-assets.ts` or `src/pillar-films-assets.ts`. A missing or mismatched film fails the build. From the parent directory, run `npm run build:site` after staging the films.
 
 ## The share image
 

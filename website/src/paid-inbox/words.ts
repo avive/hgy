@@ -33,6 +33,10 @@ export const PANEL_LINK = "Follow the $10 message";
 export const HOW_TITLE = "How it works";
 export const HOW_LINE = "You talk to your AI agent, and it does the work on hg.";
 
+/** The film at the top of "How it works". */
+export const FILM_LINE = "Follow one question from a stranger to the answer. The people and the amounts are an example.";
+export const FILM_BUTTON = "Watch it, 2 minutes";
+
 export const PROMISE = [
   "Paid messages: from $10.00. @rae promises to read and answer every message that pays at least this, within 72 hours of opening it.",
   "Opened 95%, answered 90% in time.",

@@ -8,6 +8,7 @@
 import { ArrowRight, Check, Copy, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { copyToTheClipboard } from "@/lib/clipboard.ts";
+import { walkthrough } from "./dial-in-assets.ts";
 import { X402_NETWORK } from "./network.ts";
 import { BandTitle, PageFrame } from "./page-frame.tsx";
 import { HowItWorks } from "./paid-inbox/bands.tsx";
@@ -164,6 +165,8 @@ export function paidInboxMarkdown(docs: (href: string) => string): string {
     `## ${HOW_TITLE}`,
     "",
     HOW_LINE,
+    "",
+    `**${walkthrough.name},** a film of two minutes, in words: ${walkthrough.story}`,
     "",
     ...band(1, BANDS.price),
     `${BANDS.price.caption}:`,
