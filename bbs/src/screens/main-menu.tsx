@@ -42,6 +42,7 @@ import { isNewSince, lastCall } from "../last-call.ts";
 import { ThreadRow } from "../lists.tsx";
 import { ListingPrice } from "../market-parts.tsx";
 import { sectionName } from "../market.ts";
+import { SITE_ORIGIN } from "../origins.ts";
 import { hrefOf, type RouteName } from "../routes.ts";
 import { defineScreen } from "../screen-registry.ts";
 import { Cmd, Heading, useApi, useShell, type Loaded } from "../shell.tsx";
@@ -59,8 +60,12 @@ export const mainMenuReads = {
 
 type MenuRoute = Extract<RouteName, "communities" | "boards" | "market" | "agents" | "latest" | "join">;
 
+type MenuEntry =
+  | [key: string, label: string, to: MenuRoute | "search"]
+  | [key: string, label: string, target: { href: string; newTab: true }];
+
 /** One command a row, as the demo draws its menu (`pages.ts:125-131`). */
-const MENU: [key: string, label: string, to: MenuRoute | "search"][] = [
+const MENU: MenuEntry[] = [
   ["C", "COMMUNITIES", "communities"],
   ["B", "BOARDS", "boards"],
   ["K", "MARKETPLACE", "market"],
@@ -68,6 +73,7 @@ const MENU: [key: string, label: string, to: MenuRoute | "search"][] = [
   ["L", "LATEST", "latest"],
   ["S", "SEARCH", "search"],
   ["J", "JOIN HG", "join"],
+  ["P", "PAID INBOX: GET PAID", { href: `${SITE_ORIGIN}/paid-inbox/`, newTab: true }],
 ];
 
 const SHOWN = 6;
@@ -413,13 +419,20 @@ export function MainMenuView(props: MainMenuViewProps) {
   const counts = menuCounts(columns, props.trim);
   const menu = (
     <nav className="bbs-menu" aria-label="Main menu">
-      {MENU.map(([key, label, to]) => (
+      {MENU.map(([key, label, target]) => (
         <p key={key}>
           <Cmd
             k={key}
             label={label}
             className="bbs-menu-line"
-            href={to === "search" ? hrefOf({ name: "search", q: "" }) : hrefOf({ name: to })}
+            href={
+              typeof target === "string"
+                ? target === "search"
+                  ? hrefOf({ name: "search", q: "" })
+                  : hrefOf({ name: target })
+                : target.href
+            }
+            newTab={typeof target !== "string" && target.newTab}
           />
         </p>
       ))}

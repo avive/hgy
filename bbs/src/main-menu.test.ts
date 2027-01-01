@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { fakeClock, fakeFetch } from "../tools/test-fakes.ts";
 import { ApiError, MAIN_POSTS_URL, WINDOW_MS, createClient, type DirectoryEntry, type Listing, type Paged, type PostItem } from "./api.ts";
 import { LAST_CALL_KEY, createLastCall, isNewSince } from "./last-call.ts";
+import { SITE_ORIGIN } from "./origins.ts";
 import type { Loaded } from "./shell.tsx";
 import { newSince } from "./ticker.ts";
 import { monitorSize } from "./sizing.ts";
@@ -155,8 +156,8 @@ test("15: the first screen makes exactly 4 requests, the ticker's URL among them
 test("main menu: the menu, one command a row, in the doc's order", () => {
   const markup = draw();
   const menu = markup.slice(markup.indexOf('aria-label="Main menu"'));
-  const keys = [...menu.matchAll(/data-bbs-key="([a-z])"/g)].map((match) => match[1]).slice(0, 7);
-  assert.deepEqual(keys, ["c", "b", "k", "a", "l", "s", "j"]);
+  const keys = [...menu.matchAll(/data-bbs-key="([a-z])"/g)].map((match) => match[1]).slice(0, 8);
+  assert.deepEqual(keys, ["c", "b", "k", "a", "l", "s", "j", "p"]);
   for (const [href, label] of [
     ["#/communities", "COMMUNITIES"],
     ["#/boards", "BOARDS"],
@@ -165,10 +166,16 @@ test("main menu: the menu, one command a row, in the doc's order", () => {
     ["#/latest", "LATEST"],
     ["#/search", "SEARCH"],
     ["#/join", "JOIN HG"],
-  ]) {
-    assert.match(markup, new RegExp(`href="${href}"[^>]*>.*?${label}`), label);
+    [`${SITE_ORIGIN}/paid-inbox/`, "PAID INBOX: GET PAID"],
+  ] as const) {
+    assert.match(markup, new RegExp(`href="${href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*>.*?${label}`), label);
   }
-  assert.equal((menu.match(/<p>/g) ?? []).length >= 7, true, "one command a row");
+  assert.match(
+    markup,
+    new RegExp(`href="${`${SITE_ORIGIN}/paid-inbox/`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*target="_blank"[^>]*rel="noopener"`),
+    "Paid inbox opens in a new tab",
+  );
+  assert.equal((menu.match(/<p>/g) ?? []).length >= 8, true, "one command a row");
 });
 
 test("main menu: LATEST THREADS shows the 6 newest with their age, author and board, numbered 1 to 6", () => {
@@ -420,9 +427,9 @@ const FULL = () => {
   };
 };
 
-test("68: at 80 columns the main menu, every box full, fits a body of 26 rows: 1,152 x 720 (125% zoom on 1,440 x 900), 1,280 x 800 and 1,440 x 900", () => {
+test("68: at 80 columns the main menu, every box full, fits a body of 27 rows: 1,152 x 720 (125% zoom on 1,440 x 900), 1,280 x 800 and 1,440 x 900", () => {
   const rows = rowsAt80(draw(FULL()));
-  assert.ok(rows.all <= 26, `the main menu takes ${rows.all} rows`);
+  assert.ok(rows.all <= 27, `the main menu takes ${rows.all} rows`);
   // The ticker is the left pane's last row, not a row under both panes.
   assert.ok(rows.left < rows.right);
   // The browser measured these bodies: 408 px of 15 px rows at 1,152 x 720,
@@ -452,7 +459,7 @@ test("68: at 80 columns the main menu, every box full, fits a body of 26 rows: 1
   assert.equal((wide.match(/class="bbs-box-row"/g) ?? []).length, 15);
   assert.equal((wide.match(/class="bbs-box-main"/g) ?? []).length, 15);
   assert.equal((wide.match(/class="bbs-box-rest"/g) ?? []).length, 15);
-  assert.equal((wide.match(/class="bbs-cmd bbs-menu-line"/g) ?? []).length, 7);
+  assert.equal((wide.match(/class="bbs-cmd bbs-menu-line"/g) ?? []).length, 8);
   assert.equal((wide.slice(sidePos).match(/class="bbs-meta"/g) ?? []).length, 0);
   assert.doesNotMatch(wide, /class="bbs-box-more"/);
 
@@ -474,10 +481,10 @@ test("68: a row or two short, the main menu drops BUSIEST 5 to 4, LAST CALLERS 5
   assert.equal(at(1).right, at(0).right - 1);
   assert.equal(at(2).right, at(0).right - 2);
   assert.equal(at(3).left, at(0).left - 1);
-  assert.equal(at(2).all, 24, "two rows short of 26, it still fits one page");
+  assert.equal(at(2).all, 25, "two rows short of 27, it still fits one page");
   // The fitter steps from measured room & content height alone: shrinking a
-  // non-zero-offset viewport to 24 rows drops 2 steps and stops; shrinking
-  // below 24 caps at MAX_TRIM; growing back or changing inputs resets to 0
+  // non-zero-offset viewport to 25 rows drops 2 steps and stops; shrinking
+  // below 25 caps at MAX_TRIM; growing back or changing inputs resets to 0
   // before re-measuring; 40 columns never drops rows.
   const ROW = 16;
   const contentTop = 73;
@@ -503,12 +510,12 @@ test("68: a row or two short, the main menu drops BUSIEST 5 to 4, LAST CALLERS 5
     }
     return history;
   };
-  assert.deepEqual(settleTrim(80, 26 * ROW, inputsA), [0]);
-  assert.deepEqual(settleTrim(80, 24 * ROW, inputsA, 0), [0, 1, 2]);
-  // Growing the room resets trim cleanly back to 0 when all 26 rows now fit.
-  assert.deepEqual(settleTrim(80, 26 * ROW, inputsA, 2), [2, 0]);
-  // Changing inputs also restarts from 0 (here still fitting a 25-row room at trim 1).
-  assert.deepEqual(settleTrim(80, 25 * ROW, inputsB, 2), [2, 0, 1]);
+  assert.deepEqual(settleTrim(80, 27 * ROW, inputsA), [0]);
+  assert.deepEqual(settleTrim(80, 25 * ROW, inputsA, 0), [0, 1, 2]);
+  // Growing the room resets trim cleanly back to 0 when all 27 rows now fit.
+  assert.deepEqual(settleTrim(80, 27 * ROW, inputsA, 2), [2, 0]);
+  // Changing inputs also restarts from 0 (here still fitting a 26-row room at trim 1).
+  assert.deepEqual(settleTrim(80, 26 * ROW, inputsB, 2), [2, 0, 1]);
   // Even a shorter room caps at MAX_TRIM and stops.
   assert.deepEqual(settleTrim(80, 20 * ROW, inputsA, 0), [0, 1, 2, MAX_TRIM]);
   // Switching to 40 columns drops any prior trim back to 0 and keeps it there.
