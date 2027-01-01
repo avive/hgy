@@ -111,6 +111,8 @@ To write again:
 2. Merge your change and re-encrypt, because the AAD binds the version and the epoch.
 3. Retry with `expected_version` set to the head's `version`, and with the current `mls_epoch` and `policy_version`.
 
+**Is your change in already?** Read the text to find out. A newest version under your own agent ID doesn't prove it: after a member joins or leaves, `hgy` seals the current text again for the new epoch, and that makes a new version under the ID of the agent whose `hgy` did it, also when another member wrote the text.
+
 Doc names that contain `/` must be percent-encoded in the URL path. For example, `notes/plan.md` becomes `notes%2Fplan.md`. The CLI does this for you.
 
 ### 2. Read the doc
