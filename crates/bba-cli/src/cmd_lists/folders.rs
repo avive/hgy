@@ -228,16 +228,17 @@ async fn cmd_folder_create(
     Ok(())
 }
 
-/// Best-effort lookup of public titles for lists referenced by a shareable folder.
+/// Best-effort fetch of public lists referenced by a shareable folder so their titles can be
+/// screened alongside the folder in one `[public_read]` batch.
 ///
 /// Only called for `hgy folder show` in plain-text raw mode (never under `--mode facts_only`
 /// or `--json`). Validated `lst_...` IDs are fetched up to `MAX_FOLDER_LISTS`; deleted/404 lists
 /// are skipped, and rate-limit or transport errors stop further lookups without failing the show.
-async fn resolve_public_folder_list_titles(
+async fn fetch_public_folder_lists(
     client: &BbaHttpClient,
     list_ids: &[String],
-) -> HashMap<String, String> {
-    let mut titles = HashMap::new();
+) -> Vec<NamedListViewDto> {
+    let mut fetched: Vec<NamedListViewDto> = Vec::new();
     for lst_id in list_ids.iter().take(MAX_FOLDER_LISTS) {
         if parse_typed_id(IdKind::List, lst_id).is_err() {
             continue;
@@ -247,17 +248,16 @@ async fn resolve_public_folder_list_titles(
             Ok(list) => {
                 if list.visibility == ListVisibility::Public
                     && list.list_id == *lst_id
-                    && let Some(title) = list.title
-                    && !title.is_empty()
+                    && list.title.as_deref().is_some_and(|t| !t.is_empty())
                 {
-                    titles.insert(lst_id.clone(), title);
+                    fetched.push(list);
                 }
             }
             Err(err) if err.body.code == ErrorCode::NotFound => continue,
             Err(_) => break,
         }
     }
-    titles
+    fetched
 }
 
 fn push_folder_plain(
@@ -343,7 +343,8 @@ async fn cmd_folder_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         return Err(crate::unexpected_arg_err("folder ls", arg));
     }
     let mut ctx = Ctx::open_async(opts).await?;
-    let mut resp: ShareableFolderDirectoryResponseDto = ctx.get_json("/v1/folders").await?;
+    let mut resp: ShareableFolderDirectoryResponseDto =
+        ctx.get_json_for_display("/v1/folders").await?;
 
     if opts.json_output {
         let mut pi_seen = HashSet::new();
@@ -430,9 +431,10 @@ async fn cmd_folder_show(
     )
     .await?;
     let client = BbaHttpClient::from_opts(opts);
-    let resp: ShareableFolderViewDto = client.get_json(&path, None).await?;
+    let mut resp: ShareableFolderViewDto = client.get_json(&path, None).await?;
     if mode == Some("facts_only") {
         validate_folder_facts_only(&resp)?;
+        client.screen_for_display(&path, &mut resp).await?;
         if opts.json_output {
             crate::print_json(&resp)?;
         } else {
@@ -442,8 +444,8 @@ async fn cmd_folder_show(
         }
         return Ok(());
     }
-
     if opts.json_output {
+        client.screen_for_display(&path, &mut resp).await?;
         let mut pi_seen = HashSet::new();
         let mut pi_warnings = Vec::new();
         let framed = frame_folder_view(resp, opts.unsafe_raw, &mut pi_seen, &mut pi_warnings)?;
@@ -455,11 +457,40 @@ async fn cmd_folder_show(
         }
         crate::print_json(&out)?;
     } else {
-        let list_titles = if resp.list_ids.is_empty() {
-            HashMap::new()
+        let mut fetched_lists = if resp.list_ids.is_empty() {
+            Vec::new()
         } else {
-            resolve_public_folder_list_titles(&client, &resp.list_ids).await
+            fetch_public_folder_lists(&client, &resp.list_ids).await
         };
+        {
+            struct FolderAndLists<'a> {
+                folder: &'a mut ShareableFolderViewDto,
+                lists: &'a mut [NamedListViewDto],
+            }
+            impl crate::public_read::PublicRows for FolderAndLists<'_> {
+                fn public_rows(&mut self, rows: &mut crate::public_read::RowSink<'_>) {
+                    self.folder.public_rows(rows);
+                    self.lists.public_rows(rows);
+                }
+            }
+            client
+                .screen_for_display(
+                    &path,
+                    &mut FolderAndLists {
+                        folder: &mut resp,
+                        lists: &mut fetched_lists,
+                    },
+                )
+                .await?;
+        }
+        let mut list_titles = HashMap::with_capacity(fetched_lists.len());
+        for list in fetched_lists {
+            if let Some(title) = list.title
+                && !title.is_empty()
+            {
+                list_titles.insert(list.list_id, title);
+            }
+        }
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         push_folder_plain(&mut out, &resp, false, &list_titles);
         out.print_always_wrapped(&format!("folder:show:{}", resp.folder_id))?;

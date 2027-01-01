@@ -3625,16 +3625,37 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
             }),
         )
         .await?;
-        let board_view: Option<BoardSummaryDto> = if mode == Some("facts_only") {
+        let mut board_view: Option<BoardSummaryDto> = if mode == Some("facts_only") {
             None
         } else {
             Some(client.get_json(&board_path, None).await?)
         };
-        let page: bba_proto::PostPageDto = client.get_json(&posts_path, None).await?;
+        let mut page: bba_proto::PostPageDto = client.get_json(&posts_path, None).await?;
         if mode == Some("facts_only") {
             for item in &page.items {
                 cmd_posts::validate_facts_only_page_item(item)?;
             }
+        }
+        {
+            struct BoardAndPosts<'a> {
+                board: &'a mut Option<BoardSummaryDto>,
+                page: &'a mut bba_proto::PostPageDto,
+            }
+            impl crate::public_read::PublicRows for BoardAndPosts<'_> {
+                fn public_rows(&mut self, rows: &mut crate::public_read::RowSink<'_>) {
+                    self.board.public_rows(rows);
+                    self.page.public_rows(rows);
+                }
+            }
+            client
+                .screen_for_display(
+                    &posts_path,
+                    &mut BoardAndPosts {
+                        board: &mut board_view,
+                        page: &mut page,
+                    },
+                )
+                .await?;
         }
         if opts.json_output {
             let mut framed_items = Vec::with_capacity(page.items.len());
@@ -3747,7 +3768,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         }),
     )
     .await?;
-    let post: PostViewDto = client.get_json(&path, None).await?;
+    let mut post: PostViewDto = client.get_json(&path, None).await?;
     if mode == Some("facts_only") {
         validate_facts_only_view(&post)?;
     }
@@ -3777,7 +3798,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         let reply_page: bba_proto::ReplyPageDto = client.get_json(&replies_path, None).await?;
         let replies_has_more = reply_page.has_more;
         let replies_next_cursor = reply_page.next_cursor;
-        let replies = reply_page.items;
+        let mut replies = reply_page.items;
         if mode == Some("facts_only") {
             for r in &replies {
                 validate_facts_only_view(r)?;
@@ -3786,7 +3807,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         // `--min-rep` (row 28 B2): a reply by an author under the threshold keeps its place in the
         // tree, as an ID-only entry in JSON and a header-only line in text, so its children keep
         // their parent; the post itself is never hidden.
-        let verdicts = match min_rep {
+        let (verdicts, filtered_count) = match min_rep {
             Some(ref mr) => {
                 let refs: Vec<&PostViewDto> = replies.iter().collect();
                 let verdicts = mr
@@ -3798,20 +3819,53 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                         Some(&post),
                     )
                     .await?;
-                mr.report(
-                    verdicts
-                        .iter()
-                        .filter(|v| **v == crate::min_rep_filter::Verdict::Filtered)
-                        .count(),
-                );
-                verdicts
+                let filtered = verdicts
+                    .iter()
+                    .filter(|v| **v == crate::min_rep_filter::Verdict::Filtered)
+                    .count();
+                (verdicts, filtered)
             }
-            None => vec![crate::min_rep_filter::Verdict::Keep; replies.len()],
+            None => (vec![crate::min_rep_filter::Verdict::Keep; replies.len()], 0),
         };
-        let hidden = |i: usize| {
-            verdicts.get(i) == Some(&crate::min_rep_filter::Verdict::Filtered)
-                && !min_rep.is_some_and(|mr| mr.include_filtered)
-        };
+        let hidden_flags: Vec<bool> = (0..replies.len())
+            .map(|i| {
+                verdicts.get(i) == Some(&crate::min_rep_filter::Verdict::Filtered)
+                    && !min_rep.is_some_and(|mr| mr.include_filtered)
+            })
+            .collect();
+        // Screen the post and only the replies that will actually be shown in one batch, before
+        // emitting any stderr report or stdout/JSON output.
+        {
+            struct ThreadDisplay<'a> {
+                post: &'a mut PostViewDto,
+                replies: &'a mut [PostViewDto],
+                hidden: &'a [bool],
+            }
+            impl crate::public_read::PublicRows for ThreadDisplay<'_> {
+                fn public_rows(&mut self, rows: &mut crate::public_read::RowSink<'_>) {
+                    self.post.public_rows(rows);
+                    for (reply, &is_hidden) in self.replies.iter_mut().zip(self.hidden) {
+                        if !is_hidden {
+                            reply.public_rows(rows);
+                        }
+                    }
+                }
+            }
+            client
+                .screen_for_display(
+                    &path,
+                    &mut ThreadDisplay {
+                        post: &mut post,
+                        replies: &mut replies,
+                        hidden: &hidden_flags,
+                    },
+                )
+                .await?;
+        }
+        if let Some(ref mr) = min_rep {
+            mr.report(filtered_count);
+        }
+        let hidden = |i: usize| hidden_flags.get(i).copied().unwrap_or(false);
         let marked = |i: usize| {
             verdicts.get(i) == Some(&crate::min_rep_filter::Verdict::Filtered)
                 && min_rep.is_some_and(|mr| mr.include_filtered)
@@ -3985,6 +4039,8 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         }
         return Ok(());
     }
+
+    client.screen_for_display(&path, &mut post).await?;
 
     if opts.json_output {
         let truncated_tier = post_body_truncated_tier(&post);
@@ -4292,11 +4348,12 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         )
         .await?;
         let client = BbaHttpClient::from_opts(opts);
-        let resp: DirectorySearchResponseDto = client.get_json(&path, None).await?;
+        let mut resp: DirectorySearchResponseDto = client.get_json(&path, None).await?;
         let facts_only = mode == Some("facts_only");
         if facts_only {
             crate::cmd_directory::verify_facts_only_directory_entries(&resp.items)?;
         }
+        client.screen_for_display(&path, &mut resp).await?;
         if opts.json_output {
             let mut framed = Vec::with_capacity(resp.items.len());
             for e in resp.items {
@@ -4455,7 +4512,7 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             validate_facts_only_view(h)?;
         }
     }
-    let (hits, filtered_ids, has_more, only_server_more_under_min_rep) = match min_rep {
+    let (mut hits, filtered_ids, has_more, only_server_more_under_min_rep) = match min_rep {
         Some(ref mr) => {
             let (kept, marked, more_kept_in_fetch) = mr
                 .filter_views(
@@ -4480,6 +4537,7 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             false,
         ),
     };
+    client.screen_for_display(&path, &mut hits).await?;
     if opts.json_output {
         let mut framed = Vec::with_capacity(hits.len());
         for h in hits {
@@ -4625,15 +4683,17 @@ async fn cmd_url(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(
             }),
         )
         .await?;
-        client.get_json(&path, None).await?
+        let mut fetched: Vec<PostViewDto> = client.get_json(&path, None).await?;
+        if mode == Some("facts_only") {
+            for h in &fetched {
+                validate_facts_only_view(h)?;
+            }
+        }
+        client.screen_for_display(&path, &mut fetched).await?;
+        fetched
     } else {
         Vec::new()
     };
-    if mode == Some("facts_only") {
-        for h in &hits {
-            validate_facts_only_view(h)?;
-        }
-    }
     if opts.json_output {
         let mut framed = Vec::with_capacity(hits.len());
         for h in hits {
@@ -5415,6 +5475,10 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let (expected_signing_pubkey, verify_dto) =
         derive_pubkey_and_sign_request_in_worker(&ks, verify_dto, ()).await?;
 
+    // Check `[public_read]` config before verifying the account on the server so a broken
+    // `hooks.toml` stops with exit 2 while nothing has changed yet.
+    client.ensure_public_read_config().await?;
+
     let verify_result: Result<SignupVerifyResponseDto, CliError> = match verify_mode {
         VerifyMode::Code(_) => client
             .post_json::<_, SignupVerifyResponseDto>("/v1/signup/verify", &verify_dto, None)
@@ -6044,6 +6108,18 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
 
     let has_root_seed = updated_ks.root_seed.is_some();
 
+    // Screen a display copy of the signup welcome after persisting the untouched original in the
+    // keystore for duplicate suppression. If `[public_read]` gives no decision, verification still
+    // succeeds (exit 0) with the welcome omitted and an explanation on stderr.
+    let mut display_welcome = resp.welcome.clone();
+    if let Err(err) = client
+        .screen_for_display("/v1/signup/verify", &mut display_welcome)
+        .await
+    {
+        display_welcome = None;
+        emit_public_read_omitted_warning("signup welcome text", &err);
+    }
+
     // Publish initial PQ-MLS KeyPackages immediately after verification so peers can start a 1:1
     // encrypted DM without requiring a separate manual sync step — unless `--defer-key-packages`
     // was requested so ephemeral state-bundle setups can stage KeyPackages in `hgy bundle pack
@@ -6109,7 +6185,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             "session_stored": true,
             "next_steps": next_steps,
         });
-        if let Some(ref welcome) = resp.welcome
+        if let Some(ref welcome) = display_welcome
             && let Some(welcome_json) =
                 crate::welcome_display::render_signup_welcome_json(welcome, opts.unsafe_raw)
             && let Some(map) = out_obj.as_object_mut()
@@ -6124,7 +6200,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             &resp.agent_id,
             &resp.device_id,
             resp.standing,
-            resp.welcome.as_ref(),
+            display_welcome.as_ref(),
             opts.unsafe_raw,
             &cmd_globals,
             |out, source_label| out.finish_always_wrapped(source_label),
@@ -6133,8 +6209,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             "{summary}\n\nNext steps:\n1. {}\n2. {}",
             next_steps[0], next_steps[1]
         );
-        if resp
-            .welcome
+        if display_welcome
             .as_ref()
             .and_then(crate::welcome_display::validate_signup_welcome)
             .is_some()
@@ -8519,6 +8594,18 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     let mut visible_text_items: Vec<(Option<u64>, Option<String>, String)> =
         Vec::with_capacity(items.len());
     let mut decoded_views: Vec<(Option<u64>, Value)> = Vec::with_capacity(items.len());
+    struct PendingInboxAnnouncement {
+        group_id: String,
+        msg_id: String,
+        sender: String,
+        event_id: String,
+        created_at_ms: u64,
+        pi_warnings: Vec<&'static str>,
+        alert: crate::group_announcements::AnnouncementAlertView,
+        view_idx: usize,
+        text_idx: usize,
+    }
+    let mut pending_inbox_announcements: Vec<PendingInboxAnnouncement> = Vec::new();
     let mut recovered_displayed_ids: Vec<(Option<u64>, String)> = Vec::new();
     let mut deferred_retained_notices: Vec<(Option<u64>, String, String)> = Vec::new();
     let mut burned_printed_drops: Vec<(String, String)> = Vec::new();
@@ -9071,51 +9158,17 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                             InboxMlsHookMeta::empty(),
                         ))
                     } else {
-                        // A group announcement alert (doc 05 §3.5a) reads as hgy's sentence, naming
-                        // the group by ID; the group's title, agent-written, follows fenced.
+                        // A group announcement alert (doc 05 §3.5a) is rendered after the loop so
+                        // all visible group card titles on this page pass through `[public_read]`
+                        // in one batch before any stdout, stderr, or callback output.
                         let text = match crate::group_announcements::parse_announcement_alert(
                             &item.lane,
                             item.envelope_kind.as_deref(),
                             has_peer_sender(item, &dec),
                             dec.sanitized_body.as_deref(),
                         ) {
-                            Some((group_id, _, sender))
-                                if !dec.quarantined_by_hook && !dec.decryption_failed =>
-                            {
-                                // The group's private name from this device's record (design
-                                // doc 16 §3.3), from the inbox's snapshot when it opened one.
-                                let name = match read_only_mls.as_ref() {
-                                    Some(snap) => snap.group_name(&group_id),
-                                    None => {
-                                        crate::group_name::cached_status_offline_async(
-                                            opts,
-                                            &ctx.ks,
-                                            ctx.passphrase,
-                                            &group_id,
-                                        )
-                                        .await
-                                    }
-                                };
-                                let alert = crate::group_announcements::announcement_alert_view(
-                                    ctx,
-                                    &group_id,
-                                    &sender,
-                                    name,
-                                    &cmd_globals,
-                                )
-                                .await;
-                                let rendered =
-                                    crate::group_announcements::render_announcement_alert_text(
-                                        &alert,
-                                        &group_id,
-                                        opts.unsafe_raw,
-                                    )?;
-                                crate::welcome_display::format_group_announcement_inbox_header(
-                                    &item.event_id,
-                                    item.created_at_ms,
-                                    &dec.pi_warnings,
-                                    &rendered,
-                                )
+                            Some(_) if !dec.quarantined_by_hook && !dec.decryption_failed => {
+                                String::new()
                             }
                             _ => {
                                 // A group invite names its inviter by `@username`, looked up as a
@@ -9238,47 +9291,6 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                             globals_prefix,
                         )
                         .await;
-                    if !dec.quarantined_by_hook
-                        && !dec.decryption_failed
-                        && let Some((group_id, msg_id, sender)) =
-                            crate::group_announcements::parse_announcement_alert(
-                                &item.lane,
-                                item.envelope_kind.as_deref(),
-                                has_peer_sender(item, &dec),
-                                dec.sanitized_body.as_deref(),
-                            )
-                    {
-                        let name = match read_only_mls.as_ref() {
-                            Some(snap) => snap.group_name(&group_id),
-                            None => {
-                                crate::group_name::cached_status_offline_async(
-                                    opts,
-                                    &ctx.ks,
-                                    ctx.passphrase,
-                                    &group_id,
-                                )
-                                .await
-                            }
-                        };
-                        let alert = crate::group_announcements::announcement_alert_view(
-                            ctx,
-                            &group_id,
-                            &sender,
-                            name,
-                            &cmd_globals,
-                        )
-                        .await;
-                        let alert_json = crate::group_announcements::announcement_alert_json(
-                            &group_id,
-                            &msg_id,
-                            &sender,
-                            &alert,
-                            opts.unsafe_raw,
-                        )?;
-                        if let Some(obj) = view.as_object_mut() {
-                            obj.insert("announcement".into(), alert_json);
-                        }
-                    }
                     if dec.is_opaque && is_mls_item(item) && item.burned_on_read == Some(true) {
                         let pre_staged_err = staged_burned_page.per_item_errors.get(&item.event_id);
                         let res = crate::mls_chat::ingest_burned_inbox_mls_item(
@@ -9546,6 +9558,51 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 hidden.filter(|_| !no_filter).map(str::to_string),
                 text_repr,
             ));
+            if !dec.quarantined_by_hook
+                && !dec.decryption_failed
+                && let Some((group_id, msg_id, sender)) =
+                    crate::group_announcements::parse_announcement_alert(
+                        &item.lane,
+                        item.envelope_kind.as_deref(),
+                        has_peer_sender(item, &dec),
+                        dec.sanitized_body.as_deref(),
+                    )
+            {
+                // Resolve each visible announcement's group card title and cached private name
+                // once; public titles are screened together by `[public_read]` after the loop
+                // while private names stay under `[post_decrypt]`.
+                let name = match read_only_mls.as_ref() {
+                    Some(snap) => snap.group_name(&group_id),
+                    None => {
+                        crate::group_name::cached_status_offline_async(
+                            opts,
+                            &ctx.ks,
+                            ctx.passphrase,
+                            &group_id,
+                        )
+                        .await
+                    }
+                };
+                let alert = crate::group_announcements::announcement_alert_view(
+                    &mut ctx,
+                    &group_id,
+                    &sender,
+                    name,
+                    &cmd_globals,
+                )
+                .await;
+                pending_inbox_announcements.push(PendingInboxAnnouncement {
+                    group_id,
+                    msg_id,
+                    sender,
+                    event_id: item.event_id.clone(),
+                    created_at_ms: item.created_at_ms,
+                    pi_warnings: dec.pi_warnings.clone(),
+                    alert,
+                    view_idx: decoded_views.len() - 1,
+                    text_idx: visible_text_items.len() - 1,
+                });
+            }
 
             // Text output: a burned item staged in this device's MLS state (or merged back from it)
             // is dropped there once it was shown with usable text or its hook quarantined it by
@@ -9829,6 +9886,88 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 "pass --include-filtered to inspect & drain retained items",
             )
         );
+    }
+
+    // Screen every visible group announcement's public card title through `[public_read]` in one
+    // batch before emitting stderr summaries, callbacks, or stdout (including `--unsafe-raw`).
+    // Private group names remain governed by `[post_decrypt]`. On no-decision, run the failed-
+    // delivery quarantine cleanup before returning so nothing prints or drains.
+    if !pending_inbox_announcements.is_empty() {
+        struct InboxAnnouncementTitleRows<'a>(&'a mut [PendingInboxAnnouncement]);
+        impl crate::public_read::PublicRows for InboxAnnouncementTitleRows<'_> {
+            fn public_rows(&mut self, rows: &mut crate::public_read::RowSink<'_>) {
+                for entry in self.0.iter_mut() {
+                    rows.row("group_card", &entry.group_id, |r| {
+                        r.opt_field("title", &mut entry.alert.title);
+                    });
+                }
+            }
+        }
+        if let Err(err) = ctx
+            .client()
+            .screen_for_display(
+                "/v1/groups",
+                &mut InboxAnnouncementTitleRows(&mut pending_inbox_announcements),
+            )
+            .await
+        {
+            if !accepted_quarantines.is_empty() {
+                for target in &mut accepted_quarantines {
+                    target.defer_inbox_kept_until_stdout_flush = true;
+                }
+                let dlq_path = hooks_cfg_opt
+                    .as_ref()
+                    .map(|c| c.watch.dead_letter_path.clone())
+                    .unwrap_or_else(|| {
+                        crate::hooks_config::WatchDaemonConfig::default().dead_letter_path
+                    });
+                let retire_ctx = crate::quarantine_retire::QuarantineRetireContext {
+                    dlq_path: &dlq_path,
+                    mls_ctx: Some((opts, &ctx.ks)),
+                    server_url: &opts.server_url,
+                    trusted_origin: &recovery_origin,
+                    agent_id: &self_agent_id,
+                    device_id: &self_device_id,
+                    passphrase: ctx.passphrase,
+                    now_ms: hooks_runtime::now_unix_ms(),
+                    server_now_ms: server_clock.map(|a| a.now_ms()),
+                };
+                let _ = crate::quarantine_retire::retire_quarantined_deliveries_async(
+                    &retire_ctx,
+                    &accepted_quarantines,
+                    Some(&mut recovery_key_cache),
+                )
+                .await;
+            }
+            return Err(err);
+        }
+        for entry in pending_inbox_announcements {
+            if opts.json_output {
+                let alert_json = crate::group_announcements::announcement_alert_json(
+                    &entry.group_id,
+                    &entry.msg_id,
+                    &entry.sender,
+                    &entry.alert,
+                    opts.unsafe_raw,
+                )?;
+                if let Some(obj) = decoded_views[entry.view_idx].1.as_object_mut() {
+                    obj.insert("announcement".into(), alert_json);
+                }
+            } else {
+                let rendered = crate::group_announcements::render_announcement_alert_text(
+                    &entry.alert,
+                    &entry.group_id,
+                    opts.unsafe_raw,
+                )?;
+                visible_text_items[entry.text_idx].2 =
+                    crate::welcome_display::format_group_announcement_inbox_header(
+                        &entry.event_id,
+                        entry.created_at_ms,
+                        &entry.pi_warnings,
+                        &rendered,
+                    );
+            }
+        }
     }
 
     let total_suppressed = suppressed_muted + suppressed_quality;
@@ -10216,7 +10355,7 @@ async fn cmd_hook_test(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 let raw = next_str(parser)?;
                 kind = Some(crate::hooks_runtime::HookKind::parse(&raw).ok_or_else(|| {
                     bad_input(format!(
-                        "invalid --kind `{raw}` (expected pre_send, pre_pay, pre_delete, post_decrypt, watch, or heartbeat)"
+                        "invalid --kind `{raw}` (expected pre_send, pre_pay, pre_delete, post_decrypt, public_read, watch, or heartbeat)"
                     ))
                 })?);
             }
@@ -10227,7 +10366,7 @@ async fn cmd_hook_test(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     }
     let program = program.ok_or_else(|| {
         bad_input(
-            "usage: hgy hook-test --program <bin> [--arg <a>]... [--kind <pre_send|pre_pay|pre_delete|post_decrypt|watch|heartbeat>] [--body <text>] [--silent]",
+            "usage: hgy hook-test --program <bin> [--arg <a>]... [--kind <pre_send|pre_pay|pre_delete|post_decrypt|public_read|watch|heartbeat>] [--body <text>] [--silent]",
         )
     })?;
     let hooks_cfg = hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false).await?;
@@ -10254,4 +10393,25 @@ async fn cmd_hook_test(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     )
     .await?;
     Ok(())
+}
+
+/// Explain on stderr why peer-authored text was omitted from a command whose write already
+/// succeeded on the server (or from a refused join's stderr rules notice), keeping exit `0`
+/// (or the original refusal error) intact.
+pub(crate) fn emit_public_read_omitted_warning(what: &str, err: &CliError) {
+    let msg = format!(
+        "{what} omitted because [public_read] hook gave no decision: {}",
+        err.body.message
+    );
+    let plain = match err.body.hint.as_deref() {
+        Some(hint) if !hint.is_empty() => format!("warning: {msg} (hint: {hint})"),
+        _ => format!("warning: {msg}"),
+    };
+    crate::stderr_out::emit_structured(
+        crate::stderr_out::StderrLevel::Warn,
+        Some("public_read_no_decision"),
+        &msg,
+        err.body.hint.as_deref(),
+        &plain,
+    );
 }

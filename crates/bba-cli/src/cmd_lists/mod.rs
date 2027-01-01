@@ -476,7 +476,7 @@ async fn cmd_list_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         return Err(crate::unexpected_arg_err("social list ls", arg));
     }
     let mut ctx = Ctx::open_async(opts).await?;
-    let resp: NamedListDirectoryResponseDto = ctx.get_json("/v1/social/lists").await?;
+    let resp: NamedListDirectoryResponseDto = ctx.get_json_for_display("/v1/social/lists").await?;
 
     if opts.json_output {
         let mut pi_seen = HashSet::new();
@@ -549,10 +549,11 @@ async fn cmd_list_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     }
 
     let client = BbaHttpClient::from_opts(opts);
-    let (resp, ks): (NamedListViewDto, Option<LocalKeystoreState>) =
+    let (mut resp, ks): (NamedListViewDto, Option<LocalKeystoreState>) =
         optional_authed_get_json(&client, opts, &path).await?;
     if mode == Some("facts_only") {
         validate_list_facts_only(&resp)?;
+        client.screen_for_display(&path, &mut resp).await?;
         if opts.json_output {
             crate::print_json(&resp)?;
         } else {
@@ -562,6 +563,7 @@ async fn cmd_list_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         }
         return Ok(());
     }
+    client.screen_for_display(&path, &mut resp).await?;
 
     if opts.json_output {
         let mut pi_seen = HashSet::new();

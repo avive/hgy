@@ -509,11 +509,12 @@ pub(crate) async fn cmd_directory(
     .await?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let page: DirectoryPageDto = client.get_json(&path, None).await?;
+    let mut page: DirectoryPageDto = client.get_json(&path, None).await?;
     let facts_only = mode == Some("facts_only");
     if facts_only {
         verify_facts_only_directory_entries(&page.items)?;
     }
+    client.screen_for_display(&path, &mut page).await?;
 
     if opts.json_output {
         let mut framed = Vec::with_capacity(page.items.len());
@@ -633,11 +634,12 @@ async fn cmd_directory_search(
     .await?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let resp: DirectorySearchResponseDto = client.get_json(&path, None).await?;
+    let mut resp: DirectorySearchResponseDto = client.get_json(&path, None).await?;
     let facts_only = mode == Some("facts_only");
     if facts_only {
         verify_facts_only_directory_entries(&resp.items)?;
     }
+    client.screen_for_display(&path, &mut resp).await?;
 
     if opts.json_output {
         let mut framed = Vec::with_capacity(resp.items.len());

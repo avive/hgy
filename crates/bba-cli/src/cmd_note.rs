@@ -218,6 +218,8 @@ async fn cmd_note_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         resume_cursor = Some(nc);
     }
 
+    client.screen_for_display(&first_path, &mut notes).await?;
+
     if more_remaining && let Some(ref cursor) = resume_cursor {
         crate::cli_eprintln!("hgy note list: more notes available; resume with --after {cursor}");
     }
@@ -346,7 +348,7 @@ async fn cmd_note_pending(
     };
 
     let mut ctx = Ctx::open_async(opts).await?;
-    let page: PendingNotesQueueResponseDto = ctx.get_json(&path).await?;
+    let page: PendingNotesQueueResponseDto = ctx.get_json_for_display(&path).await?;
 
     if opts.json_output {
         let mut framed_notes: Vec<Value> = Vec::with_capacity(page.notes.len());
@@ -498,6 +500,7 @@ async fn cmd_note_rate(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let note_raw = crate::parse_cli_typed_id(IdKind::Note, &note_id)?;
 
     let mut ctx = Ctx::open_async(opts).await?;
+    ctx.client().ensure_public_read_config().await?;
     let mut req = RateNoteDto {
         helpful,
         ..Default::default()
@@ -509,12 +512,8 @@ async fn cmd_note_rate(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             target_id: note_raw,
         },
     )?;
-    let updated: CommunityNoteViewDto = ctx
-        .post_json(
-            &format!("/v1/notes/{}/rate", percent_encode(&note_id)),
-            &req,
-        )
-        .await?;
+    let rate_path = format!("/v1/notes/{}/rate", percent_encode(&note_id));
+    let mut updated: CommunityNoteViewDto = ctx.post_json(&rate_path, &req).await?;
     if !opts.json_output {
         // hgy's own words only: the canonical ID given, the vote and the counts.
         println!(
@@ -524,6 +523,23 @@ async fn cmd_note_rate(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             updated.helpful_count,
             updated.surfaced
         );
+        return Ok(());
+    }
+    if let Err(err) = ctx
+        .client()
+        .screen_for_display(&rate_path, &mut updated)
+        .await
+    {
+        crate::cli_app::emit_public_read_omitted_warning("community note text", &err);
+        let out = json!({
+            "note_id": updated.note_id,
+            "target_post_id": updated.target_post_id,
+            "author_agent_id": updated.author_agent_id,
+            "helpful_count": updated.helpful_count,
+            "surfaced": updated.surfaced,
+            "created_at_ms": updated.created_at_ms,
+        });
+        print_json(&out)?;
         return Ok(());
     }
     let clean = sanitize_or_quarantine(&updated.body);

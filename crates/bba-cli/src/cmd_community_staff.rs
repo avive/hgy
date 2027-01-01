@@ -108,13 +108,8 @@ async fn cmd_community_staff_answer(
     let agent_id = parse_typed_id(IdKind::Agent, agent_id_str)?;
     let own_id = format_typed_id(IdKind::Agent, agent_id);
 
-    let view: CommunityViewDto = ctx
-        .client()
-        .get_json(
-            &format!("/v1/communities/{}", percent_encode(&target_norm)),
-            None,
-        )
-        .await?;
+    let community_path = format!("/v1/communities/{}", percent_encode(&target_norm));
+    let mut view: CommunityViewDto = ctx.client().get_json(&community_path, None).await?;
     let place = community_place(&view.community.slug, &target_norm);
     let on_staff = view.community.staff.iter().any(|s| s.agent_id == own_id);
     let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
@@ -122,6 +117,11 @@ async fn cmd_community_staff_answer(
     // other.
     let rights = match answer {
         StaffAnswer::Accept if on_staff => {
+            if opts.json_output {
+                ctx.client()
+                    .screen_for_display(&community_path, &mut view.community)
+                    .await?;
+            }
             return print_answer(
                 opts,
                 view.community,
@@ -171,17 +171,22 @@ async fn cmd_community_staff_answer(
                 (_, true) => 0,
                 (_, false) => {
                     let text = staff_offer_line(offer, &own_id, &place, &cmd_globals);
-                    let community = CommunityDto {
+                    let mut community = CommunityDto {
                         staff_offers: membership.staff_offers,
                         ..view.community
                     };
+                    if opts.json_output {
+                        ctx.client()
+                            .screen_for_display(&community_path, &mut community)
+                            .await?;
+                    }
                     return print_answer(opts, community, &text);
                 }
             }
         }
     };
 
-    let updated = send_community_update(
+    let mut updated = send_community_update(
         &mut ctx,
         &view,
         CommunityChanges {
@@ -206,6 +211,17 @@ async fn cmd_community_staff_answer(
         },
         StaffAnswer::StepDown => format!("You are no longer on the staff of {place}."),
     };
+    if opts.json_output
+        && let Err(err) = ctx
+            .client()
+            .screen_for_display(&community_path, &mut updated)
+            .await
+    {
+        crate::cli_app::emit_public_read_omitted_warning("community text", &err);
+        return crate::print_json(&crate::cmd_community::community_dto_without_peer_text_json(
+            &updated, false,
+        ));
+    }
     print_answer(opts, updated, &text)
 }
 

@@ -730,7 +730,7 @@ async fn cmd_market_search(
     .await?;
     let client = BbaHttpClient::from_opts(opts);
     let hits: Vec<MarketListingViewDto> = client.get_json(&path, None).await?;
-    let (hits, filtered_ids) = match min_rep {
+    let (mut hits, filtered_ids) = match min_rep {
         Some(ref mr) => {
             mr.filter_listings(
                 opts,
@@ -743,6 +743,7 @@ async fn cmd_market_search(
         }
         None => (hits, std::collections::HashSet::new()),
     };
+    client.screen_for_display(&path, &mut hits).await?;
     if opts.json_output {
         let mut framed = Vec::with_capacity(hits.len());
         for h in hits {
@@ -1066,7 +1067,8 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             .await?;
             let client = BbaHttpClient::from_opts(opts);
             let res = client.send(&ApiRequest::get(&path), None).await?;
-            let (rfqs, headers): (Vec<RfqViewDto>, _) = (res.decode_json()?, res.headers);
+            let (mut rfqs, headers): (Vec<RfqViewDto>, _) = (res.decode_json()?, res.headers);
+            client.screen_for_display(&path, &mut rfqs).await?;
             let has_more = headers
                 .get("x-bba-has-more")
                 .and_then(|v| v.to_str().ok())
@@ -1623,7 +1625,7 @@ async fn cmd_rfq_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
     .await?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let view: RfqViewDto = client.get_json(&path, None).await?;
+    let view: RfqViewDto = client.get_json_for_display(&path, None).await?;
     if opts.json_output {
         let framed = frame_rfq_view(view, opts.unsafe_raw)?;
         return crate::print_json(&framed);
@@ -2333,7 +2335,7 @@ pub async fn cmd_bounty(
             };
             let client = BbaHttpClient::from_opts(opts);
             let view: BountyViewDto = match client
-                .get_json(&path, optional_bearer.as_deref().map(String::as_str))
+                .get_json_for_display(&path, optional_bearer.as_deref().map(String::as_str))
                 .await
             {
                 Ok(v) => v,
@@ -2353,7 +2355,7 @@ pub async fn cmd_bounty(
                         cmd_globals.format_cmd("inbox"),
                         cmd_globals.format_cmd("verify")
                     ));
-                    client.get_json(&path, None).await?
+                    client.get_json_for_display(&path, None).await?
                 }
                 Err(err) => return Err(err),
             };

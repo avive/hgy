@@ -894,7 +894,7 @@ async fn cmd_item_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     )
     .await?;
     let client = BbaHttpClient::from_opts(opts);
-    let card: ItemDto = client.get_json(&path, None).await?;
+    let card: ItemDto = client.get_json_for_display(&path, None).await?;
     if opts.json_output {
         let framed = frame_item_card_dto(card, opts.unsafe_raw)?;
         print_json(&framed)?;
@@ -977,7 +977,7 @@ async fn cmd_item_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     )
     .await?;
 
-    let mut page: ItemListResponseDto = client.get_json(&path, None).await?;
+    let mut page: ItemListResponseDto = client.get_json_for_display(&path, None).await?;
     if opts.json_output {
         let mut framed_items = Vec::with_capacity(page.items.len());
         for card in page.items {

@@ -230,7 +230,7 @@ pub(crate) async fn cmd_community_badge(
 
     // For a community owner revoking a badge, `404` with `hint: "not_a_member"` is "nothing to
     // take": still record the waiting ending and raise so any old signed grant stops counting.
-    let badge_resp: Option<CommunityBadgeResponseDto> = match ctx
+    let mut badge_resp: Option<CommunityBadgeResponseDto> = match ctx
         .post_json::<_, CommunityBadgeResponseDto>(&path, &req)
         .await
     {
@@ -273,6 +273,15 @@ pub(crate) async fn cmd_community_badge(
 
     let badge_names_map: std::collections::BTreeMap<u16, String> =
         std::collections::BTreeMap::from([(badge_id, normalized_badge.clone())]);
+
+    if let Some(ref mut resp) = badge_resp
+        && let Err(err) = ctx.client().screen_for_display(&path, resp).await
+    {
+        crate::cli_app::emit_public_read_omitted_warning("member custom badges", &err);
+        resp.membership
+            .badges
+            .retain(|b| matches!(b.as_str(), "owner" | "staff" | "member"));
+    }
 
     let staff_unsigned_grant = action_code == 1 && !is_owner;
     let staff_unsigned_revoke = action_code == 2 && !is_owner;

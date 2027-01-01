@@ -435,6 +435,7 @@ pub(crate) async fn cmd_social_quotes(
         for item in &resp.items {
             validate_facts_only_view(item)?;
         }
+        client.screen_for_display(&path, &mut resp).await?;
         if opts.json_output {
             crate::print_json(&resp)?;
         } else {
@@ -455,6 +456,7 @@ pub(crate) async fn cmd_social_quotes(
         }
         return Ok(());
     }
+    client.screen_for_display(&path, &mut resp).await?;
 
     if opts.json_output {
         let mut pi_seen = HashSet::new();

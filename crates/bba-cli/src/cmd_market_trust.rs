@@ -407,6 +407,7 @@ pub(crate) async fn cmd_market_ratings(
                 return Err(fail());
             }
         }
+        client.screen_for_display(&path, &mut resp).await?;
         if opts.json_output {
             print_json(&resp)?;
             return Ok(());
@@ -425,6 +426,7 @@ pub(crate) async fn cmd_market_ratings(
         }
         return out.print_always_wrapped(&format!("market:ratings:{}", resp.agent_id));
     }
+    client.screen_for_display(&path, &mut resp).await?;
 
     if opts.json_output {
         let mut pi_warnings: Vec<String> = Vec::new();
@@ -696,7 +698,7 @@ async fn fetch_market_listing_with_source(
             ks.ensure_trusted_origin(&opts.server_url)
                 .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             match client
-                .authed_get_json(&path, &mut ks, &opts.keystore_path, pass.as_bytes())
+                .authed_get_json_for_display(&path, &mut ks, &opts.keystore_path, pass.as_bytes())
                 .await
             {
                 Ok(v) => return Ok(v),
@@ -706,21 +708,25 @@ async fn fetch_market_listing_with_source(
                         ErrorCode::SessionExpired | ErrorCode::Unauthorized
                     ) =>
                 {
+                    let v = client
+                        .get_json_for_display::<MarketListingViewDto>(&path, None)
+                        .await
+                        .map_err(|e| attach_not_found_hint(e, true))?;
                     crate::cli_eprintln!(
                         "Warning: device authentication for {} was rejected; falling back to anonymous public read (listings hidden under review require authentication).",
                         opts.server_url
                     );
-                    return client
-                        .get_json::<MarketListingViewDto>(&path, None)
-                        .await
-                        .map_err(|e| attach_not_found_hint(e, true));
+                    return Ok(v);
                 }
                 Err(err) => return Err(err),
             }
         }
     }
 
-    match client.get_json::<MarketListingViewDto>(&path, None).await {
+    match client
+        .get_json_for_display::<MarketListingViewDto>(&path, None)
+        .await
+    {
         Ok(v) => Ok(v),
         Err(err) if ks_exists && err.body.code == ErrorCode::NotFound => {
             // Anonymous read returned 404 while a keystore exists on disk: silently check the OS
@@ -733,7 +739,12 @@ async fn fetch_market_listing_with_source(
                     ks.ensure_trusted_origin(&opts.server_url)
                         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
                     match client
-                        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass.as_bytes())
+                        .authed_get_json_for_display(
+                            &path,
+                            &mut ks,
+                            &opts.keystore_path,
+                            pass.as_bytes(),
+                        )
                         .await
                     {
                         Ok(v) => return Ok(v),
@@ -829,7 +840,7 @@ pub(crate) async fn cmd_market_review_queue(
     }
 
     let mut ctx = Ctx::open_async(opts).await?;
-    let hits: Vec<MarketListingViewDto> = ctx.get_json(&path).await?;
+    let hits: Vec<MarketListingViewDto> = ctx.get_json_for_display(&path).await?;
     if opts.json_output {
         let mut framed = Vec::with_capacity(hits.len());
         for h in hits {

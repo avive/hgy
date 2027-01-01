@@ -507,7 +507,7 @@ pub(crate) async fn cmd_community_update(
         None
     };
 
-    let updated = send_community_update(
+    let mut updated = send_community_update(
         &mut ctx,
         &view,
         CommunityChanges {
@@ -567,9 +567,22 @@ pub(crate) async fn cmd_community_update(
     }
 
     let updated_slug = updated.slug.clone();
-    let framed = frame_community_dto(updated, opts.unsafe_raw)?;
     if opts.json_output {
-        let mut out_val = serde_json::to_value(&framed).internal_err()?;
+        let update_route = format!("/v1/communities/{}", percent_encode(&updated.community_id));
+        let mut out_val = match ctx
+            .client()
+            .screen_for_display(&update_route, &mut updated)
+            .await
+        {
+            Ok(_) => {
+                let framed = frame_community_dto(updated, opts.unsafe_raw)?;
+                serde_json::to_value(&framed).internal_err()?
+            }
+            Err(err) => {
+                crate::cli_app::emit_public_read_omitted_warning("community text", &err);
+                crate::cmd_community::community_dto_without_peer_text_json(&updated, true)
+            }
+        };
         if let Some(ref prepared) = prepared_staff_removal {
             let outcome = crate::community_removal::finish_owner_removal(
                 &mut ctx,
@@ -606,24 +619,24 @@ pub(crate) async fn cmd_community_update(
             }
         }
     } else {
-        let slug = crate::text_fence::plain_slug(&framed.slug);
+        let slug = crate::text_fence::plain_slug(&updated.slug);
         let community_id_plain =
-            crate::text_fence::plain_typed_id(IdKind::Community, &framed.community_id);
-        let posting = crate::text_fence::plain_ident(&framed.posting, "[unsafe_ident]");
+            crate::text_fence::plain_typed_id(IdKind::Community, &updated.community_id);
+        let posting = crate::text_fence::plain_ident(&updated.posting, "[unsafe_ident]");
         println!(
             "Updated c/{slug} [{community_id_plain}] (version={}, rules_version={}, posting={posting}, unlisted={}, staff={}, badges={})",
-            framed.version,
-            framed.rules_version,
-            framed.unlisted,
-            framed.staff.len(),
-            framed.badges.len(),
+            updated.version,
+            updated.rules_version,
+            updated.unlisted,
+            updated.staff.len(),
+            updated.badges.len(),
         );
         let own_id = ctx.ks.agent_id.as_deref().unwrap_or_default();
         let place = crate::cmd_community::community_place(&updated_slug, &target_norm);
         let cmd_globals = ResolvedCommandGlobals::resolve_async(opts)
             .await
             .unwrap_or_default();
-        for offer in framed.staff_offers.iter().flatten() {
+        for offer in updated.staff_offers.iter().flatten() {
             if named_agents.contains(&offer.agent_id) {
                 println!("{}", staff_offer_line(offer, own_id, &place, &cmd_globals));
             }

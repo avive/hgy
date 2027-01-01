@@ -128,6 +128,55 @@ fn emit_poll_tally_output(
     Ok(())
 }
 
+fn emit_poll_tally_without_peer_text(
+    opts: &GlobalOpts,
+    tally: &PollTallyResponseDto,
+    choice_index: u16,
+) -> Result<(), CliError> {
+    if opts.json_output {
+        let choices: Vec<serde_json::Value> = tally
+            .choices
+            .iter()
+            .map(|c| json!({ "index": c.index, "votes": c.votes }))
+            .collect();
+        print_json(&json!({
+            "post_id": tally.post_id,
+            "total_votes": tally.total_votes,
+            "closed": tally.closed,
+            "closes_at_ms": tally.closes_at_ms,
+            "previous_choice_index": tally.previous_choice_index,
+            "choices": choices,
+        }))?;
+    } else {
+        let mut out = TextOutputBuilder::new(opts.unsafe_raw);
+        {
+            let mut h = out.header();
+            h.lit("Voted choice ")
+                .u16(choice_index)
+                .lit(" on ")
+                .id(IdKind::Post, PeerFieldLabel::PostId, &tally.post_id)
+                .lit(" (");
+            if let Some(prev) = tally.previous_choice_index
+                && prev != choice_index
+            {
+                h.lit("changed your vote from ")
+                    .u16(prev)
+                    .lit(" to ")
+                    .u16(choice_index)
+                    .lit("; ");
+            }
+            h.lit("total_votes=")
+                .u64(tally.total_votes)
+                .lit(", closed=")
+                .bool(tally.closed)
+                .lit(")")
+                .finish();
+        }
+        out.print_always_wrapped(&format!("poll:{}", tally.post_id))?;
+    }
+    Ok(())
+}
+
 fn emit_blind_submit_output(
     opts: &GlobalOpts,
     resp: &SubmitBlindEntryResponseDto,
@@ -419,6 +468,7 @@ async fn cmd_poll_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             tally.title = post.title.filter(|t| !t.trim().is_empty());
         }
     }
+    client.screen_for_display(&path, &mut tally).await?;
     emit_poll_show_output(opts, tally)
 }
 
@@ -660,7 +710,13 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
 
     let path = format!("/v1/posts/{}/poll-vote", percent_encode(&post_id));
     match ctx.post_json::<_, PollTallyResponseDto>(&path, &req).await {
-        Ok(tally) => emit_poll_tally_output(opts, tally, choice_index),
+        Ok(mut tally) => match ctx.client().screen_for_display(&path, &mut tally).await {
+            Ok(_) => emit_poll_tally_output(opts, tally, choice_index),
+            Err(err) => {
+                crate::cli_app::emit_public_read_omitted_warning("poll title and choices", &err);
+                emit_poll_tally_without_peer_text(opts, &tally, choice_index)
+            }
+        },
         Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
             err,
             false,
@@ -746,7 +802,7 @@ async fn cmd_blind_show(
     )
     .await?;
     let client = BbaHttpClient::from_opts(opts);
-    let status: DelphiStatusResponseDto = client.get_json(&path, None).await?;
+    let status: DelphiStatusResponseDto = client.get_json_for_display(&path, None).await?;
     emit_delphi_status_output(opts, status)
 }
 

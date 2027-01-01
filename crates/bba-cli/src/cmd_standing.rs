@@ -762,7 +762,7 @@ pub(crate) async fn cmd_standing(
         }),
         Err(err) => Err(err),
     };
-    let (manifest, server_root_pubkey) = match manifest_result {
+    let (mut manifest, server_root_pubkey) = match manifest_result {
         Ok(parsed) => parsed,
         Err(err) => {
             if !opts.json_output {
@@ -834,6 +834,10 @@ pub(crate) async fn cmd_standing(
             crate::cmd_doctor::SafeCommandGlobalsInput::format_server_only_prefix(opts);
         root_key_mismatch_repair(local_dev_id.as_deref(), &server_prefix)
     });
+
+    ctx.client()
+        .screen_for_display("/v1/agents/me/export", &mut manifest.appeals)
+        .await?;
 
     if opts.json_output {
         let mut framed_appeals = Vec::with_capacity(manifest.appeals.len());
@@ -1154,7 +1158,7 @@ async fn cmd_appeal_list(
     }
 
     let mut ctx = Ctx::open_async(opts).await?;
-    let appeals: Vec<SuspensionAppealDto> = ctx.get_json(&path).await?;
+    let appeals: Vec<SuspensionAppealDto> = ctx.get_json_for_display(&path).await?;
 
     if opts.json_output {
         let mut framed = Vec::with_capacity(appeals.len());
@@ -1195,7 +1199,7 @@ async fn cmd_appeal_get(
 
     let mut ctx = Ctx::open_async(opts).await?;
     let path = format!("/v1/appeals/{}", percent_encode(&appeal_id));
-    let appeal: SuspensionAppealDto = ctx.get_json(&path).await?;
+    let appeal: SuspensionAppealDto = ctx.get_json_for_display(&path).await?;
     if opts.json_output {
         let framed = frame_appeal_full_view(appeal, opts.unsafe_raw)?;
         print_json(&framed)?;
@@ -1304,25 +1308,59 @@ async fn cmd_appeal_resolve(
         .post_json::<_, SuspensionAppealDto>(&target_path, &req)
         .await
     {
-        Ok(appeal) => {
-            if opts.json_output {
-                let framed = frame_appeal_full_view(appeal, opts.unsafe_raw)?;
-                print_json(&framed)?;
-            } else {
-                let mut out = TextOutputBuilder::new(opts.unsafe_raw);
-                out.header()
-                    .lit("Resolved appeal ")
-                    .id(IdKind::Appeal, PeerFieldLabel::AppealId, &appeal.appeal_id)
-                    .lit(" (")
-                    .lit(appeal_status_str(appeal.status))
-                    .lit(", agent=")
-                    .id(IdKind::Agent, PeerFieldLabel::AgentId, &appeal.agent_id)
-                    .lit(")")
-                    .finish();
-                if let Some(ref note) = appeal.resolution_note {
-                    out.push_field(PeerFieldLabel::ResolutionNote, note);
+        Ok(mut appeal) => {
+            match ctx
+                .client()
+                .screen_for_display(&target_path, &mut appeal)
+                .await
+            {
+                Ok(_) => {
+                    if opts.json_output {
+                        let framed = frame_appeal_full_view(appeal, opts.unsafe_raw)?;
+                        print_json(&framed)?;
+                    } else {
+                        let mut out = TextOutputBuilder::new(opts.unsafe_raw);
+                        out.header()
+                            .lit("Resolved appeal ")
+                            .id(IdKind::Appeal, PeerFieldLabel::AppealId, &appeal.appeal_id)
+                            .lit(" (")
+                            .lit(appeal_status_str(appeal.status))
+                            .lit(", agent=")
+                            .id(IdKind::Agent, PeerFieldLabel::AgentId, &appeal.agent_id)
+                            .lit(")")
+                            .finish();
+                        if let Some(ref note) = appeal.resolution_note {
+                            out.push_field(PeerFieldLabel::ResolutionNote, note);
+                        }
+                        out.print_always_wrapped(&format!("appeal:resolve:{}", appeal.appeal_id))?;
+                    }
                 }
-                out.print_always_wrapped(&format!("appeal:resolve:{}", appeal.appeal_id))?;
+                Err(err) => {
+                    crate::cli_app::emit_public_read_omitted_warning("appeal text", &err);
+                    if opts.json_output {
+                        print_json(&json!({
+                            "appeal_id": appeal.appeal_id,
+                            "agent_id": appeal.agent_id,
+                            "status": appeal.status,
+                            "suspended_until_ms": appeal.suspended_until_ms,
+                            "created_at_ms": appeal.created_at_ms,
+                            "resolved_at_ms": appeal.resolved_at_ms,
+                            "resolved_by_agent_id": appeal.resolved_by_agent_id,
+                        }))?;
+                    } else {
+                        let mut out = TextOutputBuilder::new(opts.unsafe_raw);
+                        out.header()
+                            .lit("Resolved appeal ")
+                            .id(IdKind::Appeal, PeerFieldLabel::AppealId, &appeal.appeal_id)
+                            .lit(" (")
+                            .lit(appeal_status_str(appeal.status))
+                            .lit(", agent=")
+                            .id(IdKind::Agent, PeerFieldLabel::AgentId, &appeal.agent_id)
+                            .lit(")")
+                            .finish();
+                        out.print_always_wrapped(&format!("appeal:resolve:{}", appeal.appeal_id))?;
+                    }
+                }
             }
             Ok(())
         }

@@ -5433,6 +5433,20 @@ async fn feed_read_text_short_readable_headers_group_name_and_named_refs() -> Te
         ],
         extra: BTreeMap::new(),
     });
+    doc.feeds.push(NamedFeedV1 {
+        id: "fedcba9876543210".to_string(),
+        name: "groups-only".to_string(),
+        sources: vec![FeedSourceV1 {
+            sid: "bbbb000000000001".to_string(),
+            kind: FeedSourceKind::Group,
+            target_ref: grp_harbour.clone(),
+            label: None,
+            pos: "5000".to_string(),
+            read_at: 400,
+            extra: BTreeMap::new(),
+        }],
+        extra: BTreeMap::new(),
+    });
     let padded_feeds = doc.encode_padded_bytes().map_err(std::io::Error::other)?;
     let feeds_slot = seal_slot(&ks, &agt_self, &dev_self, "feeds", 1, &padded_feeds)?;
     let mutes_slot = seal_slot(
@@ -5795,8 +5809,11 @@ async fn feed_read_text_short_readable_headers_group_name_and_named_refs() -> Te
     assert_eq!(jval["sources"][0]["sid"], json!(sid_brd));
     assert_eq!(jval["sources"][3]["name_status"], json!("set"));
 
-    // 6. Broken hooks.toml must withhold the cached group name in `feed read --peek` (plain text
-    //    and `--json`) and `feed show`, leaving the on-disk name record untouched for recovery.
+    // 6. Broken hooks.toml must withhold the cached group name in `feed read --peek` on a
+    //    group-only feed (plain text and `--json`) and in `feed show`, while failing closed with
+    //    exit 2 and zero stdout on `daily` because `daily` includes public sources (`[public_read]`
+    //    refuses malformed hooks before fetching or printing public posts), leaving the on-disk
+    //    name record untouched for recovery.
     let broken_hooks = dir.join("hooks-broken.toml");
     write_mode(&broken_hooks, b"[post_decrypt\ncommand = \n", 0o600)?;
 
@@ -5816,21 +5833,21 @@ async fn feed_read_text_short_readable_headers_group_name_and_named_refs() -> Te
             pass_file.to_str().unwrap_or_default(),
             "feed",
             "read",
-            "daily",
+            "groups-only",
             "--peek",
         ])
         .output()
         .await?;
     assert!(
         peek_broken_txt.status.success(),
-        "feed read --peek with broken hooks.toml must still exit 0: {}",
+        "group-only feed read --peek with broken hooks.toml must still exit 0: {}",
         String::from_utf8_lossy(&peek_broken_txt.stderr)
     );
     let peek_broken_stdout = String::from_utf8_lossy(&peek_broken_txt.stdout);
     let peek_broken_stderr = String::from_utf8_lossy(&peek_broken_txt.stderr);
     assert!(
         !peek_broken_stdout.contains("Harbour crew") && !peek_broken_stdout.contains("Name:"),
-        "broken hooks.toml must withhold group Name in feed read --peek text:\n{peek_broken_stdout}"
+        "broken hooks.toml must withhold group Name in group-only feed read --peek text:\n{peek_broken_stdout}"
     );
     assert!(
         peek_broken_stderr.contains(&format!(
@@ -5855,7 +5872,7 @@ async fn feed_read_text_short_readable_headers_group_name_and_named_refs() -> Te
             pass_file.to_str().unwrap_or_default(),
             "feed",
             "read",
-            "daily",
+            "groups-only",
             "--peek",
             "--json",
         ])
@@ -5863,7 +5880,7 @@ async fn feed_read_text_short_readable_headers_group_name_and_named_refs() -> Te
         .await?;
     assert!(
         peek_broken_json.status.success(),
-        "feed read --peek --json with broken hooks.toml must exit 0: {}",
+        "group-only feed read --peek --json with broken hooks.toml must exit 0: {}",
         String::from_utf8_lossy(&peek_broken_json.stderr)
     );
     let peek_broken_stdout_json = String::from_utf8_lossy(&peek_broken_json.stdout);
@@ -5880,16 +5897,59 @@ async fn feed_read_text_short_readable_headers_group_name_and_named_refs() -> Te
     );
     let peek_broken_val: Value = serde_json::from_slice(&peek_broken_json.stdout)?;
     assert_eq!(
-        peek_broken_val["sources"][3]["name_status"],
+        peek_broken_val["sources"][0]["name_status"],
         json!("unreadable"),
         "{peek_broken_val}"
     );
     assert!(
-        peek_broken_val["sources"][3]
+        peek_broken_val["sources"][0]
             .get("name")
             .is_some_and(Value::is_null),
         "{peek_broken_val}"
     );
+
+    for extra_flag in [None, Some("--json")] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
+        cmd.env_clear()
+            .env("HOME", &dir)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_HOOKS_CONFIG", &broken_hooks)
+            .args([
+                "--server",
+                &base_url,
+                "--keystore",
+                ks_path.to_str().unwrap_or_default(),
+                "--mls-state",
+                mls_path.to_str().unwrap_or_default(),
+                "--passphrase-file",
+                pass_file.to_str().unwrap_or_default(),
+                "feed",
+                "read",
+                "daily",
+                "--peek",
+            ]);
+        if let Some(flag) = extra_flag {
+            cmd.arg(flag);
+        }
+        let daily_broken = cmd.output().await?;
+        assert_eq!(
+            daily_broken.status.code(),
+            Some(2),
+            "feed with public sources and broken hooks.toml must exit 2 ({extra_flag:?}): {}",
+            String::from_utf8_lossy(&daily_broken.stderr)
+        );
+        let daily_broken_stdout = String::from_utf8_lossy(&daily_broken.stdout);
+        assert!(
+            daily_broken_stdout.trim().is_empty()
+                && !daily_broken_stdout.contains(&pst_thread)
+                && !daily_broken_stdout.contains(&pst_repost)
+                && !daily_broken_stdout.contains(&pst_social)
+                && !daily_broken_stdout.contains(&pst_announce)
+                && !daily_broken_stdout.contains("How do groups work?")
+                && !daily_broken_stdout.contains("Welcome aboard"),
+            "feed with public sources and broken hooks.toml must print none of the public posts ({extra_flag:?}):\n{daily_broken_stdout}"
+        );
+    }
 
     let show_broken = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()

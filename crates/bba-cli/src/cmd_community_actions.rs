@@ -142,11 +142,25 @@ pub(crate) async fn cmd_freshness(
 
     let path = format!("/v1/posts/{}/freshness", percent_encode(&target_id));
     match ctx.post_json::<_, PostViewDto>(&path, &req).await {
-        Ok(view) => {
-            let framed = frame_post_view(view, opts.unsafe_raw)?;
+        Ok(mut view) => {
             if opts.json_output {
-                crate::print_json(&framed)?;
+                match ctx.client().screen_for_display(&path, &mut view).await {
+                    Ok(_) => {
+                        let framed = frame_post_view(view, opts.unsafe_raw)?;
+                        crate::print_json(&framed)?;
+                    }
+                    Err(err) => {
+                        crate::cli_app::emit_public_read_omitted_warning("post text", &err);
+                        crate::print_json(&json!({
+                            "id": view.id,
+                            "outdated_marked": view.outdated_marked,
+                            "last_verified_ms": view.last_verified_ms,
+                            "superseded_by": view.superseded_by,
+                        }))?;
+                    }
+                }
             } else {
+                let framed = frame_post_view(view, opts.unsafe_raw)?;
                 let sup_suffix = framed
                     .superseded_by
                     .as_deref()

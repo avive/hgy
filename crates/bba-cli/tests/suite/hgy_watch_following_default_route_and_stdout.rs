@@ -432,6 +432,69 @@ async fn watch_following_delivers_to_default_route_and_stdout_without_specific_h
         got3[0]
     );
 
+    // Pass 3b: replaying a queued `on_following_post` row with `[public_read]` configured must
+    // pass `route == "/v1/posts"` (matching live following polls) and `kind == "replayed_post"`,
+    // so an owner hook denying `route == "/v1/posts"` quarantines the replayed post instead of
+    // missing it under a mismatched route name.
+    #[cfg(unix)]
+    {
+        write_private(&hgy_home.join("watch-dlq.jsonl"), dlq_text.as_bytes())?;
+        let hook_stdin_log = dir.path().join("replay-public-read-stdin.json");
+        let hook_script = dir.path().join("route-deny-posts.sh");
+        let script_body = format!(
+            "#!/bin/sh\nIN=$(cat)\nprintf '%s' \"$IN\" > \"{}\"\ncase \"$IN\" in\n  *'\"route\":\"/v1/posts\"'*) printf '{{\"quarantine\":true}}\\n' ;;\n  *) printf '{{\"quarantine\":false}}\\n' ;;\nesac\n",
+            hook_stdin_log.display()
+        );
+        fs::write(&hook_script, script_body.as_bytes())?;
+        fs::set_permissions(&hook_script, fs::Permissions::from_mode(0o755))?;
+        let route_deny_hooks = dir.path().join("route-deny-hooks.toml");
+        write_private(
+            &route_deny_hooks,
+            format!(
+                "[watch]\nhints = [\"following\"]\ndebounce_ms = 0\n\n[watch.routes.default]\nhttp_url = \"{sink_url}\"\n\n[public_read]\ncommand = [\"{}\"]\ntimeout_ms = 5000\n",
+                hook_script.display()
+            )
+            .as_bytes(),
+        )?;
+        let replay_denied_out = run_watch(&route_deny_hooks, &["--replay-dlq"]).await?;
+        assert!(
+            replay_denied_out.status.success(),
+            "watch --replay-dlq with route-specific [public_read] hook failed: {}",
+            String::from_utf8_lossy(&replay_denied_out.stderr)
+        );
+        let hook_input: Value = serde_json::from_slice(&fs::read(&hook_stdin_log)?)?;
+        assert_eq!(
+            hook_input["route"].as_str(),
+            Some("/v1/posts"),
+            "replayed on_following_post must report route /v1/posts: {hook_input}"
+        );
+        assert_eq!(
+            hook_input["items"][0]["kind"].as_str(),
+            Some("replayed_post"),
+            "replayed on_following_post must keep kind replayed_post: {hook_input}"
+        );
+        let mut got_denied = Vec::new();
+        while let Ok(v) = sink_rx.try_recv() {
+            got_denied.push(v);
+        }
+        assert_eq!(
+            got_denied.len(),
+            1,
+            "expected quarantined replay notice delivered once, got: {got_denied:?}"
+        );
+        assert_eq!(
+            got_denied[0]["fenced_body"].as_str(),
+            Some("[quarantined by public_read hook]"),
+            "route-specific denial on /v1/posts must quarantine replayed post body: {}",
+            got_denied[0]
+        );
+        assert!(
+            !got_denied[0].to_string().contains(&post3_id),
+            "quarantined replay must not leak original post text: {}",
+            got_denied[0]
+        );
+    }
+
     // 2. Config with `[watch].hints = ["following"]` and NO routes at all (and NO `--stdout`
     //    flag): followed posts must be emitted to stdout as NonceFence-framed NDJSON rather than
     //    silently dropped.

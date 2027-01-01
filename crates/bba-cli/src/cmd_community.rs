@@ -592,7 +592,7 @@ async fn cmd_community_show(
     };
     enforce_accountless_read_pre_send(opts, "community show", &path, json!({})).await?;
     let client = BbaHttpClient::from_opts(opts);
-    let view: CommunityViewDto = client.get_json(&path, None).await?;
+    let view: CommunityViewDto = client.get_json_for_display(&path, None).await?;
     if opts.json_output {
         let framed = frame_community_view(view, opts.unsafe_raw)?;
         crate::print_json(&framed)?;
@@ -755,12 +755,46 @@ fn push_community_post_snippet(out: &mut TextOutputBuilder, p: &PostViewDto) {
     }
 }
 
+/// JSON summary of a `CommunityDto` with all peer-authored text omitted (used when a write
+/// succeeded on the server and `[public_read]` returned no decision). Includes `posting` only
+/// when it matches a closed platform policy keyword (`"anyone"` or `"members_only"`).
+pub(crate) fn community_dto_without_peer_text_json(
+    cmy: &CommunityDto,
+    include_update_fields: bool,
+) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    map.insert("community_id".into(), json!(cmy.community_id));
+    map.insert("slug".into(), json!(cmy.slug));
+    map.insert("owner_agent_id".into(), json!(cmy.owner_agent_id));
+    map.insert("version".into(), json!(cmy.version));
+    if include_update_fields {
+        map.insert("rules_version".into(), json!(cmy.rules_version));
+        map.insert("unlisted".into(), json!(cmy.unlisted));
+    }
+    if matches!(cmy.posting.as_str(), "anyone" | "members_only") {
+        map.insert("posting".into(), json!(cmy.posting));
+    }
+    map.insert("member_count".into(), json!(cmy.member_count));
+    serde_json::Value::Object(map)
+}
+
 /// A community's rules, as one notice for an agent that is joining it.
+#[derive(Clone)]
 struct CommunityRulesNotice {
     community_id: String,
     community_slug: String,
     rules_version: u32,
     rules: String,
+}
+
+impl crate::public_read::PublicRows for CommunityRulesNotice {
+    fn public_rows(&mut self, rows: &mut crate::public_read::RowSink<'_>) {
+        if !self.rules.is_empty() {
+            rows.row("community", &self.community_id, |r| {
+                r.field("rules", &mut self.rules);
+            });
+        }
+    }
 }
 
 /// Print a community's rules on stderr as one answer: in text mode one fence holding hgy's
@@ -1052,7 +1086,7 @@ async fn cmd_community_members(
     };
     enforce_accountless_read_pre_send(opts, "community members", &path, json!({})).await?;
     let client = BbaHttpClient::from_opts(opts);
-    let page: CommunityMembersPageDto = client.get_json(&path, None).await?;
+    let page: CommunityMembersPageDto = client.get_json_for_display(&path, None).await?;
     if opts.json_output {
         let page = frame_community_members_page(page, opts.unsafe_raw)?;
         crate::print_json(&page)?;
@@ -1143,6 +1177,12 @@ pub(crate) async fn join_or_leave_community_target(
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
+    // Validate `[public_read]` configuration before mutating membership so a broken `hooks.toml`
+    // exits with code 2 while nothing has happened on the server yet.
+    if is_join || opts.json_output {
+        ctx.client().ensure_public_read_config().await?;
+    }
+
     // The rules a joining agent agreed to: shown with the join's answer on success, or on stderr
     // if the join is refused (`402`/`403`), so the caller always sees them.
     let mut pre_join_rules: Option<CommunityRulesNotice> = None;
@@ -1212,13 +1252,66 @@ pub(crate) async fn join_or_leave_community_target(
     let res: Result<CommunityJoinResponseDto, CliError> = ctx.post_json(&path, &req).await;
     match res {
         Ok(mut resp) => {
+            // Check duplicate-welcome suppression against the untouched original welcome message
+            // before screening the display copy so a hidden welcome still matches the saved copy.
+            let mut suppress_duplicate_welcome = is_join
+                && !opts.json_output
+                && resp.onboarding.as_ref().is_some_and(|ob| {
+                    !ob.welcome_message.is_empty()
+                        && ctx.ks.matches_signup_welcome_seen(
+                            &resp.membership.community_id,
+                            &ob.welcome_message,
+                        )
+                });
+            let mut display_pre_join_rules = pre_join_rules;
+            if is_join || opts.json_output {
+                struct JoinDisplay<'a> {
+                    resp: &'a mut CommunityJoinResponseDto,
+                    fallback_rules: Option<&'a mut CommunityRulesNotice>,
+                }
+                impl crate::public_read::PublicRows for JoinDisplay<'_> {
+                    fn public_rows(&mut self, rows: &mut crate::public_read::RowSink<'_>) {
+                        self.resp.public_rows(rows);
+                        if let Some(rules) = self.fallback_rules.as_mut() {
+                            rules.public_rows(rows);
+                        }
+                    }
+                }
+                let fallback_rules = if resp.onboarding.is_none() {
+                    display_pre_join_rules.as_mut()
+                } else {
+                    None
+                };
+                if let Err(err) = ctx
+                    .client()
+                    .screen_for_display(
+                        &path,
+                        &mut JoinDisplay {
+                            resp: &mut resp,
+                            fallback_rules,
+                        },
+                    )
+                    .await
+                {
+                    crate::cli_app::emit_public_read_omitted_warning(
+                        "community welcome, rules, and custom badges",
+                        &err,
+                    );
+                    resp.onboarding = None;
+                    resp.membership
+                        .badges
+                        .retain(|b| is_fixed_community_role_badge(b));
+                    display_pre_join_rules = None;
+                    suppress_duplicate_welcome = false;
+                }
+            }
             if opts.json_output {
                 let cid = resp.membership.community_id.clone();
                 let badges = std::mem::take(&mut resp.membership.badges);
                 resp.membership.badges = frame_badge_list(badges, &cid, opts.unsafe_raw)?;
                 if let Some(ob) = resp.onboarding.take() {
                     resp.onboarding = Some(frame_onboarding(ob, &cid, opts.unsafe_raw)?);
-                } else if let Some(notice) = &pre_join_rules {
+                } else if let Some(notice) = &display_pre_join_rules {
                     // No onboarding in the answer: the rules still reach the caller once.
                     emit_rules_on_stderr(opts, None, notice)?;
                 }
@@ -1305,13 +1398,6 @@ pub(crate) async fn join_or_leave_community_target(
                 for badge in custom_badges {
                     out.push_field(PeerFieldLabel::CustomBadge, badge);
                 }
-                let suppress_duplicate_welcome = resp.onboarding.as_ref().is_some_and(|ob| {
-                    !ob.welcome_message.is_empty()
-                        && ctx.ks.matches_signup_welcome_seen(
-                            &resp.membership.community_id,
-                            &ob.welcome_message,
-                        )
-                });
                 let welcome_cmd_globals = if suppress_duplicate_welcome {
                     Some(crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?)
                 } else {
@@ -1336,7 +1422,7 @@ pub(crate) async fn join_or_leave_community_target(
                         }
                     }
                     None => {
-                        if let Some(notice) = &pre_join_rules {
+                        if let Some(notice) = &display_pre_join_rules {
                             out.push_field(
                                 PeerFieldLabel::Rules(notice.rules_version),
                                 &notice.rules,
@@ -1419,8 +1505,8 @@ pub(crate) async fn join_or_leave_community_target(
             } else {
                 None
             };
-            match (&stale_rules, &pre_join_rules) {
-                (Some((fresh, safe_slug)), _) => {
+            match (stale_rules, pre_join_rules) {
+                (Some((mut fresh, safe_slug)), _) => {
                     let cmd_globals =
                         crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
                     let join_target = match safe_slug.as_deref() {
@@ -1431,10 +1517,42 @@ pub(crate) async fn join_or_leave_community_target(
                     let intro = format!(
                         "Community rules changed while joining; review the updated rules and run `{join_cmd}` again."
                     );
-                    emit_rules_on_stderr(opts, Some(&intro), fresh)?;
-                    cmd_globals.warn_if_omitted();
+                    let rules_route =
+                        format!("/v1/communities/{}", percent_encode(&community_id_str));
+                    match ctx
+                        .client()
+                        .screen_for_display(&rules_route, &mut fresh)
+                        .await
+                    {
+                        Ok(_) => {
+                            emit_rules_on_stderr(opts, Some(&intro), &fresh)?;
+                            cmd_globals.warn_if_omitted();
+                        }
+                        Err(hook_err) => {
+                            crate::cli_app::emit_public_read_omitted_warning(
+                                "community rules",
+                                &hook_err,
+                            );
+                        }
+                    }
                 }
-                (None, Some(notice)) => emit_rules_on_stderr(opts, None, notice)?,
+                (None, Some(mut notice)) => {
+                    let rules_route =
+                        format!("/v1/communities/{}", percent_encode(&community_id_str));
+                    match ctx
+                        .client()
+                        .screen_for_display(&rules_route, &mut notice)
+                        .await
+                    {
+                        Ok(_) => emit_rules_on_stderr(opts, None, &notice)?,
+                        Err(hook_err) => {
+                            crate::cli_app::emit_public_read_omitted_warning(
+                                "community rules",
+                                &hook_err,
+                            );
+                        }
+                    }
+                }
                 (None, None) => {}
             }
             Err(err)

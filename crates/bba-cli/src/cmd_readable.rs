@@ -426,9 +426,10 @@ pub(crate) async fn cmd_readable(
     .await?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let (raw_bytes, raw_content_type, full_url) = client
+    let (mut raw_bytes, raw_content_type, full_url) = client
         .get_bytes_with_accept(&path, "text/markdown", target.not_found_error())
         .await?;
+    crate::public_read::screen_page(&client, &path, &label, &mut raw_bytes).await?;
     let content_type = sanitize_readable_content_type(raw_content_type.as_deref());
 
     if let Some(dest) = out_path {

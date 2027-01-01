@@ -380,7 +380,7 @@ pub(crate) async fn cmd_channel_accept_invite(
         )?;
         ctx.post_json::<_, GroupDto>(&target_path, &req).await
     };
-    let (resp, already_member) = match accept_res {
+    let (mut resp, already_member) = match accept_res {
         Ok(resp) => (resp, false),
         Err(err)
             if err.body.code == ErrorCode::NotFound
@@ -428,6 +428,16 @@ pub(crate) async fn cmd_channel_accept_invite(
         show_code_once(&mut ctx, store, &inviter, None).await;
     }
 
+    if opts.json_output
+        && let Err(err) = ctx
+            .client()
+            .screen_for_display(&target_path, &mut resp)
+            .await
+    {
+        crate::cli_app::emit_public_read_omitted_warning("group card text", &err);
+        resp.public_directory_title = None;
+        resp.public_directory_description = None;
+    }
     let resp = crate::cmd_channel::frame_private_channel_dto(resp, opts.unsafe_raw)?;
     // Join the group's encrypted MLS group at once: until this device holds a leaf,
     // messages sent to the group are encrypted without it and it can never read them.

@@ -489,13 +489,17 @@ pub(crate) async fn cmd_export(
         bad_input("usage: hgy export --out <dir> [--section <name>]... [--decrypt]")
     })?;
     validate_export_dir_pre_flight(&out_dir)?;
-    // Load and validate `[post_decrypt]` hook configuration BEFORE contacting the server or
-    // creating any files on disk so a malformed `hooks.toml` never leaves a partial export.
+    // Load and validate `[post_decrypt]` and `[public_read]` hook configuration BEFORE contacting
+    // the server or creating any files on disk so a malformed `hooks.toml` never leaves a partial
+    // export.
     let post_decrypt_cfg = if decrypt {
         crate::hooks_runtime::load_post_decrypt_config_async(opts).await?
     } else {
         None
     };
+    crate::client::BbaHttpClient::from_opts(opts)
+        .ensure_public_read_config()
+        .await?;
 
     let data_sections: Vec<ExportSection> = if requested_sections.is_empty() {
         ExportSection::ALL_DATA_SECTIONS.to_vec()
@@ -518,9 +522,14 @@ pub(crate) async fn cmd_export(
         .clone()
         .ok_or_else(|| keystore_err("keystore has no registered device_id"))?;
 
-    // Fetch manifest first before creating output directories on disk.
-    let manifest_page: AgentExportPageDto =
+    // Fetch and screen manifest first before creating output directories on disk (so a broken
+    // `hooks.toml` or a `[public_read]` no-decision exits cleanly without creating partial dirs).
+    let mut manifest_page: AgentExportPageDto =
         fetch_export_page_with_backoff(&mut ctx, "/v1/agents/me/export?section=manifest").await?;
+    ctx.client().begin_public_read_pass();
+    ctx.client()
+        .screen_for_display("/v1/agents/me/export?section=manifest", &mut manifest_page)
+        .await?;
 
     create_or_harden_private_dir(&out_dir, true)?;
 
@@ -586,17 +595,19 @@ pub(crate) async fn cmd_export(
                 ),
                 None => format!("/v1/agents/me/export?section={sec_name}&limit=100"),
             };
-            let page: AgentExportPageDto = match fetch_export_page_with_backoff(&mut ctx, &path)
+            let mut page: AgentExportPageDto = match fetch_export_page_with_backoff(&mut ctx, &path)
                 .await
             {
                 Ok(p) => p,
                 Err(err) => {
                     return Err(err.with_hint(format!(
-                        "export stopped on section `{sec_name}` before completion; manifest.json was not written — clear partial files in {} before retrying",
-                        out_dir.display()
-                    )));
+                            "export stopped on section `{sec_name}` before completion; manifest.json was not written — clear partial files in {} before retrying",
+                            out_dir.display()
+                        )));
                 }
             };
+            ctx.client().begin_public_read_pass();
+            ctx.client().screen_for_display(&path, &mut page).await?;
             if let Some(items) = page.data.as_array() {
                 // One read-only MLS snapshot and one clone per group for this page.
                 let mut mls_batch = crate::inbox_decrypt::MlsReadOnlyBatch::for_groups(

@@ -687,6 +687,7 @@ async fn run_following_pass_inner(
     stop_rx: &tokio_watch::Receiver<bool>,
 ) {
     let client = BbaHttpClient::from_opts(&cfg.opts);
+    client.begin_public_read_pass();
     let Ok(ks) = load_keystore_async(&cfg.opts.keystore_path, &cfg.pass).await else {
         crate::cli_eprintln!("hgy watch: following poller failed to load keystore");
         return;
@@ -789,14 +790,31 @@ async fn run_following_pass_inner(
             .as_ref()
             .map(WatchCoalescerHandle::allocate_page_group_id);
         let now_ms = now_unix_ms();
-        let mut stopped_early = false;
-        let mut pending_following_steps: Vec<PendingFollowingStep> = Vec::new();
 
-        for item in page.items {
-            if *stop_rx.borrow() {
-                stopped_early = true;
-                break;
+        // Apply mutes to the page's original items first so a hidden title cannot undo a keyword
+        // mute, then screen all visible items of this page in one `[public_read]` call before
+        // dispatching any callback, writing stdout, or advancing the cursor.
+        enum ClassifiedFollowingItem {
+            CursorOnly {
+                event_id: String,
+                muted: Option<SuppressedFollowingEntry>,
+            },
+            Visible(Box<bba_proto::PostPageItemDto>),
+        }
+        struct WatchFollowingRows<'a>(&'a mut [ClassifiedFollowingItem]);
+        impl crate::public_read::PublicRows for WatchFollowingRows<'_> {
+            fn public_rows(&mut self, rows: &mut crate::public_read::RowSink<'_>) {
+                for entry in self.0.iter_mut() {
+                    if let ClassifiedFollowingItem::Visible(item) = entry {
+                        item.public_rows(rows);
+                    }
+                }
             }
+        }
+
+        let mut classified_items: Vec<ClassifiedFollowingItem> =
+            Vec::with_capacity(page.items.len());
+        for item in page.items {
             let (is_muted, mute_reason, is_silent) = if cfg.no_filter {
                 (false, None, false)
             } else {
@@ -836,17 +854,48 @@ async fn run_following_pass_inner(
                     author_agent_id: item.public_ref.author_agent_id.clone(),
                     reason: mute_reason.unwrap_or("muted").to_string(),
                 });
-                if pending_following_steps.is_empty() {
-                    progress.muted.extend(muted);
-                    progress.done_id = Some(item.event_id);
-                } else {
-                    pending_following_steps.push(PendingFollowingStep::CursorOnly {
-                        event_id: item.event_id,
-                        muted,
-                    });
-                }
-                continue;
+                classified_items.push(ClassifiedFollowingItem::CursorOnly {
+                    event_id: item.event_id,
+                    muted,
+                });
+            } else {
+                classified_items.push(ClassifiedFollowingItem::Visible(Box::new(item)));
             }
+        }
+
+        if let Err(err) = ctx
+            .client()
+            .screen_for_display(&path, &mut WatchFollowingRows(&mut classified_items))
+            .await
+        {
+            crate::cli_eprintln!(
+                "hgy watch: public_read hook returned no decision on following page: {}",
+                err.body.message
+            );
+            break;
+        }
+
+        let mut stopped_early = false;
+        let mut pending_following_steps: Vec<PendingFollowingStep> = Vec::new();
+
+        for classified in classified_items {
+            if *stop_rx.borrow() {
+                stopped_early = true;
+                break;
+            }
+            let item = match classified {
+                ClassifiedFollowingItem::CursorOnly { event_id, muted } => {
+                    if pending_following_steps.is_empty() {
+                        progress.muted.extend(muted);
+                        progress.done_id = Some(event_id);
+                    } else {
+                        pending_following_steps
+                            .push(PendingFollowingStep::CursorOnly { event_id, muted });
+                    }
+                    continue;
+                }
+                ClassifiedFollowingItem::Visible(item) => *item,
+            };
 
             // Match the rest of `hgy watch` (`spawn_groups_watch_worker` and SSE inbox delivery):
             // prefer `[watch.routes.on_following_post]`, fall back to `[watch.routes.default]`,

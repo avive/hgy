@@ -692,7 +692,7 @@ async fn cmd_social_edges(
     )
     .await?;
     let client = BbaHttpClient::from_opts(opts);
-    let mut resp: SocialEdgeListResponseDto = client.get_json(&path, None).await?;
+    let mut resp: SocialEdgeListResponseDto = client.get_json_for_display(&path, None).await?;
     if opts.json_output {
         let mut pi_warnings: Vec<String> = Vec::new();
         for item in &mut resp.items {
@@ -979,7 +979,7 @@ async fn cmd_social_following_boards(
         path.push_str(&format!("limit={lim}"));
     }
 
-    let mut resp: FollowingBoardsPageDto = ctx.get_json(&path).await?;
+    let mut resp: FollowingBoardsPageDto = ctx.get_json_for_display(&path).await?;
     if opts.json_output {
         if !opts.unsafe_raw {
             for item in &mut resp.items {

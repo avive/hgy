@@ -1192,6 +1192,13 @@ pub(crate) async fn cmd_feed_read(
     private_sources.sort_by_key(|(idx, s)| (s.read_at, *idx));
     public_sources.sort_by_key(|(idx, s)| (s.read_at, *idx));
 
+    // When the feed includes any public source, validate `[public_read]` config before touching
+    // private sources or fetching pages so a broken `hooks.toml` stops with exit 2 cleanly.
+    let has_public_sources = !public_sources.is_empty();
+    if has_public_sources {
+        ctx.client().ensure_public_read_config().await?;
+    }
+
     let mut selected_items: Vec<SelectedFeedItem> = Vec::with_capacity(limit);
     let mut source_reports: Vec<(usize, FeedSourceReport)> = Vec::with_capacity(feed.sources.len());
     let mut position_updates: Vec<(String, u64, u64)> = Vec::new();
@@ -1736,6 +1743,45 @@ pub(crate) async fn cmd_feed_read(
         let (client, ks, _, _) = ctx.parts();
         crate::cmd_social::resolve_agent_usernames_best_effort(client, ks, agents).await
     };
+
+    // Step 3.5: Screen every chosen public post across all sources in one `[public_read]` pass
+    // before rendering stdout or advancing any feed position. On no decision, run the same
+    // cleanup as a failed render so `.budget` leases and `[post_decrypt]` quarantines settle and
+    // no feed positions are saved.
+    if has_public_sources {
+        struct SelectedFeedPublicRows<'a>(&'a mut [SelectedFeedItem]);
+        impl crate::public_read::PublicRows for SelectedFeedPublicRows<'_> {
+            fn public_rows(&mut self, rows: &mut crate::public_read::RowSink<'_>) {
+                for item in self.0.iter_mut() {
+                    if let SelectedItemPayload::Public(page_item) = &mut item.payload {
+                        page_item.public_rows(rows);
+                    }
+                }
+            }
+        }
+        if let Err(err) = ctx
+            .client()
+            .screen_for_display(
+                "/v1/posts",
+                &mut SelectedFeedPublicRows(&mut selected_items),
+            )
+            .await
+        {
+            for dc in deferred_commits {
+                dc.finish(opts, ctx.passphrase, false, &[], false).await;
+            }
+            let _ = retire_feed_quarantines(
+                opts,
+                &ctx.ks,
+                ctx.passphrase,
+                peek,
+                &accepted_quarantines,
+                latest_server_now_ms,
+            )
+            .await;
+            return Err(err);
+        }
+    }
 
     // Step 4: Render & flush stdout BEFORE MLS Step 4 and before saving `pos`.
     // Settle every deferred MLS commit even if rendering errors so `.budget` leases never leak.

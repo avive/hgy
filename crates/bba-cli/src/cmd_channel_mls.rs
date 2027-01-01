@@ -2016,7 +2016,12 @@ pub(crate) async fn cmd_channel_add_member(
         }
         Err(err) => return Err(err),
     };
-    let mut rendered = render_commit_group_result(group_res, opts.unsafe_raw)?;
+    let commit_route = format!(
+        "/v1/groups/{}/mls/commit",
+        crate::client::percent_encode(&channel_id)
+    );
+    let mut rendered =
+        render_commit_group_result(ctx.client(), &commit_route, opts, group_res).await?;
     if !rewrapped_docs.is_empty()
         && let Some(obj) = rendered.json.as_object_mut()
     {
@@ -2101,13 +2106,22 @@ struct RenderedCommitGroupResult {
     is_reconciled: bool,
 }
 
-fn render_commit_group_result(
+async fn render_commit_group_result(
+    client: &crate::client::BbaHttpClient,
+    route: &str,
+    opts: &GlobalOpts,
     result: crate::mls_sync_commits::CommitGroupResult,
-    unsafe_raw: bool,
 ) -> Result<RenderedCommitGroupResult, CliError> {
     match result {
-        crate::mls_sync_commits::CommitGroupResult::Authoritative(dto) => {
-            let dto = crate::cmd_channel::frame_private_channel_dto(*dto, unsafe_raw)?;
+        crate::mls_sync_commits::CommitGroupResult::Authoritative(mut dto) => {
+            if opts.json_output
+                && let Err(err) = client.screen_for_display(route, &mut *dto).await
+            {
+                crate::cli_app::emit_public_read_omitted_warning("group card text", &err);
+                dto.public_directory_title = None;
+                dto.public_directory_description = None;
+            }
+            let dto = crate::cmd_channel::frame_private_channel_dto(*dto, opts.unsafe_raw)?;
             let out = serde_json::to_value(&dto).unwrap_or_else(|_| json!({}));
             Ok(RenderedCommitGroupResult {
                 json: out,
@@ -2303,7 +2317,13 @@ pub(crate) async fn run_stateful_channel_remove_member(
         remove_if_expired_only,
     )
     .await?;
-    let mut rendered = render_commit_group_result(outcome.channel, opts.unsafe_raw)?;
+    let commit_route = format!(
+        "/v1/groups/{}/mls/commit",
+        crate::client::percent_encode(channel_id)
+    );
+    let client = crate::client::BbaHttpClient::from_opts(opts);
+    let mut rendered =
+        render_commit_group_result(&client, &commit_route, opts, outcome.channel).await?;
     if !outcome.rewrapped_docs.is_empty()
         && let Some(obj) = rendered.json.as_object_mut()
     {

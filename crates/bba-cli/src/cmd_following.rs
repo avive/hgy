@@ -361,12 +361,13 @@ pub(crate) async fn run_following_read(
     };
 
     let now_ms = now_unix_ms();
-    let mut json_items: Vec<Value> = Vec::with_capacity(page.items.len());
-    let mut plain_out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
-    let mut plain_item_count: usize = 0;
+    let mut visible_items: Vec<(bba_proto::PostPageItemDto, bool, bool)> =
+        Vec::with_capacity(page.items.len());
     let mut suppressed_count: usize = 0;
     let mut suppressed_log_entries: Vec<SuppressedFollowingEntry> = Vec::new();
 
+    // Apply mutes to the server's original items first so a hidden title can never undo a
+    // keyword mute, then screen the selected visible items once before any output or log write.
     for item in page.items {
         let ref_disp = mutes_state.classify_following_ref_quietness(&item.public_ref, now_ms);
         let kw_or_tag_reason = post_matches_keyword_or_tag_mute(&mutes_state, &item.post, now_ms);
@@ -396,7 +397,28 @@ pub(crate) async fn run_following_read(
             suppressed_count += 1;
             continue;
         }
+        visible_items.push((item, is_muted, is_silent));
+    }
 
+    {
+        struct VisibleFollowingRows<'a>(&'a mut [(bba_proto::PostPageItemDto, bool, bool)]);
+        impl crate::public_read::PublicRows for VisibleFollowingRows<'_> {
+            fn public_rows(&mut self, rows: &mut crate::public_read::RowSink<'_>) {
+                for (item, _, _) in self.0.iter_mut() {
+                    item.public_rows(rows);
+                }
+            }
+        }
+        ctx.client()
+            .screen_for_display(&path, &mut VisibleFollowingRows(&mut visible_items))
+            .await?;
+    }
+
+    let mut json_items: Vec<Value> = Vec::with_capacity(visible_items.len());
+    let mut plain_out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
+    let mut plain_item_count: usize = 0;
+
+    for (item, is_muted, is_silent) in visible_items {
         if opts.json_output {
             let marked = filtered_ids.contains(&item.post.id);
             let framed = frame_post_page_item(item, opts.unsafe_raw)?;

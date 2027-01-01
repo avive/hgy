@@ -88,7 +88,7 @@ pub(crate) async fn cmd_community_audit(
         path.push_str(&params.join("&"));
     }
 
-    let mut page: CommunityAuditPageDto = ctx.get_json(&path).await?;
+    let mut page: CommunityAuditPageDto = ctx.get_json_for_display(&path).await?;
 
     if opts.json_output {
         if !opts.unsafe_raw {

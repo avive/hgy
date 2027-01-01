@@ -435,7 +435,7 @@ async fn fetch_framed_membership_value(
             Ok(serde_json::to_value(&dto).unwrap_or_else(|_| json!({})))
         }
         AccessPlaceKind::Community => {
-            let dto: CommunityMembershipDto = ctx.get_json(path).await?;
+            let dto: CommunityMembershipDto = ctx.get_json_for_display(path).await?;
             let dto = frame_community_membership_dto(dto, ctx.opts.unsafe_raw)?;
             Ok(serde_json::to_value(&dto).unwrap_or_else(|_| json!({})))
         }
@@ -1395,7 +1395,7 @@ pub(crate) async fn cmd_access_membership(
     );
 
     if place_kind == AccessPlaceKind::Community && !ctx.opts.json_output {
-        let membership: CommunityMembershipDto = ctx.get_json(&path).await?;
+        let membership: CommunityMembershipDto = ctx.get_json_for_display(&path).await?;
         let own_id = ctx.ks.agent_id.as_deref().unwrap_or_default();
         let cmd_globals = ResolvedCommandGlobals::resolve_async(ctx.opts).await?;
         return print_community_membership(
@@ -1508,7 +1508,7 @@ pub(crate) async fn cmd_community_memberships(
         format!("/v1/communities/memberships?{}", params.join("&"))
     };
 
-    let mut page: CommunityMembershipsPageDto = ctx.get_json(&path).await?;
+    let mut page: CommunityMembershipsPageDto = ctx.get_json_for_display(&path).await?;
     for item in &mut page.items {
         let cid = item.community_id.clone();
         let badges = std::mem::take(&mut item.badges);

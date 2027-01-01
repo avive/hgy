@@ -938,7 +938,7 @@ async fn cmd_channel_directory(
     )
     .await?;
     let client = BbaHttpClient::from_opts(opts);
-    let card: GroupDirectoryCardDto = match client.get_json(&path, None).await {
+    let mut card: GroupDirectoryCardDto = match client.get_json(&path, None).await {
         Ok(card) => card,
         Err(mut err) if err.is_confirmed_api_not_found() => {
             err.body.message =
@@ -954,6 +954,7 @@ async fn cmd_channel_directory(
     };
     if mode == "facts_only" {
         validate_facts_only_directory_card(&card)?;
+        client.screen_for_display(&path, &mut card).await?;
         if opts.json_output {
             print_json(&card)?;
         } else {
@@ -963,6 +964,7 @@ async fn cmd_channel_directory(
         }
         return Ok(());
     }
+    client.screen_for_display(&path, &mut card).await?;
     if opts.json_output {
         let framed = frame_directory_card(card, opts.unsafe_raw)?;
         print_json(&framed)?;
@@ -1371,6 +1373,10 @@ async fn cmd_channel_update(
             }),
         )
         .await?;
+    } else {
+        BbaHttpClient::from_opts(opts)
+            .ensure_public_read_config()
+            .await?;
     }
 
     let mut ctx = match ctx_opt.take() {
@@ -1454,6 +1460,46 @@ async fn cmd_channel_update(
     let mut resp: UpdateGroupResponseDto = res.decode_json()?;
     remember_named_agents(&mut ctx, &resolved_named).await;
     let patch_clock = res.server_clock;
+    // Screen peer-authored group card and invite link text returned in `--json` before framing.
+    // Never include `created_invite_token` in hook input, and preserve all successful update
+    // fields (including any newly created invite token) if the hook gives no decision.
+    if opts.json_output {
+        struct UpdateGroupCardRows<'a>(&'a mut UpdateGroupResponseDto);
+        impl crate::public_read::PublicRows for UpdateGroupCardRows<'_> {
+            fn public_rows(&mut self, rows: &mut crate::public_read::RowSink<'_>) {
+                let id = self.0.group.group_id.clone();
+                rows.row("group_card", &id, |r| {
+                    r.opt_field("title", &mut self.0.group.public_directory_title);
+                    r.opt_field(
+                        "description",
+                        &mut self.0.group.public_directory_description,
+                    );
+                    r.opt_field("charter", &mut self.0.card_charter);
+                    r.tags(&mut self.0.card_tags);
+                    for (idx, link) in self.0.invite_links.iter_mut().enumerate() {
+                        r.field(&format!("invite_links.{idx}.label"), &mut link.label);
+                    }
+                });
+            }
+        }
+        if let Err(err) = ctx
+            .client()
+            .screen_for_display(&path, &mut UpdateGroupCardRows(&mut resp))
+            .await
+        {
+            crate::cli_app::emit_public_read_omitted_warning(
+                "group card and invite link text",
+                &err,
+            );
+            resp.group.public_directory_title = None;
+            resp.group.public_directory_description = None;
+            resp.card_charter = None;
+            resp.card_tags.clear();
+            for link in &mut resp.invite_links {
+                link.label.clear();
+            }
+        }
+    }
     resp.group = frame_private_channel_dto(resp.group, opts.unsafe_raw)?;
     if !opts.unsafe_raw {
         for link in &mut resp.invite_links {
@@ -1857,13 +1903,19 @@ async fn cmd_channel_remove_member(
             channel_id: channel_raw,
         },
     )?;
-    let resp: GroupDto = ctx
-        .post_json(
-            &format!("/v1/groups/{}/mls/commit", percent_encode(&channel)),
-            &req,
-        )
-        .await?;
+    let commit_path = format!("/v1/groups/{}/mls/commit", percent_encode(&channel));
+    let mut resp: GroupDto = ctx.post_json(&commit_path, &req).await?;
     remember_named_agents(&mut ctx, &resolved_named).await;
+    if opts.json_output
+        && let Err(err) = ctx
+            .client()
+            .screen_for_display(&commit_path, &mut resp)
+            .await
+    {
+        crate::cli_app::emit_public_read_omitted_warning("group card text", &err);
+        resp.public_directory_title = None;
+        resp.public_directory_description = None;
+    }
     let resp = frame_private_channel_dto(resp, opts.unsafe_raw)?;
     if opts.json_output {
         print_json(&resp)?;
@@ -1928,7 +1980,7 @@ async fn cmd_channel_audit(
         path.push(sep);
         path.push_str(&format!("limit={lim}"));
     }
-    let mut entries: Vec<GroupAuditEntryDto> = ctx.get_json(&path).await?;
+    let mut entries: Vec<GroupAuditEntryDto> = ctx.get_json_for_display(&path).await?;
     if opts.json_output {
         if !opts.unsafe_raw {
             for e in &mut entries {
@@ -2028,6 +2080,24 @@ pub(crate) fn frame_group_access(
         )?);
     }
     Ok(dto)
+}
+
+/// Screen a display copy of `GroupAccessDto` after a completed write, keeping the untouched
+/// original for signatures and grant decisions. On no-decision, omit `key.badge_name` and warn
+/// on stderr so the completed write still exits 0.
+async fn screen_group_access_for_display_after_write(
+    client: &BbaHttpClient,
+    access_path: &str,
+    resp: &GroupAccessDto,
+) -> GroupAccessDto {
+    let mut display = resp.clone();
+    if let Err(err) = client.screen_for_display(access_path, &mut display).await {
+        crate::cli_app::emit_public_read_omitted_warning("group key badge name", &err);
+        if let Some(ref mut key) = display.key {
+            key.badge_name = None;
+        }
+    }
+    display
 }
 
 fn print_group_access(dto: &GroupAccessDto, opts: &GlobalOpts) -> Result<(), CliError> {
@@ -2151,13 +2221,20 @@ async fn cmd_channel_access(
     let mut ctx = Ctx::open_async(opts).await?;
     let access_path = format!("/v1/groups/{}/access", percent_encode(&channel));
 
-    let current: GroupAccessDto = ctx.get_json(&access_path).await?;
+    let mut current: GroupAccessDto = ctx.get_json(&access_path).await?;
 
     let wants_change = key_arg.is_some() || clear_key || admins_only_send.is_some();
     if !wants_change {
+        ctx.client()
+            .screen_for_display(&access_path, &mut current)
+            .await?;
         print_group_access(&current, opts)?;
         return Ok(());
     }
+
+    // Validate `[public_read]` configuration before mutating group access so a broken `hooks.toml`
+    // exits 2 while nothing has changed on the server yet.
+    ctx.client().ensure_public_read_config().await?;
 
     let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
@@ -2312,9 +2389,15 @@ async fn cmd_channel_access(
         grant_signer = Some(signer);
     }
 
-    let (resp, active_rule, roles_owner) = if can_skip_put {
+    let (resp, display_resp, active_rule, roles_owner) = if can_skip_put {
         let rule = prepared_rule.clone();
         let owner = existing_roles_owner.or_else(|| grant_signer.as_ref().map(|s| s.agent()));
+        // No `PUT /access` ran; screen a display copy before recording local grants memory or
+        // signing any `--sign-listed` grants so a no-decision stops cleanly before any write.
+        let mut display = current.clone();
+        ctx.client()
+            .screen_for_display(&access_path, &mut display)
+            .await?;
         if let Some(ref cur_rule) = rule
             && let Some(kind) = crate::community_grants::kind_key_of_admits(cur_rule.admits)
             && is_community_owner
@@ -2329,7 +2412,7 @@ async fn cmd_channel_access(
             )
             .await?;
         }
-        (current, rule, owner)
+        (current, display, rule, owner)
     } else {
         let community_rule_change = if clear_key {
             Some(None)
@@ -2383,8 +2466,11 @@ async fn cmd_channel_access(
             .map(|r| r.owner)
             .or_else(|| grant_signer.as_ref().map(|s| s.agent()));
 
+        let display_resp =
+            screen_group_access_for_display_after_write(ctx.client(), &access_path, &resp).await;
+
         if !opts.json_output || !wants_grant_list {
-            print_group_access(&resp, opts)?;
+            print_group_access(&display_resp, opts)?;
         }
         if !opts.json_output
             && let Some(ref rule) = signed_rule
@@ -2439,7 +2525,7 @@ async fn cmd_channel_access(
             )
             .await?;
         }
-        (resp, signed_rule, signed_owner)
+        (resp, display_resp, signed_rule, signed_owner)
     };
 
     if wants_grant_list
@@ -2452,7 +2538,7 @@ async fn cmd_channel_access(
         )
     {
         if can_skip_put && !opts.json_output {
-            print_group_access(&resp, opts)?;
+            print_group_access(&display_resp, opts)?;
         }
         let slug = community_view
             .as_ref()
@@ -2471,13 +2557,13 @@ async fn cmd_channel_access(
                 active_rule: rule,
                 roles_owner: owner,
                 sign_listed_checksum: sign_listed_checksum.as_deref(),
-                access_dto: &resp,
+                access_dto: &display_resp,
                 opts,
             },
         )
         .await?;
     } else if can_skip_put {
-        print_group_access(&resp, opts)?;
+        print_group_access(&display_resp, opts)?;
     }
 
     crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &resp.group_id).await;

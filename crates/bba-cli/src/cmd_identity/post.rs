@@ -339,7 +339,7 @@ pub(super) async fn cmd_identity_post(
         let deadline = Instant::now() + POST_CHECK_TIMEOUT;
         let check = ApiRequest::json(Method::POST, "/v1/agents/me/identities/post/check", &req)?
             .until(deadline);
-        let resp: CheckIdentityPostResponseDto = match check_client
+        let mut resp: CheckIdentityPostResponseDto = match check_client
             .send_authed(&check, ks, ks_path, pass)
             .await
             .and_then(|res| res.decode_json())
@@ -369,6 +369,14 @@ pub(super) async fn cmd_identity_post(
                 return Err(err);
             }
         };
+
+        if let Err(err) = client
+            .screen_for_display("/v1/agents/me/identities/post/check", &mut resp)
+            .await
+        {
+            crate::cli_app::emit_public_read_omitted_warning("seen account name", &err);
+            resp.seen_name = None;
+        }
 
         let code_ok = is_valid_identity_post_code(&resp.code);
         if opts.json_output {

@@ -248,20 +248,30 @@ async fn cmd_community_space_action(
         "/v1/communities/{}/spaces",
         percent_encode(&view.community.community_id)
     );
-    let updated: CommunityDto = ctx.post_json(&path, &req).await?;
-    let framed = frame_community_dto(updated, opts.unsafe_raw)?;
+    let mut updated: CommunityDto = ctx.post_json(&path, &req).await?;
     if opts.json_output {
-        crate::print_json(&framed)?;
+        match ctx.client().screen_for_display(&path, &mut updated).await {
+            Ok(_) => {
+                let framed = frame_community_dto(updated, opts.unsafe_raw)?;
+                crate::print_json(&framed)?;
+            }
+            Err(err) => {
+                crate::cli_app::emit_public_read_omitted_warning("community text", &err);
+                crate::print_json(&crate::cmd_community::community_dto_without_peer_text_json(
+                    &updated, false,
+                ))?;
+            }
+        }
     } else {
-        let slug = crate::text_fence::plain_slug(&framed.slug);
+        let slug = crate::text_fence::plain_slug(&updated.slug);
         let community_id =
-            crate::text_fence::plain_typed_id(IdKind::Community, &framed.community_id);
+            crate::text_fence::plain_typed_id(IdKind::Community, &updated.community_id);
         println!(
             "Updated spaces on c/{slug} [{community_id}] ({} {} {}; version={})",
             action.wire_action(),
             kind_str,
             space_canonical,
-            framed.version,
+            updated.version,
         );
     }
     Ok(())

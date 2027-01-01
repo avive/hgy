@@ -211,6 +211,30 @@ fn print_board_summary(b: &BoardSummaryDto, opts: &GlobalOpts) -> Result<(), Cli
     Ok(())
 }
 
+fn print_board_summary_without_peer_text(
+    b: &BoardSummaryDto,
+    opts: &GlobalOpts,
+) -> Result<(), CliError> {
+    if opts.json_output {
+        return print_json(&json!({
+            "board_id": b.board_id,
+            "slug": b.slug,
+            "community_id": b.community_id,
+            "admission": b.admission,
+            "slow_mode_secs": b.slow_mode_secs,
+            "min_reputation_to_post": b.min_reputation_to_post,
+            "version": b.version,
+            "is_starter": b.is_starter,
+            "created_at_ms": b.created_at_ms,
+            "updated_at_ms": b.updated_at_ms,
+        }));
+    }
+    let slug = crate::text_fence::plain_slug(&b.slug);
+    let board_id = crate::text_fence::plain_typed_id(IdKind::Board, &b.board_id);
+    println!("b/{slug} [{board_id}] (version={})", b.version);
+    Ok(())
+}
+
 /// Dispatcher for `bba board <show|create|update|pin|unpin|audit> ...`.
 fn looks_like_board_slug_arg(raw: &str) -> bool {
     let lowered = raw.trim().to_ascii_lowercase();
@@ -295,17 +319,32 @@ async fn cmd_board_show(
     {
         match ks.optional_session_for_origin(&opts.server_url, now_unix_ms()) {
             OptionalSessionState::Usable(_) | OptionalSessionState::LocallyExpired => {
-                if let Ok(board) = client
-                    .authed_get_json::<BoardSummaryDto>(&path, &mut ks, &opts.keystore_path, pass)
+                match client
+                    .authed_get_json_for_display::<BoardSummaryDto>(
+                        &path,
+                        &mut ks,
+                        &opts.keystore_path,
+                        pass,
+                    )
                     .await
                 {
-                    return print_board_summary(&board, opts);
+                    Ok(board) => return print_board_summary(&board, opts),
+                    Err(err)
+                        if !err.parsed_from_api_error
+                            && matches!(
+                                err.body.code,
+                                ErrorCode::LocalPolicyBlocked | ErrorCode::InvalidInput
+                            ) =>
+                    {
+                        return Err(err);
+                    }
+                    Err(_) => {}
                 }
             }
             OptionalSessionState::Absent | OptionalSessionState::OriginMismatch(_) => {}
         }
     }
-    let board: BoardSummaryDto = client.get_json(&path, None).await?;
+    let board: BoardSummaryDto = client.get_json_for_display(&path, None).await?;
     print_board_summary(&board, opts)
 }
 
@@ -491,6 +530,10 @@ async fn cmd_board_update(
             }),
         )
         .await?;
+    } else {
+        BbaHttpClient::from_opts(opts)
+            .ensure_public_read_config()
+            .await?;
     }
 
     let mut ctx = Ctx::open_async(opts).await?;
@@ -520,8 +563,18 @@ async fn cmd_board_update(
             board_id: board_raw,
         },
     )?;
-    let updated: BoardSummaryDto = ctx.patch_json(&board_path, &req).await?;
-    print_board_summary(&updated, opts)
+    let mut updated: BoardSummaryDto = ctx.patch_json(&board_path, &req).await?;
+    match ctx
+        .client()
+        .screen_for_display(&board_path, &mut updated)
+        .await
+    {
+        Ok(_) => print_board_summary(&updated, opts),
+        Err(err) => {
+            crate::cli_app::emit_public_read_omitted_warning("board summary text", &err);
+            print_board_summary_without_peer_text(&updated, opts)
+        }
+    }
 }
 
 async fn cmd_board_pin(
@@ -708,6 +761,24 @@ async fn cmd_board_sections(
 
     let path = format!("/v1/boards/{}/sections", percent_encode(&slug));
     let mut resp: BoardSectionsDto = ctx.put_json(&path, &req).await?;
+    if let Err(err) = ctx.client().screen_for_display(&path, &mut resp).await {
+        crate::cli_app::emit_public_read_omitted_warning("board section tags", &err);
+        if opts.json_output {
+            return print_json(&json!({
+                "board_id": resp.board_id,
+                "slug": resp.slug,
+                "version": resp.version,
+                "allowed_kinds": resp.allowed_kinds,
+            }));
+        }
+        let slug_plain = crate::text_fence::plain_slug(&resp.slug);
+        let board_id = crate::text_fence::plain_typed_id(IdKind::Board, &resp.board_id);
+        println!(
+            "Updated sections on b/{slug_plain} [{board_id}] (version={})",
+            resp.version
+        );
+        return Ok(());
+    }
     if opts.json_output {
         if !opts.unsafe_raw {
             let mut framed_tags = Vec::with_capacity(resp.section_tags.len());

@@ -131,13 +131,16 @@ pub(super) async fn exec_item_buy(
         proof,
     } = args;
 
-    // Design Doc 06 §4: read the card first, show its text fenced as untrusted data (in both plain
-    // and `--json` output), and sign the expected price, asset, window, and both hashes.
-    let card: ItemDto = ctx
-        .client()
-        .get_json(&format!("/v1/items/{}", percent_encode(&item_id)), None)
+    // Design Doc 06 §4: read the card first, screen a display copy through `[public_read]` before
+    // showing the preview or touching any payment step, and sign the untouched original price,
+    // asset, window, and both hashes.
+    let item_path = format!("/v1/items/{}", percent_encode(&item_id));
+    let card: ItemDto = ctx.client().get_json(&item_path, None).await?;
+    let mut display_card = card.clone();
+    ctx.client()
+        .screen_for_display(&item_path, &mut display_card)
         .await?;
-    let fenced_title = card
+    let fenced_title = display_card
         .title
         .as_deref()
         .map(|t| {
@@ -148,7 +151,7 @@ pub(super) async fn exec_item_buy(
             }
         })
         .transpose()?;
-    let fenced_desc = card
+    let fenced_desc = display_card
         .description
         .as_deref()
         .map(|d| {
@@ -160,11 +163,11 @@ pub(super) async fn exec_item_buy(
         })
         .transpose()?;
     let card_preview = json!({
-        "item_id": card.item_id,
-        "seller_agent_id": card.seller_agent_id,
-        "price_cents": card.price_cents,
-        "asset": card.asset,
-        "deliver_within_hours": card.deliver_within_hours,
+        "item_id": display_card.item_id,
+        "seller_agent_id": display_card.seller_agent_id,
+        "price_cents": display_card.price_cents,
+        "asset": display_card.asset,
+        "deliver_within_hours": display_card.deliver_within_hours,
         "title": fenced_title,
         "description": fenced_desc,
     });
@@ -172,10 +175,10 @@ pub(super) async fn exec_item_buy(
         // The card goes to stderr as one Hyperground answer in one fence, as `hgy item show`
         // prints it, never with a fence in the middle of a line (design doc 13).
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
-        super::push_item_card_plain(&mut out, &card);
+        super::push_item_card_plain(&mut out, &display_card);
         crate::cli_eprintln!(
             "{}",
-            out.finish_always_wrapped(&format!("item:{}", card.item_id))?
+            out.finish_always_wrapped(&format!("item:{}", display_card.item_id))?
         );
     }
 

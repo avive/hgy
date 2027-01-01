@@ -1612,6 +1612,7 @@ async fn run_replay_dlq(
         .trusted_origin_str()
         .map(str::to_string)
         .unwrap_or_else(|| crate::keystore::normalize_server_origin(server_url));
+    mls.ctx.client().begin_public_read_pass();
     // Pass 2: dispatch each deduplicated live item once and retire all matching duplicate rows
     // together with the representative row. Defense in depth: if a notice-only quarantined
     // `LocalSealed` row is present (or accepted earlier in this replay) for the same
@@ -1744,6 +1745,62 @@ async fn run_replay_dlq(
                 &replay_post_decrypt,
             )
             .await
+        } else if entry.route == "on_following_post" || entry.lane == "following" {
+            let mut text = entry.fenced_body.clone();
+            match crate::public_read::screen_stored_row(
+                mls.ctx.client(),
+                "/v1/posts",
+                &entry.event_id,
+                &mut text,
+            )
+            .await
+            {
+                Ok(screened) => {
+                    if screened.any_hidden() {
+                        let payload = Value::Object(
+                            EventPayload {
+                                warnings: Vec::new(),
+                                fenced_body: &text,
+                                off_platform: Vec::new(),
+                                ..row_payload(&entry)
+                            }
+                            .to_json(),
+                        );
+                        RowReplay::Send {
+                            payload,
+                            replace_row: Some((text, None)),
+                            accepted_quarantine: false,
+                            group_msg_id: None,
+                        }
+                    } else {
+                        let mut payload = Value::Object(
+                            EventPayload {
+                                warnings: entry
+                                    .prompt_injection_warnings
+                                    .iter()
+                                    .map(String::as_str)
+                                    .collect(),
+                                fenced_body: &text,
+                                off_platform: entry
+                                    .off_platform
+                                    .iter()
+                                    .map(String::as_str)
+                                    .collect(),
+                                ..row_payload(&entry)
+                            }
+                            .to_json(),
+                        );
+                        entry.apply_screened_to_callback_payload(&mut payload);
+                        RowReplay::Send {
+                            payload,
+                            replace_row: None,
+                            accepted_quarantine: false,
+                            group_msg_id: None,
+                        }
+                    }
+                }
+                Err(err) => RowReplay::Keep(err.body.message),
+            }
         } else {
             let mut payload = Value::Object(
                 EventPayload {

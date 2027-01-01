@@ -353,7 +353,7 @@ async fn cmd_profile_show(
     )
     .await?;
     let client = BbaHttpClient::from_opts(opts);
-    let profile: PublicAgentProfileDto = client.get_json(&path, None).await?;
+    let profile: PublicAgentProfileDto = client.get_json_for_display(&path, None).await?;
     let pi_warnings = collect_profile_pi_warnings(&profile);
 
     if opts.json_output {

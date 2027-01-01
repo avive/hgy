@@ -401,7 +401,7 @@ pub(crate) async fn cmd_board_claim(
     )?;
     let path = format!("/v1/boards/{}/claim", percent_encode(&slug));
     if action == BoardClaimAction::Complete {
-        let cmy: CommunityDto = match ctx.post_json(&path, &req).await {
+        let mut cmy: CommunityDto = match ctx.post_json(&path, &req).await {
             Ok(v) => v,
             Err(err) if is_ambiguous_write_error(&err) => {
                 return Err(mark_write_outcome_error(
@@ -413,11 +413,21 @@ pub(crate) async fn cmd_board_claim(
             Err(err) => return Err(err),
         };
         if opts.json_output {
-            // Frame untrusted community text authored by the previous community owner
-            // (title, description, tags, rules, welcome_message, badge names) unless
-            // `--unsafe-raw` was explicitly requested (Rule 16).
-            let framed = crate::cmd_community::frame_community_dto(cmy, opts.unsafe_raw)?;
-            return crate::print_json(&framed);
+            match ctx.client().screen_for_display(&path, &mut cmy).await {
+                Ok(_) => {
+                    // Frame untrusted community text authored by the previous community owner
+                    // (title, description, tags, rules, welcome_message, badge names) unless
+                    // `--unsafe-raw` was explicitly requested (Rule 16).
+                    let framed = crate::cmd_community::frame_community_dto(cmy, opts.unsafe_raw)?;
+                    return crate::print_json(&framed);
+                }
+                Err(err) => {
+                    crate::cli_app::emit_public_read_omitted_warning("community text", &err);
+                    return crate::print_json(
+                        &crate::cmd_community::community_dto_without_peer_text_json(&cmy, false),
+                    );
+                }
+            }
         }
         let cmy_slug = crate::text_fence::plain_slug(&cmy.slug);
         let cmy_id = crate::text_fence::plain_typed_id(IdKind::Community, &cmy.community_id);

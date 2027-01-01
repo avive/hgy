@@ -922,6 +922,7 @@ pub(crate) async fn cmd_posts(
         }
         None => std::collections::HashSet::new(),
     };
+    client.screen_for_display(&initial_path, &mut items).await?;
 
     let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     if opts.json_output {

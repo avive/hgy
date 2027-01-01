@@ -255,7 +255,7 @@ pub(crate) async fn cmd_board_pending(
     };
 
     let mut ctx = Ctx::open_async(opts).await?;
-    let mut page: PendingThreadsPageDto = ctx.get_json(&path).await?;
+    let mut page: PendingThreadsPageDto = ctx.get_json_for_display(&path).await?;
 
     if opts.json_output {
         let mut framed_items = Vec::with_capacity(page.items.len());
@@ -387,7 +387,7 @@ pub(crate) async fn cmd_reply_pending(
     };
 
     let mut ctx = Ctx::open_async(opts).await?;
-    let pending: Vec<PostViewDto> = ctx.get_json(&path).await?;
+    let pending: Vec<PostViewDto> = ctx.get_json_for_display(&path).await?;
 
     if opts.json_output {
         let mut framed = Vec::with_capacity(pending.len());

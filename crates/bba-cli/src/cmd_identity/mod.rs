@@ -1295,7 +1295,7 @@ async fn cmd_identity_find(
         Some(ResolvedCommandGlobals::resolve_async(opts).await?)
     };
     let client = BbaHttpClient::from_opts(opts);
-    let dto: IdentityLookupDto = client.get_json(&path, None).await?;
+    let dto: IdentityLookupDto = client.get_json_for_display(&path, None).await?;
 
     if opts.json_output {
         let framed = frame_identity_lookup(dto, opts.unsafe_raw)?;
