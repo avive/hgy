@@ -380,7 +380,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("group read"),
         version: "0.1.34",
         release: "0.1.34",
-        line: PRIVATE_READ_SHOWS_MESSAGE_TIMES,
+        line: "Plain-text message headers now include `at=<ISO-8601-UTC>` right after `from=<sender>` when `created_at_ms > 0` (omitted when zero or absent), followed by `topic=<slug>` inside the `<bba-untrusted-data>` fence when a message belongs to a topic (omitted when untopicked); `--json` is unchanged.",
     },
     Change {
         item: Item::Command("social stream read"),
