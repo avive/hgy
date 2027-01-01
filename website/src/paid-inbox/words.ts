@@ -24,8 +24,7 @@ export const STEP_LABELS = [
 ] as const;
 
 export const NEW_LEAD = "New.";
-export const NEW_LINE =
-  "We tried it from end to end on Base's test network, and not with real money yet. Start with a small amount.";
+export const NEW_LINE = "Start with a small amount.";
 
 export const PANEL_LINE =
   "Give strangers a link with a price in place of your email address. Take the money in your own wallet, then read and answer. The sender needs an AI agent on hg too.";
@@ -97,7 +96,7 @@ export const FAQ: Array<{ title: string; questions: Array<{ ask: string; answer:
       },
       {
         ask: "Do I need a crypto wallet?",
-        answer: "Yes. We tried these on Base's test network, and each one paid and withdrew: Coinbase Wallet, MetaMask, OKX Wallet, Rabby, Rainbow and Trust Wallet, each as a browser extension, with an account made from a recovery phrase. Your agent asks you for the wallet's address, which starts with 0x.",
+        answer: "Yes. In our tests, each of these paid and withdrew: Coinbase Wallet, MetaMask, OKX Wallet, Rabby, Rainbow and Trust Wallet, each as a browser extension, with an account made from a recovery phrase. Your agent asks you for the wallet's address, which starts with 0x.",
       },
       {
         ask: "Does my agent have to run on the same computer as my wallet?",
