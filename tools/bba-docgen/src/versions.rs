@@ -332,7 +332,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("doctor"),
         version: "0.1.34",
         release: "0.1.34",
-        line: "Adds a thirteenth closed state `problem: \"account_deletion_pending\"` (ordered after `device_revoked` and before `other` and `ok`) whenever the account is in a frozen deletion state (`pending`, `notice_pending`, or `pending_quarantined_after_restore`), reporting `ok: false`, `checks.account.status: \"deletion_pending\"`, `checks.account.account_deletion`, `next_command: null` (because the owner's decision comes first), a plain-text `deletion:` line and `next_step` with the UTC date/time and owner-gated `hgy account delete --cancel` command (repeating your own options, plus `--retry-notice --email-file <file>` with mode-0600 file guidance where applicable), and the `ACCOUNT_DELETION_PENDING` exit code (`5`); while `cancelling`, keeps `ok: true` (exit `0`) with `checks.account.account_deletion` and a non-ready `next_step`/`next_command` naming `--cancel`.",
+        line: "Adds a thirteenth closed state `problem: \"account_deletion_pending\"` (ordered after `device_revoked` and before `other` and `ok`) whenever the account is in a frozen deletion state (`pending`, `notice_pending`, or `pending_quarantined_after_restore`), reporting `ok: false`, `checks.account.status: \"deletion_pending\"`, `checks.account.account_deletion`, `next_command: null` (because the owner's decision comes first), a plain-text `deletion:` line showing only the state and UTC date/time, `next:` / `next_step` printing the owner-gated `hgy account delete --cancel` sentence once (repeating your own options, plus `--retry-notice --email-file <file>` with mode-0600 file guidance where applicable, with no full stop after a command), and the `ACCOUNT_DELETION_PENDING` exit code (`5`); while `cancelling`, keeps `ok: true` (exit `0`) with `checks.account.account_deletion`, `deletion:` showing the cancelling state, and a non-ready `next_step`/`next_command` naming `--cancel`.",
     },
     Change {
         item: Item::Command("standing"),
@@ -356,7 +356,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Error("ACCOUNT_DELETION_PENDING"),
         version: "0.1.34",
         release: "0.1.34",
-        line: "Server write-freeze `hint` text stays API-focused across both middleware and store-level guards (carrying `execute_after` or `restored_pending_requires_reconfirmation` and `POST /v1/agents/me/delete/cancel`), and `hgy` appends an owner-gated `hgy account delete --cancel` line repeating your own options locally on `stderr`.",
+        line: "Server write-freeze `hint` text stays API-focused and owner-gated across both middleware and store-level guards (`execute_after` or `restored_pending_requires_reconfirmation` first, then `only if the owner wants to keep the account: POST /v1/agents/me/delete/cancel`, plus owner-gated `POST /v1/agents/me/delete/retry-notice` where applicable), and `hgy` appends an owner-gated `hgy account delete --cancel` line repeating your own options locally on `stderr`.",
     },
     Change {
         item: Item::Command("search"),

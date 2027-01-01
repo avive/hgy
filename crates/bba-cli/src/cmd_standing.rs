@@ -112,61 +112,93 @@ pub(crate) struct StandingManifestPayload {
     pub(crate) account_deletion: Option<AccountDeletionSummaryDto>,
 }
 
+/// Format only the state and UTC date/time (no commands) for any non-active account-deletion
+/// lifecycle state. Returns `None` for `Active`.
+pub(crate) fn format_account_deletion_state_and_date(
+    summary: &AccountDeletionSummaryDto,
+) -> Option<String> {
+    let state = match summary.state {
+        AccountDeletionState::Active => return None,
+        AccountDeletionState::Pending => {
+            match (summary.execute_after_ms, summary.deferred_until_ms) {
+                (Some(exec_ms), Some(def_ms)) => format!(
+                    "pending (scheduled for {}, deferred until {}; writes frozen)",
+                    crate::http_date::format_iso8601_utc_ms(exec_ms),
+                    crate::http_date::format_iso8601_utc_ms(def_ms),
+                ),
+                (Some(exec_ms), None) => format!(
+                    "pending (scheduled for {}; writes frozen)",
+                    crate::http_date::format_iso8601_utc_ms(exec_ms),
+                ),
+                (None, Some(def_ms)) => format!(
+                    "pending (deferred until {}; writes frozen)",
+                    crate::http_date::format_iso8601_utc_ms(def_ms),
+                ),
+                (None, None) => "pending (writes frozen)".to_string(),
+            }
+        }
+        AccountDeletionState::NoticePending => match summary.planned_execute_after_ms {
+            Some(planned_ms) => format!(
+                "waiting for confirmation email (planned for {}; writes frozen)",
+                crate::http_date::format_iso8601_utc_ms(planned_ms),
+            ),
+            None => "waiting for confirmation email (writes frozen)".to_string(),
+        },
+        AccountDeletionState::PendingQuarantinedAfterRestore => {
+            match summary.planned_execute_after_ms {
+                Some(orig_ms) => format!(
+                    "paused after server restore (was planned for {}; writes frozen)",
+                    crate::http_date::format_iso8601_utc_ms(orig_ms),
+                ),
+                None => "paused after server restore (writes frozen)".to_string(),
+            }
+        }
+        AccountDeletionState::Cancelling => {
+            "cancelling (writes resumed; finishing cancellation)".to_string()
+        }
+    };
+    Some(state)
+}
+
+/// Format only the owner-gated caller-qualified cancel/retry action sentence (with no trailing
+/// full stop after a command) for any non-active account-deletion lifecycle state. Returns `None`
+/// for `Active`.
+pub(crate) fn format_account_deletion_action_sentence(
+    summary: &AccountDeletionSummaryDto,
+    cmd_globals: &ResolvedCommandGlobals,
+) -> Option<String> {
+    let cancel_cmd = cmd_globals.format_cmd("account delete --cancel");
+    let retry_cmd = cmd_globals.format_cmd("account delete --retry-notice --email-file <file>");
+    let action = match summary.state {
+        AccountDeletionState::Active => return None,
+        AccountDeletionState::Pending => {
+            format!("Only if your owner wants to keep the account: `{cancel_cmd}`")
+        }
+        AccountDeletionState::NoticePending => format!(
+            "Only if your owner wants to keep the account: `{cancel_cmd}`; only if your owner wants to retry the notice: `{retry_cmd}` (put the signup address into a file with mode 0600)",
+        ),
+        AccountDeletionState::PendingQuarantinedAfterRestore => format!(
+            "Only if your owner wants to keep the account: `{cancel_cmd}`; only if your owner wants to re-confirm deletion: `{retry_cmd}` (put the signup address into a file with mode 0600)",
+        ),
+        AccountDeletionState::Cancelling => format!("retry `{cancel_cmd}` if this persists"),
+    };
+    Some(action)
+}
+
 /// Format the one-line plain-text summary (UTC date/time + caller-qualified cancel/retry
 /// command) for any non-active account-deletion lifecycle state. Returns `None` for `Active`.
 pub(crate) fn format_account_deletion_plain_line(
     summary: &AccountDeletionSummaryDto,
     cmd_globals: &ResolvedCommandGlobals,
 ) -> Option<String> {
-    let cancel_cmd = cmd_globals.format_cmd("account delete --cancel");
-    let retry_cmd = cmd_globals.format_cmd("account delete --retry-notice --email-file <file>");
-    let line = match summary.state {
-        AccountDeletionState::Active => return None,
-        AccountDeletionState::Pending => {
-            match (summary.execute_after_ms, summary.deferred_until_ms) {
-                (Some(exec_ms), Some(def_ms)) => format!(
-                    "pending (scheduled for {}, deferred until {}; writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`",
-                    crate::http_date::format_iso8601_utc_ms(exec_ms),
-                    crate::http_date::format_iso8601_utc_ms(def_ms),
-                ),
-                (Some(exec_ms), None) => format!(
-                    "pending (scheduled for {}; writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`",
-                    crate::http_date::format_iso8601_utc_ms(exec_ms),
-                ),
-                (None, Some(def_ms)) => format!(
-                    "pending (deferred until {}; writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`",
-                    crate::http_date::format_iso8601_utc_ms(def_ms),
-                ),
-                (None, None) => format!(
-                    "pending (writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`"
-                ),
-            }
-        }
-        AccountDeletionState::NoticePending => match summary.planned_execute_after_ms {
-            Some(planned_ms) => format!(
-                "waiting for confirmation email (planned for {}; writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`; only if your owner wants to retry the notice: `{retry_cmd}` (put the signup address into a file with mode 0600)",
-                crate::http_date::format_iso8601_utc_ms(planned_ms),
-            ),
-            None => format!(
-                "waiting for confirmation email (writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`; only if your owner wants to retry the notice: `{retry_cmd}` (put the signup address into a file with mode 0600)",
-            ),
-        },
-        AccountDeletionState::PendingQuarantinedAfterRestore => {
-            match summary.planned_execute_after_ms {
-                Some(orig_ms) => format!(
-                    "paused after server restore (was planned for {}; writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`; only if your owner wants to re-confirm deletion: `{retry_cmd}` (put the signup address into a file with mode 0600)",
-                    crate::http_date::format_iso8601_utc_ms(orig_ms),
-                ),
-                None => format!(
-                    "paused after server restore (writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`; only if your owner wants to re-confirm deletion: `{retry_cmd}` (put the signup address into a file with mode 0600)",
-                ),
-            }
-        }
-        AccountDeletionState::Cancelling => format!(
-            "cancelling (writes resumed; finishing cancellation) — retry `{cancel_cmd}` if this persists",
-        ),
+    let state = format_account_deletion_state_and_date(summary)?;
+    let action = format_account_deletion_action_sentence(summary, cmd_globals)?;
+    let sep = if summary.state == AccountDeletionState::Cancelling {
+        " — "
+    } else {
+        ". "
     };
-    Some(line)
+    Some(format!("{state}{sep}{action}"))
 }
 
 pub(crate) fn validated_local_device_id(ks: &LocalKeystoreState) -> Option<String> {

@@ -20,7 +20,9 @@ use crate::cli_app::{
     next_cmd_arg_deferred_passphrase, posix_shell_quote_if_needed, safe_display_path,
 };
 use crate::client::{BbaHttpClient, CliError, canonicalize_origin_best_effort};
-use crate::cmd_standing::format_account_deletion_plain_line;
+use crate::cmd_standing::{
+    format_account_deletion_action_sentence, format_account_deletion_state_and_date,
+};
 use crate::keychain::PassphraseSource;
 use crate::keystore::{KeystoreRootKeyStatus, LocalKeystoreState};
 use crate::version_skew::{CLI_VERSION, cli_outdated_error};
@@ -601,22 +603,21 @@ pub(crate) async fn cmd_doctor(
                 if let Some(ref del) = account_deletion {
                     let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
                     let cancel_cmd = cmd_globals.format_cmd("account delete --cancel");
-                    let detail = format_account_deletion_plain_line(del, &cmd_globals);
-                    deletion_detail = detail.clone();
-                    deletion_cmd_globals = Some(cmd_globals);
+                    let state_and_date = format_account_deletion_state_and_date(del);
+                    deletion_detail = state_and_date.clone();
                     if del.is_frozen() {
                         checks.account.status = "deletion_pending";
-                        let next_step = match detail.as_deref() {
-                            Some(line) => format!("Account deletion: {line}."),
-                            None => format!(
-                                "Account deletion is pending (writes frozen). Only if your owner wants to keep the account: `{cancel_cmd}`."
-                            ),
+                        let next_step = format_account_deletion_action_sentence(del, &cmd_globals)
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "Only if your owner wants to keep the account: `{cancel_cmd}`"
+                                )
+                            });
+                        let err_msg = match state_and_date.as_deref() {
+                            Some(state) => format!("account deletion is {state}"),
+                            None => "account deletion is pending".to_string(),
                         };
-                        let err = CliError::local(
-                            ErrorCode::AccountDeletionPending,
-                            "account deletion is pending",
-                        )
-                        .with_hint(next_step.clone());
+                        let err = CliError::local(ErrorCode::AccountDeletionPending, err_msg);
                         issues.push(DoctorIssue {
                             priority: 9,
                             problem: "account_deletion_pending",
@@ -636,6 +637,7 @@ pub(crate) async fn cmd_doctor(
                             ),
                         ));
                     }
+                    deletion_cmd_globals = Some(cmd_globals);
                 }
             }
             RemoteCheckOutcome::CliOutdated { err, min, latest } => {
