@@ -707,24 +707,33 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
     );
     let _ = captured_rx.recv().await;
 
-    // 7. Missing payout wallet error prints the promise before PUT, does NOT print Saved, and
-    //    surfaces a hint naming `--wallet`.
+    // 7. Missing payout wallet error prints ONLY the refusal (never the promise or Saved) and
+    //    surfaces the one qualified `profile set-price 10 --wallet <address on Base>` command.
     fail_missing_wallet.store(true, Ordering::Relaxed);
     let err_out = hgy.output(&["profile", "set-price", "10"]).await?;
-    assert_ne!(err_out.status.code(), Some(0));
+    assert_eq!(err_out.status.code(), Some(2));
     let err_stdout = String::from_utf8_lossy(&err_out.stdout);
     let err_stderr = String::from_utf8_lossy(&err_out.stderr);
     assert!(
-        err_stdout.contains("This price is a promise. Your profile will say:"),
-        "promise must be printed before PUT: {err_stdout}"
+        err_stdout.trim().is_empty(),
+        "missing payout wallet refusal must print nothing on stdout: {err_stdout}"
     );
     assert!(
-        !err_stdout.contains("Saved."),
-        "must not print Saved when PUT fails: {err_stdout}"
+        !err_stdout.contains("This price is a promise")
+            && !err_stderr.contains("This price is a promise")
+            && !err_stderr.contains("message_price_promise"),
+        "missing payout wallet refusal must not print the promise:\nstdout={err_stdout}\nstderr={err_stderr}"
     );
-    assert!(
-        err_stderr.contains("--wallet"),
-        "payout_wallet_required hint must name --wallet: {err_stderr}"
+    let err_json: Value = serde_json::from_str(err_stderr.trim())?;
+    let expected_wallet_hint = format!(
+        "run `hgy --server {base_url} --keystore {} --passphrase-file {} profile set-price 10 --wallet <address on Base>`",
+        ks_path.display(),
+        pass_file.display(),
+    );
+    assert_eq!(
+        err_json["hint"].as_str(),
+        Some(expected_wallet_hint.as_str()),
+        "payout_wallet_required hint unexpected: {err_json}"
     );
     let _ = captured_rx.recv().await;
     fail_missing_wallet.store(false, Ordering::Relaxed);

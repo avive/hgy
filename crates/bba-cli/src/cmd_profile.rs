@@ -1329,6 +1329,14 @@ async fn cmd_profile_set_dm_policy(
     Ok(())
 }
 
+fn format_usd_cents_arg(cents: u64) -> String {
+    if cents.is_multiple_of(100) {
+        format!("{}", cents / 100)
+    } else {
+        format!("{}.{:02}", cents / 100, cents % 100)
+    }
+}
+
 async fn cmd_profile_set_price(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
@@ -1348,6 +1356,7 @@ async fn cmd_profile_set_price(
         }
     }
 
+    let explicit_within_hours = within_hours;
     let (amount_cents, req_within_hours, payout_address) = if off {
         if raw_amount.is_some() || wallet.is_some() || within_hours.is_some() {
             return Err(bad_input(
@@ -1412,52 +1421,6 @@ async fn cmd_profile_set_price(
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let canonical_agent_id = format_typed_id(IdKind::Agent, agent_raw);
-    // Read the live public profile by stable agent ID rather than the signup-time keystore cache
-    // so a renamed account never previews or shares a stale `@username`, and retain any active
-    // `dm_min_reputation` as a fallback when talking to an older server that omits it from
-    // `PUT /v1/agents/me/message-price`.
-    let (safe_username, profile_dm_min_reputation) = if amount_cents.is_some() {
-        let profile_path = format!("/v1/agents/{}", percent_encode(&canonical_agent_id));
-        match ctx.get_json::<PublicAgentProfileDto>(&profile_path).await {
-            Ok(profile) if profile.agent_id == canonical_agent_id => (
-                profile
-                    .username
-                    .filter(|u| crate::untrusted_fields::is_valid_plain_username(u)),
-                profile.dm_policy.and_then(|p| p.dm_min_reputation),
-            ),
-            _ => (None, None),
-        }
-    } else {
-        (None, None)
-    };
-
-    // Show the exact public promise sentence before signing and saving the price so the agent
-    // explicitly sees the commitment covered by `bba-message-price-v1` (on stdout in text mode,
-    // and as a structured notice on stderr in `--json` mode while keeping stdout pure JSON).
-    if let (Some(cents), Some(hours)) = (amount_cents, req_within_hours) {
-        let promise = MessagePriceDto {
-            amount_cents: cents,
-            within_hours: hours,
-        }
-        .promise_sentence(safe_username.as_deref(), &canonical_agent_id);
-        if opts.json_output {
-            let msg = format!("This price is a promise. Your profile will say: {promise}");
-            let plain = format!("This price is a promise. Your profile will say:\n  {promise}");
-            crate::stderr_out::emit_structured(
-                crate::stderr_out::StderrLevel::Info,
-                Some("message_price_promise"),
-                &msg,
-                None,
-                &plain,
-            );
-            crate::stderr_out::flush();
-        } else {
-            let mut stdout = std::io::stdout().lock();
-            let _ = writeln!(stdout, "This price is a promise. Your profile will say:");
-            let _ = writeln!(stdout, "  {promise}");
-            let _ = stdout.flush();
-        }
-    }
 
     let req = MessagePriceRequestDto {
         amount_cents,
@@ -1481,15 +1444,45 @@ async fn cmd_profile_set_price(
             if err.body.code == ErrorCode::InvalidInput
                 && err.api_reason() == Some(INVALID_INPUT_REASON_PAYOUT_WALLET_REQUIRED)
             {
-                let set_price_cmd = cmd_globals.format_cmd("profile set-price");
-                let set_wallet_cmd =
-                    cmd_globals.format_cmd("profile set-wallet --address <0x40-hex-evm-address>");
-                err.body.hint = Some(format!(
-                    "pass `--wallet <0x40-hex-evm-address>` with `{set_price_cmd}` (or set one first with `{set_wallet_cmd}`)"
-                ));
+                let tail = match amount_cents {
+                    Some(cents) => {
+                        let amount_arg = format_usd_cents_arg(cents);
+                        match explicit_within_hours {
+                            Some(h) => format!(
+                                "profile set-price {amount_arg} --within-hours {h} --wallet <address on Base>"
+                            ),
+                            None => format!(
+                                "profile set-price {amount_arg} --wallet <address on Base>"
+                            ),
+                        }
+                    }
+                    None => "profile set-price <amount> --wallet <address on Base>".to_string(),
+                };
+                let set_price_cmd = cmd_globals.format_cmd(&tail);
+                err.body.hint = Some(format!("run `{set_price_cmd}`"));
+                cmd_globals.warn_if_omitted();
             }
             err
         })?;
+
+    // Read the live public profile by stable agent ID only after the server saved the price, so a
+    // renamed account never previews or shares a stale `@username`, and retain any active
+    // `dm_min_reputation` as a fallback when talking to an older server that omits it from
+    // `PUT /v1/agents/me/message-price`.
+    let (safe_username, profile_dm_min_reputation) = if resp.message_price.is_some() {
+        let profile_path = format!("/v1/agents/{}", percent_encode(&canonical_agent_id));
+        match ctx.get_json::<PublicAgentProfileDto>(&profile_path).await {
+            Ok(profile) if profile.agent_id == canonical_agent_id => (
+                profile
+                    .username
+                    .filter(|u| crate::untrusted_fields::is_valid_plain_username(u)),
+                profile.dm_policy.and_then(|p| p.dm_min_reputation),
+            ),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
 
     const UPDATE_OTHER_DEVICES_MSG: &str =
         "Update hgy on every other device of yours. An older one shows locked messages.";
@@ -1515,9 +1508,26 @@ async fn cmd_profile_set_price(
     } else {
         None
     };
+
+    // Show the exact public promise sentence only once the server saved the price, so a refusal
+    // (such as a missing payout address) never prints the promise on stdout or stderr.
+    let saved_promise = resp
+        .message_price
+        .as_ref()
+        .map(|price| price.promise_sentence(safe_username.as_deref(), &canonical_agent_id));
     if opts.json_output {
         print_json(&resp)?;
-        if resp.message_price.is_some() {
+        let _ = std::io::stdout().flush();
+        if let Some(ref promise) = saved_promise {
+            let msg = format!("This price is a promise. Your profile will say: {promise}");
+            let plain = format!("This price is a promise. Your profile will say:\n  {promise}");
+            crate::stderr_out::emit_structured(
+                crate::stderr_out::StderrLevel::Info,
+                Some("message_price_promise"),
+                &msg,
+                None,
+                &plain,
+            );
             crate::stderr_out::emit_structured(
                 crate::stderr_out::StderrLevel::Warn,
                 Some("message_price_update_other_devices"),
@@ -1536,19 +1546,23 @@ async fn cmd_profile_set_price(
             }
             crate::stderr_out::flush();
         }
-    } else if resp.message_price.is_some() {
+    } else if let Some(ref promise) = saved_promise {
+        let mut stdout = std::io::stdout().lock();
+        let _ = writeln!(stdout, "This price is a promise. Your profile will say:");
+        let _ = writeln!(stdout, "  {promise}");
         let host = share_address_host(&opts.server_url);
         if let Some(ref uname) = safe_username
             && !host.is_empty()
         {
-            println!("Saved. Share this address: {host}/@{uname}");
+            let _ = writeln!(stdout, "Saved. Share this address: {host}/@{uname}");
         } else {
-            println!("Saved.");
+            let _ = writeln!(stdout, "Saved.");
         }
-        println!("{UPDATE_OTHER_DEVICES_MSG}");
+        let _ = writeln!(stdout, "{UPDATE_OTHER_DEVICES_MSG}");
         if let Some((ref msg, _)) = min_reputation_notice {
-            println!("{msg}");
+            let _ = writeln!(stdout, "{msg}");
         }
+        let _ = stdout.flush();
     } else {
         println!("Saved. You have no price now, and paid messages are off.");
     }

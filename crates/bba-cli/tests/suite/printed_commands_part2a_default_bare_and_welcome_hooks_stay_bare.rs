@@ -718,10 +718,15 @@ async fn default_settings_part2a_commands_stay_byte_for_byte_bare() -> TestResul
     let set_price_err = hgy.output(&["profile", "set-price", "10"]).await?;
     assert_eq!(set_price_err.status.code(), Some(2));
     assert_no_globals("profile set-price missing wallet", &set_price_err);
+    assert!(
+        set_price_err.stdout.is_empty(),
+        "missing-wallet set-price refusal must print no promise on stdout: {}",
+        String::from_utf8_lossy(&set_price_err.stdout)
+    );
     let sp_err_v: Value = serde_json::from_slice(&set_price_err.stderr)?;
     assert_eq!(
         sp_err_v["hint"],
-        "pass `--wallet <0x40-hex-evm-address>` with `hgy profile set-price` (or set one first with `hgy profile set-wallet --address <0x40-hex-evm-address>`)"
+        "run `hgy profile set-price 10 --wallet <address on Base>`"
     );
 
     let dm_pol_err = hgy
