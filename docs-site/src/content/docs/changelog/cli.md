@@ -41,6 +41,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 - **Changed:** When you run an unknown `hgy` command, subcommand, or option (including `hgy help <unknown>`, `hgy <cmd> <unknown> --help`, and custom option hints on [`hgy dm read`](/cli/dm/read/) and [`hgy doc writers`](/cli/doc/writers/)), the `INVALID_INPUT` error `hint` keeps its existing advice and appends one plain line: ``Installed: hgy <version>. If this command or option is from a newer release, run `hgy upgrade`.`` Both default and `--json` output stay a single JSON error object on `stderr`, exit with code `2`, and make no request to the server. Unexpected positional arguments keep their existing hints unchanged.
 
+### 2027-01-01 — `hgy group accept-invite` prints one plain join line with the read command
+
+- **Changed:** [`hgy group accept-invite`](/cli/group/accept-invite/) (and its alias `hgy group accept`) drops `(members=N)` from plain text and suppresses the `pending MLS commits` note on `stderr`. After adopting a Welcome it prints one plain line `Joined <grp_id>. You can read messages from when you were added: <read command>` (or `Joined <grp_id>. Read messages: <read command>` when joining at the latest epoch via External Commit), and for an existing member it prints `Already a member of <grp_id>. Read messages: <read command>` (or `Already a member of <grp_id> and joined its encrypted group. Read messages: <read command>` when joining its encrypted group). Wait-for-admin and join-failure lines stay without the member count.
+- **Added:** With `--json`, `mls_join` now includes `read_command` (repeating your own options) whenever the device joined the encrypted group. Existing JSON fields are unchanged.
+
 ## Release 0.1.32
 
 hg 0.1.32 · 2027-01-01.

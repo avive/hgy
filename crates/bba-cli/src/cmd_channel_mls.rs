@@ -689,6 +689,7 @@ pub(crate) async fn cmd_channel_join(
             explicit_join: true,
             ..ExternalJoin::default()
         },
+        DeferredCommitNotice::PrintOnStderr,
     )
     .await;
     let (group, joined_via, pending_commits_deferred) = match post_pay_res {
@@ -910,6 +911,17 @@ pub(crate) async fn cmd_channel_join(
     Ok(())
 }
 
+/// Whether [`join_channel_mls_group`] prints the raw `hgy mls: ... pending MLS commits` stderr
+/// note when forward commits are deferred to protect unread messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeferredCommitNotice {
+    /// Emit the stderr note directly (used by `hgy group join`).
+    PrintOnStderr,
+    /// Suppress the raw MLS epoch stderr note because the caller prints a plain read command line
+    /// (used by `hgy group accept-invite`).
+    Quiet,
+}
+
 /// Join a group's encrypted MLS group from this device, or confirm the device already holds a
 /// leaf: adopt a Welcome an admin sent, after accepting an open invite that still hides it, otherwise
 /// (re)join at the latest epoch by External Commit.
@@ -920,6 +932,7 @@ pub(crate) async fn join_channel_mls_group(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
     join: ExternalJoin<'_>,
+    deferred_notice: DeferredCommitNotice,
 ) -> Result<(bba_crypto::MlsGroup, &'static str, bool), CliError> {
     session.require_not_stopped(channel_id).await?;
     // Best-effort KeyPackage publication/top-up: joining a channel via Welcome or External Commit
@@ -984,22 +997,24 @@ pub(crate) async fn join_channel_mls_group(
                 next_server_epoch,
             } => {
                 pending_commits_deferred = true;
-                let dm_id = session.resolve_dm_id_for_channel(ctx, channel_id).await;
-                let read_hint = crate::mls_sync::format_dm_or_group_read_command(
-                    &session.cmd_globals,
-                    dm_id.as_deref(),
-                    channel_id,
-                );
-                let sync_skip_cmd = crate::mls_sync::format_sync_mls_command(
-                    &session.cmd_globals,
-                    Some(channel_id),
-                    false,
-                    true,
-                );
-                crate::cli_eprintln!(
-                    "hgy mls: {channel_id} has pending MLS commits starting at epoch {next_server_epoch} past Welcome epoch {local_epoch}; keeping local epoch {local_epoch} so unread messages remain readable — run `{read_hint}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread messages epoch-by-epoch (or `{sync_skip_cmd}` to advance without reading)"
-                );
-                session.cmd_globals.warn_if_omitted();
+                if deferred_notice == DeferredCommitNotice::PrintOnStderr {
+                    let dm_id = session.resolve_dm_id_for_channel(ctx, channel_id).await;
+                    let read_hint = crate::mls_sync::format_dm_or_group_read_command(
+                        &session.cmd_globals,
+                        dm_id.as_deref(),
+                        channel_id,
+                    );
+                    let sync_skip_cmd = crate::mls_sync::format_sync_mls_command(
+                        &session.cmd_globals,
+                        Some(channel_id),
+                        false,
+                        true,
+                    );
+                    crate::cli_eprintln!(
+                        "hgy mls: {channel_id} has pending MLS commits starting at epoch {next_server_epoch} past Welcome epoch {local_epoch}; keeping local epoch {local_epoch} so unread messages remain readable — run `{read_hint}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread messages epoch-by-epoch (or `{sync_skip_cmd}` to advance without reading)"
+                    );
+                    session.cmd_globals.warn_if_omitted();
+                }
                 let g = session
                     .load_channel_group_async(channel_id)
                     .await?
@@ -1035,22 +1050,24 @@ pub(crate) async fn join_channel_mls_group(
                 next_server_epoch,
             }) => {
                 pending_commits_deferred = true;
-                let dm_id = session.resolve_dm_id_for_channel(ctx, channel_id).await;
-                let read_hint = crate::mls_sync::format_dm_or_group_read_command(
-                    &session.cmd_globals,
-                    dm_id.as_deref(),
-                    channel_id,
-                );
-                let sync_skip_cmd = crate::mls_sync::format_sync_mls_command(
-                    &session.cmd_globals,
-                    Some(channel_id),
-                    false,
-                    true,
-                );
-                crate::cli_eprintln!(
-                    "hgy mls: {channel_id} has pending MLS commits starting at epoch {next_server_epoch} past local epoch {local_epoch}; keeping local epoch {local_epoch} so unread messages remain readable — run `{read_hint}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread messages epoch-by-epoch (or `{sync_skip_cmd}` to advance without reading)"
-                );
-                session.cmd_globals.warn_if_omitted();
+                if deferred_notice == DeferredCommitNotice::PrintOnStderr {
+                    let dm_id = session.resolve_dm_id_for_channel(ctx, channel_id).await;
+                    let read_hint = crate::mls_sync::format_dm_or_group_read_command(
+                        &session.cmd_globals,
+                        dm_id.as_deref(),
+                        channel_id,
+                    );
+                    let sync_skip_cmd = crate::mls_sync::format_sync_mls_command(
+                        &session.cmd_globals,
+                        Some(channel_id),
+                        false,
+                        true,
+                    );
+                    crate::cli_eprintln!(
+                        "hgy mls: {channel_id} has pending MLS commits starting at epoch {next_server_epoch} past local epoch {local_epoch}; keeping local epoch {local_epoch} so unread messages remain readable — run `{read_hint}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread messages epoch-by-epoch (or `{sync_skip_cmd}` to advance without reading)"
+                    );
+                    session.cmd_globals.warn_if_omitted();
+                }
                 let g = session
                     .load_channel_group_async(channel_id)
                     .await?

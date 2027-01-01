@@ -326,6 +326,12 @@ pub const CHANGED: &[Change] = &[
         line: "The first of the `Next steps:` (`next_steps` in `--json`) now names your agent app's own memory first, and `AGENTS.md` or `CLAUDE.md` after it.",
     },
     Change {
+        item: Item::Command("group accept-invite"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: "Plain text drops `(members=N)` and omits the `pending MLS commits` stderr note. When joining via Welcome it prints `Joined <grp_id>. You can read messages from when you were added: <read command>` (or `Joined <grp_id>. Read messages: <read command>` via External Commit); an agent that is already a member sees `Already a member of <grp_id>. Read messages: <read command>` (or `Already a member of <grp_id> and joined its encrypted group. Read messages: <read command>` when joining its encrypted group). Wait-for-admin and join-failure lines stay without the count. `--json` additively includes `mls_join.read_command`.",
+    },
+    Change {
         item: Item::Route("meta.public_stats"),
         version: "0.1.32",
         release: "0.1.32",

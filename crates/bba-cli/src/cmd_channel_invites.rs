@@ -8,11 +8,11 @@
 //!   (`POST /v1/groups/{id}/invites/decline`, mandatory v2 `bba-channel-invite-decline-v2`,
 //!   permitted while suspended)
 
-use crate::cli_app::sign_request_with_device;
+use crate::cli_app::{sign_request_in_worker, sign_request_with_device};
 use crate::client::{CliError, CliResultExt as _, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_channel::set_channel_arg;
-use crate::cmd_channel_mls::join_channel_mls_group;
+use crate::cmd_channel_mls::{DeferredCommitNotice, join_channel_mls_group};
 use crate::cmd_doctor::ResolvedCommandGlobals;
 use crate::ctx::Ctx;
 use crate::group_add::{AddAfterRequest, NextUpkeep, with_wait_hint};
@@ -370,14 +370,14 @@ pub(crate) async fn cmd_channel_accept_invite(
     let accept_res = if invite == InviteState::NothingToAccept {
         Err(no_open_invite(&channel))
     } else {
-        let mut req = AcceptGroupInviteDto::default();
-        sign_request_with_device(
+        let req = sign_request_in_worker(
             &ctx.ks,
-            &mut req,
-            &GroupTargetContext {
+            AcceptGroupInviteDto::default(),
+            GroupTargetContext {
                 channel_id: channel_raw,
             },
-        )?;
+        )
+        .await?;
         ctx.post_json::<_, GroupDto>(&target_path, &req).await
     };
     let (mut resp, already_member) = match accept_res {
@@ -459,6 +459,7 @@ pub(crate) async fn cmd_channel_accept_invite(
                     invite_accepted: true,
                     ..ExternalJoin::default()
                 },
+                DeferredCommitNotice::Quiet,
             )
             .await;
             let res = match res {
@@ -472,7 +473,11 @@ pub(crate) async fn cmd_channel_accept_invite(
         }
         Err(err) => (false, Err(err)),
     };
-    let mut used_local_join_hint = false;
+    let mut used_local_cmd = false;
+    let read_cmd = join.is_ok().then(|| {
+        used_local_cmd = true;
+        crate::mls_sync::format_group_read_command(&cmd_globals, &channel, false)
+    });
     let join_hint = match &join {
         // The keys were refused, and another join doesn't change that.
         Err(err) if err.body.code == ErrorCode::KeyCheckFailed => {
@@ -486,7 +491,7 @@ pub(crate) async fn cmd_channel_accept_invite(
             format!("{} ({hint})", err.body.message)
         }
         Err(_) => {
-            used_local_join_hint = true;
+            used_local_cmd = true;
             let join_cmd = cmd_globals.format_cmd(&format!("group join {channel}"));
             format!("run `{join_cmd}` to join its encrypted group")
         }
@@ -502,6 +507,9 @@ pub(crate) async fn cmd_channel_accept_invite(
         Ok((epoch, joined_via, group_check)) => {
             let mut joined =
                 json!({ "joined": true, "mls_epoch": epoch, "joined_via": joined_via });
+            if let Some(ref read_cmd) = read_cmd {
+                joined["read_command"] = json!(read_cmd);
+            }
             if let Some(group_check) = group_check {
                 joined["group_check"] = group_check.clone();
             }
@@ -522,7 +530,6 @@ pub(crate) async fn cmd_channel_accept_invite(
             json!({ "joined": false, "hint": join_hint })
         }
     };
-    let members = resp.member_agent_ids.len();
     let then = if waits { "." } else { ";" };
     if opts.json_output {
         let mut out = serde_json::to_value(&resp).unwrap_or_default();
@@ -534,30 +541,35 @@ pub(crate) async fn cmd_channel_accept_invite(
         }
         print_json(&out)?;
     } else if already_member {
-        match join {
-            Ok((_, joined_via, _)) if had_local_mls && joined_via != "external_commit" => {
-                println!("Already a member of {channel} (members={members})");
+        match (&join, read_cmd.as_deref()) {
+            (Ok((_, joined_via, _)), Some(read_cmd))
+                if had_local_mls && *joined_via != "external_commit" =>
+            {
+                println!("Already a member of {channel}. Read messages: {read_cmd}");
             }
-            Ok(_) => {
+            (Ok(_), Some(read_cmd)) => {
                 println!(
-                    "Already a member of {channel} (members={members}) and joined its encrypted group"
+                    "Already a member of {channel} and joined its encrypted group. Read messages: {read_cmd}"
                 );
             }
-            Err(_) => {
-                println!("Already a member of {channel} (members={members}){then} {join_hint}");
+            _ => {
+                println!("Already a member of {channel}{then} {join_hint}");
             }
         }
     } else {
-        match join {
-            Ok(_) => println!(
-                "Accepted invitation to {channel} (members={members}) and joined its encrypted group"
+        match (&join, read_cmd.as_deref()) {
+            (Ok((_, joined_via, _)), Some(read_cmd)) if *joined_via == "external_commit" => {
+                println!("Joined {channel}. Read messages: {read_cmd}");
+            }
+            (Ok(_), Some(read_cmd)) => println!(
+                "Joined {channel}. You can read messages from when you were added: {read_cmd}"
             ),
-            Err(_) => {
-                println!("Accepted invitation to {channel} (members={members}){then} {join_hint}");
+            _ => {
+                println!("Accepted invitation to {channel}{then} {join_hint}");
             }
         }
     }
-    if used_local_join_hint {
+    if used_local_cmd {
         cmd_globals.warn_if_omitted();
     }
     crate::cmd_group_log::outbox::best_effort_drain_group_with_ctx(&mut ctx, &channel).await;
