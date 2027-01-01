@@ -2110,6 +2110,8 @@ async fn run_parsed(
             }
             if err.has_no_passphrase_source() {
                 Err(with_join_steps_file_hint(opts, err).await)
+            } else if matches!(cmd.as_str(), "group" | "doc") {
+                Err(with_open_group_invite_hint(opts, err).await)
             } else {
                 Err(err)
             }
@@ -2562,6 +2564,62 @@ async fn with_join_steps_file_hint(opts: &GlobalOpts, error: CliError) -> CliErr
     error.with_hint(format!(
         "A passphrase file is at {shown_path}. If it belongs to this keystore, run the command again with --passphrase-file {flag_arg}, or set HGY_PASSPHRASE_FILE to it."
     ))
+}
+
+/// When a `group` or `doc` command fails with a confirmed API `404 NOT_FOUND` on
+/// `/v1/groups/<grp_id>…`, check the caller's own pending invites once
+/// (`GET /v1/groups/invites?group_id=<grp_id>`) so an unaccepted invitee sees an actionable
+/// `hgy group accept-invite <grp_id>` hint carrying its own caller options instead of a bare
+/// `"group not found"`. If no invite matches or the lookup fails, the original error stays as is.
+#[inline(never)]
+async fn with_open_group_invite_hint(opts: &GlobalOpts, mut error: CliError) -> CliError {
+    if !error.is_confirmed_api_not_found() {
+        return error;
+    }
+    if matches!(
+        error.body.hint.as_deref(),
+        Some("living_doc_not_found" | "living_doc_policy_not_found")
+    ) {
+        return error;
+    }
+    let Some(group_id) = error.not_found_group_id().map(str::to_string) else {
+        return error;
+    };
+    let Ok(group_raw) = parse_typed_id(IdKind::Channel, &group_id) else {
+        return error;
+    };
+    // Only look up invites when the failing command already resolved a keystore passphrase so this
+    // error-path check can never trigger an interactive prompt.
+    if opts.resolved_passphrase.get().is_none() {
+        return error;
+    }
+    let Ok(mut ctx) = Ctx::open_async(opts).await else {
+        return error;
+    };
+    let path = format!("/v1/groups/invites?group_id={}", percent_encode(&group_id));
+    let Ok(shown) = ctx
+        .get_json::<bba_proto::PendingGroupInvitesResponseDto>(&path)
+        .await
+    else {
+        return error;
+    };
+    let has_invite = shown
+        .invites
+        .iter()
+        .any(|inv| parse_typed_id(IdKind::Channel, &inv.group_id) == Ok(group_raw));
+    if !has_invite {
+        return error;
+    }
+    let Ok(cmd_globals) = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await
+    else {
+        return error;
+    };
+    let accept_cmd = cmd_globals.format_cmd(&format!("group accept-invite {group_id}"));
+    cmd_globals.warn_if_omitted();
+    error.body.hint = Some(format!(
+        "You have an open invite to {group_id}. To accept it: `{accept_cmd}`. Then try again."
+    ));
+    error
 }
 
 /// Exact guarded one-liner printed when bare `hgy init` is run without a passphrase source.

@@ -8422,6 +8422,9 @@ async fn authorize_owner_epoch0_bootstrap(
         .await;
     match group_res {
         Ok(group_dto) => {
+            // Membership/ownership is confirmed by `GET /v1/groups/{id}`, so the earlier
+            // `group-info` 404 is not an unaccepted invite.
+            gi_err.clear_not_found_group_id();
             let id_matches =
                 parse_typed_id(IdKind::Channel, &group_dto.group_id).ok() == Some(chn_raw);
             let is_owner = id_matches
@@ -8488,6 +8491,7 @@ async fn authorize_owner_epoch0_bootstrap(
                             &stream,
                         ));
                     }
+                    gi_err.clear_not_found_group_id();
                     gi_err.body.message = format!(
                         "stream group {channel_id} is already at MLS epoch {} and cannot be re-bootstrapped at epoch 0",
                         stream.mls_epoch

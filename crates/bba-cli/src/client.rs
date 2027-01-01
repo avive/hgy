@@ -445,6 +445,10 @@ pub struct CliErrorExtra {
     /// boundary when `hint` is `payable_x402_address_required` or `payable_address_missing`, so
     /// [`CliError::to_stderr_json_line`] stays pure in-memory without touching disk.
     pub wallet_next_command: Option<String>,
+    /// Canonical `grp_…` target recorded when an authenticated `/v1/groups/<grp_id>…` request
+    /// (other than `/invites/accept` or `/invites/decline`) fails with a confirmed API `404
+    /// NOT_FOUND`. Internal: never serialized on its own.
+    pub not_found_group_id: Option<String>,
     /// Serializable structured recovery/progress detail blocks flattened into `stderr` JSON.
     pub details: Vec<ErrorDetails>,
 }
@@ -870,6 +874,30 @@ impl CliError {
             && self.parsed_from_api_error
             && self.server_http_status == Some(404)
             && self.body.code == ErrorCode::NotFound
+    }
+
+    /// Canonical `grp_…` ID captured from a confirmed API `404 NOT_FOUND` on an authenticated
+    /// `/v1/groups/<grp_id>…` request, if any.
+    pub(crate) fn not_found_group_id(&self) -> Option<&str> {
+        self.extra
+            .as_deref()
+            .and_then(|e| e.not_found_group_id.as_deref())
+    }
+
+    /// Record the canonical `grp_…` ID of an authenticated `/v1/groups/<grp_id>…` request that
+    /// returned a confirmed API `404 NOT_FOUND`.
+    pub(crate) fn set_not_found_group_id(&mut self, group_id: String) {
+        self.extra
+            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
+            .not_found_group_id = Some(group_id);
+    }
+
+    /// Clear any recorded `not_found_group_id` when a command already proved membership (for
+    /// example via `GET /v1/groups/{id}`) or is itself accepting/declining an invite.
+    pub(crate) fn clear_not_found_group_id(&mut self) {
+        if let Some(extra) = self.extra.as_deref_mut() {
+            extra.not_found_group_id = None;
+        }
     }
 
     /// `details.reason` of an error that the API sent: the word that names the case, where the code
@@ -4133,6 +4161,12 @@ impl BbaHttpClient {
                         .map(str::to_string),
                 );
             }
+            if bearer.is_some()
+                && err.is_confirmed_api_not_found()
+                && let Some(group_id) = group_id_from_api_path(path_and_query)
+            {
+                err.set_not_found_group_id(group_id);
+            }
             return Err(err);
         }
 
@@ -4626,6 +4660,25 @@ async fn read_bounded_body_with_cap(
         }
     }
     Ok(out)
+}
+
+/// Extract and canonicalize `<grp_id>` from `/v1/groups/<grp_id>` or `/v1/groups/<grp_id>/…`,
+/// excluding `/invites/accept` and `/invites/decline` so invite acceptance/decline errors never
+/// trigger an extra open-invite lookup.
+fn group_id_from_api_path(path_and_query: &str) -> Option<String> {
+    let path = path_and_query
+        .split_once('?')
+        .map_or(path_and_query, |(p, _)| p);
+    let rest = path.strip_prefix("/v1/groups/")?;
+    let (seg, tail) = match rest.split_once('/') {
+        Some((seg, tail)) => (seg, Some(tail)),
+        None => (rest, None),
+    };
+    if matches!(tail, Some("invites/accept" | "invites/decline")) {
+        return None;
+    }
+    let raw = bba_proto::parse_typed_id(bba_proto::IdKind::Channel, seg).ok()?;
+    Some(bba_proto::format_typed_id(bba_proto::IdKind::Channel, raw))
 }
 
 /// Minimal percent-encoding for URL query values without adding external crates.

@@ -548,6 +548,12 @@ pub const CHANGED: &[Change] = &[
         line: "With `--member … --json`, each `member_invites` entry whose agent was added now has `can_read_from_now_on: true` (omitted when `added` is `false`).",
     },
     Change {
+        item: Item::Command("doc ls"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "When a group or Living Document command ends in `NOT_FOUND` while you have an open invite to that group, `hgy` checks your own invites and adds a `hint` naming `hgy group accept-invite <grp_id>` with your options.",
+    },
+    Change {
         item: Item::Route("groups.list_pending_group_invites"),
         version: "0.1.34",
         release: "0.1.34",

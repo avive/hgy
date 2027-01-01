@@ -188,6 +188,10 @@ async fn spawn_mock(
                         .unwrap_or_default(),
                     )
                 }
+                ("GET", "/v1/groups/invites") => (
+                    StatusCode::OK,
+                    serde_json::to_vec(&json!({ "invites": [] })).unwrap_or_default(),
+                ),
                 ("GET", p)
                     if p.starts_with("/v1/groups/") && !p["/v1/groups/".len()..].contains('/') =>
                 {
