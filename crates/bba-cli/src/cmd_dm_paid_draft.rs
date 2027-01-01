@@ -45,7 +45,7 @@ use crate::paid_dm_drafts::{
 };
 use crate::paid_dm_wallet::{
     COINBASE_WALLET_SIGN_FIELD_TYPED_DATA, COINBASE_WALLET_TOOL_GET_WALLETS,
-    COINBASE_WALLET_TOOL_SIGN,
+    COINBASE_WALLET_TOOL_SIGN, format_wallet_pay_instruction, wallet_pay_guide_url,
 };
 use crate::payment_commitment_cli::{
     MAX_PAYMENT_COMMITMENT_FILE_BYTES, MIN_COMMITMENT_VALID_AHEAD_SECS, OutboundMetadataFields,
@@ -650,6 +650,7 @@ pub(crate) async fn cmd_dm_create_paid_draft(
         out.insert("valid_before".into(), json!(valid_before));
         out.insert("expires_at_ms".into(), json!(expires_at_ms));
         out.insert("wallet_tool".into(), json!(COINBASE_WALLET_TOOL_SIGN));
+        out.insert("wallet_guide_url".into(), json!(wallet_pay_guide_url()));
         out.insert(
             "wallet_field".into(),
             json!(COINBASE_WALLET_SIGN_FIELD_TYPED_DATA),
@@ -670,9 +671,7 @@ pub(crate) async fn cmd_dm_create_paid_draft(
         println!(
             "Draft {draft_id} saved. Not sent yet: your owner's wallet has to sign {amount_usd} to {display}."
         );
-        println!(
-            "Give `{COINBASE_WALLET_SIGN_FIELD_TYPED_DATA}` from `{show_cmd}` to the wallet's `{COINBASE_WALLET_TOOL_SIGN}` tool."
-        );
+        println!("{}", format_wallet_pay_instruction(&show_cmd));
         println!("Save the signature in a file, then run: {send_cmd}");
         println!(
             "Draft {draft_id} stays on this computer for 24 hours and is not included in a state bundle."
@@ -805,6 +804,7 @@ pub(crate) async fn cmd_dm_show_paid_draft(
         out.insert("expires_at_ms".into(), json!(draft.expires_at_ms));
         out.insert("before_you_pay".into(), json!(MESSAGE_PRICE_BEFORE_YOU_PAY));
         out.insert("wallet_tool".into(), json!(COINBASE_WALLET_TOOL_SIGN));
+        out.insert("wallet_guide_url".into(), json!(wallet_pay_guide_url()));
         out.insert(
             "wallet_field".into(),
             json!(COINBASE_WALLET_SIGN_FIELD_TYPED_DATA),
@@ -838,9 +838,7 @@ pub(crate) async fn cmd_dm_show_paid_draft(
             draft.valid_before
         );
         println!("{MESSAGE_PRICE_BEFORE_YOU_PAY}");
-        println!(
-            "Give `{COINBASE_WALLET_SIGN_FIELD_TYPED_DATA}` from `{show_cmd}` to the wallet's `{COINBASE_WALLET_TOOL_SIGN}` tool."
-        );
+        println!("{}", format_wallet_pay_instruction(&show_cmd));
         println!("Save the signature in a file, then run: {send_cmd}");
         cmds.warn_if_omitted();
     }

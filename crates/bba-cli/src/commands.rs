@@ -7422,7 +7422,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<n>"),
                 false,
                 Some("1"),
-                "Inspect a saved paid-message draft (`--json` outputs `typed_data` for the owner's wallet `sign` tool) or send it together with `--signature <file|->`.",
+                "Inspect a saved paid-message draft (`--json` outputs `typed_data` for the owner's wallet to sign; see /guides/connect-your-wallet/#pay) or send it together with `--signature <file|->`.",
             ),
             flag(
                 "--signature",

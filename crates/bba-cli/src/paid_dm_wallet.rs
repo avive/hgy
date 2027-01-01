@@ -31,6 +31,47 @@ pub const COINBASE_WALLET_CHAIN_BASE_MAINNET: &str = "base";
 #[cfg(feature = "test-doubles")]
 pub const COINBASE_WALLET_CHAIN_BASE_SEPOLIA: &str = "base-sepolia";
 
+/// Relative docs path for signing a paid message with the owner's wallet.
+pub const WALLET_GUIDE_PAY_PATH: &str = "/guides/connect-your-wallet/#pay";
+/// Relative docs path for withdrawing a paid message with the owner's wallet.
+pub const WALLET_GUIDE_WITHDRAW_PATH: &str = "/guides/connect-your-wallet/#withdraw";
+
+/// Full docs URL for signing a paid message with the owner's wallet, using the active docs origin.
+#[must_use]
+pub fn wallet_pay_guide_url() -> String {
+    bba_proto::docs::docs_url(WALLET_GUIDE_PAY_PATH)
+}
+
+/// Full docs URL for withdrawing a paid message with the owner's wallet, using the active docs origin.
+#[must_use]
+pub fn wallet_withdraw_guide_url() -> String {
+    bba_proto::docs::docs_url(WALLET_GUIDE_WITHDRAW_PATH)
+}
+
+/// Plain-text withdrawal instruction printed by `hgy dm open` (for one message or several).
+#[must_use]
+pub fn format_wallet_withdraw_instruction(json_cmd: &str, multiple: bool) -> String {
+    let guide_url = wallet_withdraw_guide_url();
+    if multiple {
+        format!(
+            "Run `{json_cmd}` for `wallet_request`: your owner's wallet sends these calls, and your owner approves them there. Guide: {guide_url}"
+        )
+    } else {
+        format!(
+            "Run `{json_cmd}` for `wallet_request`: your owner's wallet sends this call, and your owner approves it there. Guide: {guide_url}"
+        )
+    }
+}
+
+/// Plain-text signing instruction printed by `hgy dm send --pay` and `hgy dm send --draft <n>`.
+#[must_use]
+pub fn format_wallet_pay_instruction(show_cmd: &str) -> String {
+    let guide_url = wallet_pay_guide_url();
+    format!(
+        "Run `{show_cmd}` for `typed_data`: your owner's wallet signs this data, and your owner approves it there. Guide: {guide_url}"
+    )
+}
+
 /// Maximum number of paid messages opened in a single `hgy dm open` batch (`design doc 43` §1).
 pub const MAX_DM_OPEN_BATCH: usize = 20;
 

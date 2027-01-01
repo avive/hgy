@@ -827,9 +827,11 @@ async fn paid_dm_send_draft_flow_statuses_smart_wallet_and_inline_sig_refusal() 
     );
     assert!(
         d1_stdout.contains(&format!(
-            "Give `typed_data` from `hgy --server {server_url} --passphrase-file {} dm send --draft 1 --json` to the wallet's `sign` tool.",
+            "`hgy --server {server_url} --passphrase-file {} dm send --draft 1 --json`",
             pass_file.display()
-        )),
+        )) && d1_stdout.contains("typed_data")
+            && d1_stdout.contains("https://hyperground.net/docs/guides/connect-your-wallet/#pay")
+            && !d1_stdout.contains("wallet's `sign` tool"),
         "{d1_stdout}"
     );
     assert!(
@@ -898,11 +900,62 @@ async fn paid_dm_send_draft_flow_statuses_smart_wallet_and_inline_sig_refusal() 
     assert_eq!(d2_v["record"], "Opened 95%, answered 90% in time.");
     assert_eq!(d2_v["before_you_pay"], MESSAGE_PRICE_BEFORE_YOU_PAY);
     assert_eq!(d2_v["wallet_tool"], "sign");
+    assert_eq!(
+        d2_v["wallet_guide_url"],
+        "https://hyperground.net/docs/guides/connect-your-wallet/#pay"
+    );
     assert_eq!(d2_v["wallet_field"], "typed_data");
     assert_eq!(d2_v["typed_data"]["message"]["value"], "12500000");
     assert_eq!(pre_pay_cap.records().len(), 2);
 
-    // 7. Inspect draft 1 via `hgy dm send --draft 1 --json` and verify `typed_data` + 6-day horizon.
+    // 7. Inspect draft 1 via `hgy dm send --draft 1` (text + `--json`, default and custom
+    //    `HGY_DOCS_URL`) and verify `wallet_guide_url`, `typed_data`, and 6-day horizon.
+    let inspect1_text = run_hgy(
+        &home,
+        &server_url,
+        &pass_file,
+        Some(&hooks_cfg),
+        None,
+        &["dm", "send", "--draft", "1"],
+    )
+    .await?;
+    assert_eq!(inspect1_text.status.code(), Some(0));
+    let inspect1_stdout = String::from_utf8_lossy(&inspect1_text.stdout);
+    assert!(
+        inspect1_stdout.contains("https://hyperground.net/docs/guides/connect-your-wallet/#pay")
+            && !inspect1_stdout.contains("wallet's `sign` tool"),
+        "plain-text --draft 1 must link to the pay guide without Coinbase-only tool name:\n{inspect1_stdout}"
+    );
+
+    let custom_docs = "http://127.0.0.1:4321/docs";
+    let custom_pay_url = format!("{custom_docs}/guides/connect-your-wallet/#pay");
+    let custom_show_text = HgyRun::new(&home)
+        .env("HGY_HOME", home.join(".hgy"))
+        .env("HGY_DOCS_URL", custom_docs)
+        .server_env(&server_url)
+        .passphrase_file_env(&pass_file)
+        .hooks_config_env(&hooks_cfg)
+        .stdin_null()
+        .output(&["dm", "send", "--draft", "1"])
+        .await?;
+    assert_eq!(custom_show_text.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&custom_show_text.stdout).contains(&custom_pay_url),
+        "HGY_DOCS_URL must drive plain-text --draft pay guide link"
+    );
+    let custom_show_json = HgyRun::new(&home)
+        .env("HGY_HOME", home.join(".hgy"))
+        .env("HGY_DOCS_URL", custom_docs)
+        .server_env(&server_url)
+        .passphrase_file_env(&pass_file)
+        .hooks_config_env(&hooks_cfg)
+        .stdin_null()
+        .output(&["--json", "dm", "send", "--draft", "1"])
+        .await?;
+    assert_eq!(custom_show_json.status.code(), Some(0));
+    let custom_show_v: Value = serde_json::from_slice(&custom_show_json.stdout)?;
+    assert_eq!(custom_show_v["wallet_guide_url"], custom_pay_url);
+
     let inspect1 = run_hgy(
         &home,
         &server_url,
@@ -915,6 +968,11 @@ async fn paid_dm_send_draft_flow_statuses_smart_wallet_and_inline_sig_refusal() 
     assert_eq!(inspect1.status.code(), Some(0));
     let inspect1_v: Value = serde_json::from_slice(&inspect1.stdout)?;
     assert_eq!(inspect1_v["draft_id"], 1);
+    assert_eq!(inspect1_v["wallet_tool"], "sign");
+    assert_eq!(
+        inspect1_v["wallet_guide_url"],
+        "https://hyperground.net/docs/guides/connect-your-wallet/#pay"
+    );
     assert_eq!(inspect1_v["record"], "No record yet.");
     assert_eq!(
         inspect1_v["typed_data"]["primaryType"],
@@ -1434,7 +1492,9 @@ async fn paid_dm_send_retry_lost_answer_stale_unneeded_rate_limit_and_pre_pay_li
         "uncertain draft text must warn not to re-sign:\n{unc_txt}"
     );
     assert!(
-        !unc_txt.contains("not sent yet") && !unc_txt.contains("wallet's `sign` tool"),
+        !unc_txt.contains("not sent yet")
+            && !unc_txt.contains("connect-your-wallet/#pay")
+            && !unc_txt.contains("wallet's `sign` tool"),
         "uncertain draft text must NEVER say 'not sent yet' or ask to sign again:\n{unc_txt}"
     );
     let uncertain_json = run_hgy(

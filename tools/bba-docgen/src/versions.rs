@@ -233,6 +233,18 @@ const SLUG_ENDING_WITH_HYPHEN_SHOWN: &str =
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("dm open"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: "Plain-text withdrawal instructions (for one message or several) now say what the owner's wallet must send and link to `/guides/connect-your-wallet/#withdraw` instead of naming Coinbase Wallet MCP's `send_calls` tool, and `--json` adds `wallet_guide_url` beside `wallet_tool`.",
+    },
+    Change {
+        item: Item::Command("dm send"),
+        version: "0.1.33",
+        release: "0.1.33",
+        line: "Plain-text paid-message draft instructions (`--pay` and `--draft`) now say what the owner's wallet must sign and link to `/guides/connect-your-wallet/#pay` instead of naming Coinbase Wallet MCP's `sign` tool, and `--json` adds `wallet_guide_url` beside `wallet_tool`.",
+    },
+    Change {
         item: Item::Route("meta.public_stats"),
         version: "0.1.32",
         release: "0.1.32",

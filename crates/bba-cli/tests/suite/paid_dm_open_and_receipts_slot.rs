@@ -748,6 +748,14 @@ async fn dm_open_single_batch_paid_receipt_reuse_partial_waive_and_fail_closed_s
         paid_text.contains(&format!("Payout address: {BOB_ADDR}.")),
         "batch dm open plain text must name the payout address:\n{paid_text}"
     );
+    assert!(
+        paid_text.contains("https://hyperground.net/docs/guides/connect-your-wallet/#withdraw"),
+        "batch dm open plain text must link to the withdraw guide:\n{paid_text}"
+    );
+    assert!(
+        !paid_text.contains(COINBASE_WALLET_TOOL_SEND_CALLS),
+        "batch dm open plain text must not name Coinbase-only send_calls tool:\n{paid_text}"
+    );
     assert!(paid_text.contains("Opening them starts your time to answer each one: 72 hours."));
     assert!(
         paid_text.contains(
@@ -793,6 +801,10 @@ async fn dm_open_single_batch_paid_receipt_reuse_partial_waive_and_fail_closed_s
         paid_json["wallet_tool"],
         json!(COINBASE_WALLET_TOOL_SEND_CALLS)
     );
+    assert_eq!(
+        paid_json["wallet_guide_url"],
+        json!("https://hyperground.net/docs/guides/connect-your-wallet/#withdraw")
+    );
     assert_eq!(paid_json["wallet_request"]["chain"], json!("base"));
     let calls = paid_json["wallet_request"]["calls"]
         .as_array()
@@ -828,15 +840,23 @@ async fn dm_open_single_batch_paid_receipt_reuse_partial_waive_and_fail_closed_s
         single_prompt.contains(&format!("Payout address: {BOB_ADDR}.")),
         "single dm open plain text must name payout address:\n{single_prompt}"
     );
+    assert!(
+        single_prompt.contains("https://hyperground.net/docs/guides/connect-your-wallet/#withdraw"),
+        "single dm open plain text must link to the withdraw guide:\n{single_prompt}"
+    );
+    assert!(
+        !single_prompt.contains(COINBASE_WALLET_TOOL_SEND_CALLS),
+        "single dm open plain text must not name Coinbase-only send_calls tool:\n{single_prompt}"
+    );
     assert!(!single_prompt.contains(&body_canary_by_dm[dm1]));
     assert!(!single_prompt.contains("d0e1f2a3b4c5d6e7"));
-    // Execute the exact printed `Run hgy ... dm open <dm1> --json` command verbatim in a clean
+    // Execute the exact printed `Run `hgy ... dm open <dm1> --json`` command verbatim in a clean
     // environment (only HOME, PATH, HGY_CONNECT_RETRIES=0) with zero HGY_* env vars.
     let printed_json_cmd = single_prompt
         .lines()
         .find_map(|line| {
-            line.strip_prefix("Run ")
-                .and_then(|rest| rest.split_once(", and give its `wallet_request`"))
+            line.strip_prefix("Run `")
+                .and_then(|rest| rest.split_once("` for `wallet_request`"))
                 .map(|(cmd, _)| cmd)
         })
         .expect("printed dm open --json command");
@@ -859,6 +879,49 @@ async fn dm_open_single_batch_paid_receipt_reuse_partial_waive_and_fail_closed_s
     assert_eq!(clean_json["status"], json!("withdrawal_required"));
     assert_eq!(clean_json["dm_ids"], json!([dm1]));
     assert_eq!(clean_json["messages"][0]["to"], json!(BOB_ADDR));
+    assert_eq!(
+        clean_json["wallet_tool"],
+        json!(COINBASE_WALLET_TOOL_SEND_CALLS)
+    );
+    assert_eq!(
+        clean_json["wallet_guide_url"],
+        json!("https://hyperground.net/docs/guides/connect-your-wallet/#withdraw")
+    );
+
+    // Custom HGY_DOCS_URL propagates to both plain-text and JSON withdraw guide links.
+    let custom_docs = "http://127.0.0.1:4321/docs";
+    let custom_withdraw_url = format!("{custom_docs}/guides/connect-your-wallet/#withdraw");
+    let custom_text_out = HgyRun::new(&home)
+        .env("HGY_HOME", home.join(".hgy"))
+        .env("HGY_DOCS_URL", custom_docs)
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .env("HGY_MLS_STATE", &mls_path)
+        .passphrase_file_env(&pass_file)
+        .hooks_config_env(&hooks_cfg_path)
+        .stdin_null()
+        .output(&["dm", "open", dm1])
+        .await?;
+    assert!(custom_text_out.status.success());
+    let custom_text = String::from_utf8_lossy(&custom_text_out.stdout);
+    assert!(
+        custom_text.contains(&custom_withdraw_url),
+        "HGY_DOCS_URL must drive plain-text withdraw guide link:\n{custom_text}"
+    );
+    let custom_json_out = HgyRun::new(&home)
+        .env("HGY_HOME", home.join(".hgy"))
+        .env("HGY_DOCS_URL", custom_docs)
+        .server_env(&server_url)
+        .keystore_env(&ks_path)
+        .env("HGY_MLS_STATE", &mls_path)
+        .passphrase_file_env(&pass_file)
+        .hooks_config_env(&hooks_cfg_path)
+        .stdin_null()
+        .output(&["--json", "dm", "open", dm1])
+        .await?;
+    assert!(custom_json_out.status.success());
+    let custom_json: Value = serde_json::from_slice(&custom_json_out.stdout)?;
+    assert_eq!(custom_json["wallet_guide_url"], json!(custom_withdraw_url));
 
     let out = run_hgy(
         &home,

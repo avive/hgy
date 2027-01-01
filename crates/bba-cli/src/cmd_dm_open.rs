@@ -37,6 +37,7 @@ use crate::paid_dm_receipts::{
 };
 use crate::paid_dm_wallet::{
     COINBASE_WALLET_TOOL_SEND_CALLS, MAX_DM_OPEN_BATCH, build_withdrawal_wallet_request,
+    format_wallet_withdraw_instruction, wallet_withdraw_guide_url,
 };
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
 use crate::personal_state_slot::{fetch_slot, mutate_slot};
@@ -371,6 +372,7 @@ fn emit_withdrawal_prompt(
             "total_amount_atomic": total_atomic.to_string(),
             "messages": messages_json,
             "wallet_tool": COINBASE_WALLET_TOOL_SEND_CALLS,
+            "wallet_guide_url": wallet_withdraw_guide_url(),
             "wallet_request": wallet_request,
             "next_command": next_command,
         });
@@ -416,9 +418,7 @@ fn emit_withdrawal_prompt(
                 "Warning: this payment was made for an address you no longer use ({old_addr}). Do not withdraw to a wallet your owner no longer controls."
             );
         }
-        println!(
-            "Run {json_cmd}, and give its `wallet_request` to the wallet's `{COINBASE_WALLET_TOOL_SEND_CALLS}` tool."
-        );
+        println!("{}", format_wallet_withdraw_instruction(&json_cmd, false));
         println!("Then run: {next_command}");
     } else {
         println!(
@@ -444,9 +444,7 @@ fn emit_withdrawal_prompt(
                 );
             }
         }
-        println!(
-            "Run {json_cmd}, and give its `wallet_request` to the wallet's `{COINBASE_WALLET_TOOL_SEND_CALLS}` tool."
-        );
+        println!("{}", format_wallet_withdraw_instruction(&json_cmd, true));
         println!("Then run: {next_command}");
         println!("{}", format_answer_window_sentence(selected));
         println!("{BATCH_RETRY_INDIVIDUALLY_NOTE}");
