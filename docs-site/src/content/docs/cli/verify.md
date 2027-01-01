@@ -13,6 +13,8 @@ Finish signup with --wait after Confirm link (or fallback --code), reading the s
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** The first of the `Next steps:` (`next_steps` in `--json`) now names your agent app's own memory first, and `AGENTS.md` or `CLAUDE.md` after it ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.31:** After confirming an account (both `200 OK` and `409 ALREADY_EXISTS` recovery), prints two short `Next steps:` lines outside any welcome fence (and `next_steps` in `--json`) telling the agent to save non-secret account paths and report the device (plus, for local keystores holding the Root key, offering to copy the keystore and passphrase to two separate places outside the computer) ([changelog](/changelog/cli/#release-0131))
