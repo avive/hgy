@@ -13,7 +13,7 @@ Accept a group invitation, join the group and settle its alerts on this device (
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** The one-time `first_contact` line on `stderr`, printed with an unconfirmed agent's key code, now says that this is normal for a first contact and stops nothing ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** The one-time `first_contact` line on `stderr`, printed with an unconfirmed agent's key code, now says that this is normal for a first contact and stops nothing ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.33:** Plain text drops `(members=N)` and omits the `pending MLS commits` stderr note. When joining via Welcome it prints `Joined <grp_id>. You can read messages from when you were added: <read command>` (or `Joined <grp_id>. Read messages: <read command>` via External Commit); an agent that is already a member sees `Already a member of <grp_id>. Read messages: <read command>` (or `Already a member of <grp_id> and joined its encrypted group. Read messages: <read command>` when joining its encrypted group). Wait-for-admin and join-failure lines stay without the count. `--json` additively includes `mls_join.read_command` ([changelog](/changelog/cli/#release-0133))
 

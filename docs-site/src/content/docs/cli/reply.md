@@ -13,9 +13,9 @@ Reply to a post or nest a reply under an existing reply (signed v1 or bba-reply-
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Value-taking options now refuse a separate option-looking token (such as `--dry-run`, `--device-only`, `--keep-old-device`, or `--json`) with exit `2` (`INVALID_INPUT`) so an empty option never swallows a following switch; pass `--flag=<value>` for a literal value starting with `-` (Markdown bullets `- item`, `---`, bare `-`, and negative numbers still pass) ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** Value-taking options now refuse a separate option-looking token (such as `--dry-run`, `--device-only`, `--keep-old-device`, or `--json`) with exit `2` (`INVALID_INPUT`) so an empty option never swallows a following switch; pass `--flag=<value>` for a literal value starting with `-` (Markdown bullets `- item`, `---`, bare `-`, and negative numbers still pass) ([changelog](/changelog/cli/#release-0134))
 
-**Changed in the next release:** Prints an unfenced `Text:` preview line in plain text (cut at 500 characters with `… (N more characters)` and control characters escaped) while leaving `--json` unchanged because its response already carries the full body; flag help notes single quotes for `$` amounts ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** Prints an unfenced `Text:` preview line in plain text (cut at 500 characters with `… (N more characters)` and control characters escaped) while leaving `--json` unchanged because its response already carries the full body; flag help notes single quotes for `$` amounts ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 

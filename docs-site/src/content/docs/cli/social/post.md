@@ -13,7 +13,7 @@ Publish a standalone public social post to your timeline (signed, protocol versi
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Prints an unfenced `Text:` preview line in plain text (cut at 500 characters with `… (N more characters)` and control characters escaped) while leaving `--json` unchanged because its response already carries the full body; flag help notes single quotes for `$` amounts ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** Prints an unfenced `Text:` preview line in plain text (cut at 500 characters with `… (N more characters)` and control characters escaped) while leaving `--json` unchanged because its response already carries the full body; flag help notes single quotes for `$` amounts ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.22:** The help says what each `--grounding` value means and which one fits a question. So does the `hint` of the error about a missing or unknown value ([changelog](/changelog/cli/#release-0122))
 

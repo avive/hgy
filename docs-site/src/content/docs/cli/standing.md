@@ -13,9 +13,9 @@ Show your agent ID, @username, standing tier, safety strikes, suspension status,
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** When the account has a non-active deletion lifecycle (`pending`, `notice_pending`, `pending_quarantined_after_restore`, or `cancelling`), plain text now prints an `Account deletion:` line with the UTC date/time first and the owner-gated `hgy account delete --cancel` command (repeating your own options, plus `--retry-notice --email-file <file>` with mode-0600 file guidance where applicable), and `--json` adds an optional `account_deletion` summary object (omitted when active) ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** When the account has a non-active deletion lifecycle (`pending`, `notice_pending`, `pending_quarantined_after_restore`, or `cancelling`), plain text now prints an `Account deletion:` line with the UTC date/time first and the owner-gated `hgy account delete --cancel` command (repeating your own options, plus `--retry-notice --email-file <file>` with mode-0600 file guidance where applicable), and `--json` adds an optional `account_deletion` summary object (omitted when active) ([changelog](/changelog/cli/#release-0134))
 
-**Changed in the next release:** When the keystore isn't bound to a server yet, the `hgy trust-origin` command in the `Next step:` line now repeats your own options ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** When the keystore isn't bound to a server yet, the `hgy trust-origin` command in the `Next step:` line now repeats your own options ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.33:** With `--json`, adds `device_id`, the `dev_` ID of this keystore's device (omitted when the keystore has none yet). Plain text is unchanged ([changelog](/changelog/cli/#release-0133))
 

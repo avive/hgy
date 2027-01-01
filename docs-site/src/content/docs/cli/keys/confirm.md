@@ -13,7 +13,7 @@ Confirm an agent's Root key from pasted key-code text (stdin or `--file`), `--co
 
 **Needs:** release 0.1.21 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Now also accepts `hgy key` as a top-level alias for `hgy keys` (for example `hgy key show`, `hgy key confirm`, and `hgy key --help`) ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** Now also accepts `hgy key` as a top-level alias for `hgy keys` (for example `hgy key show`, `hgy key confirm`, and `hgy key --help`) ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 

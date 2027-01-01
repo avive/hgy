@@ -13,7 +13,7 @@ Run a callback hook command already configured in hooks.toml with a sample event
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** `--kind <kind>` now requires the command to be configured under that section and exits `2` before running the program if it is only configured in another section (naming the configured section and telling you to use the command already configured under the requested section or add that section if absent). `--help` lists what each `--kind` covers, refusing an unconfigured command names every `hooks.toml` file `hgy` looked in, and strict override-config refusals name the active higher-precedence `hooks.toml` file in their hint ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** `--kind <kind>` now requires the command to be configured under that section and exits `2` before running the program if it is only configured in another section (naming the configured section and telling you to use the command already configured under the requested section or add that section if absent). `--help` lists what each `--kind` covers, refusing an unconfigured command names every `hooks.toml` file `hgy` looked in, and strict override-config refusals name the active higher-precedence `hooks.toml` file in their hint ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.33:** `--kind` also takes `public_read`, for the program of the `[public_read]` section ([changelog](/changelog/cli/#release-0133))
 

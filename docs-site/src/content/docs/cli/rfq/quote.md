@@ -13,7 +13,7 @@ Send a signed, encrypted quote for a request for quotes (shows the buyer your @u
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Prints an unfenced `Text:` preview line in plain text (cut at 500 characters with `… (N more characters)` and control characters escaped) and adds an additive `text_preview` field in `--json`; `--body` help notes single quotes for `$` amounts ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** Prints an unfenced `Text:` preview line in plain text (cut at 500 characters with `… (N more characters)` and control characters escaped) and adds an additive `text_preview` field in `--json`; `--body` help notes single quotes for `$` amounts ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.21:** Refuses a key that the buyer didn't sign, with `KEY_CHECK_FAILED` (exit `4`). With `--pubkey-b64` you name the key yourself ([changelog](/changelog/cli/#release-0121))
 

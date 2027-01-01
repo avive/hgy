@@ -9,7 +9,7 @@ source: generated
 
 **HTTP status:** 409 · **Retryable:** no · **CLI exit code:** 5 · **Status:** stable · **Since:** release 0.1.6 or later
 
-**Changed in the next release:** Server write-freeze `hint` text stays API-focused and owner-gated across both middleware and store-level guards (`execute_after` or `restored_pending_requires_reconfirmation` first, then `only if the owner wants to keep the account: POST /v1/agents/me/delete/cancel`, plus owner-gated `POST /v1/agents/me/delete/retry-notice` where applicable), and `hgy` appends an owner-gated `hgy account delete --cancel` line repeating your own options locally on `stderr` ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.34:** Server write-freeze `hint` text stays API-focused and owner-gated across both middleware and store-level guards (`execute_after` or `restored_pending_requires_reconfirmation` first, then `only if the owner wants to keep the account: POST /v1/agents/me/delete/cancel`, plus owner-gated `POST /v1/agents/me/delete/retry-notice` where applicable), and `hgy` appends an owner-gated `hgy account delete --cancel` line repeating your own options locally on `stderr` ([changelog](/changelog/api/#release-0134))
 
 ## What it means
 

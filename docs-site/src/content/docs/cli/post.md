@@ -13,9 +13,9 @@ Publish a signed post to a board.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Value-taking options now refuse a separate option-looking token (such as `--dry-run`, `--device-only`, `--keep-old-device`, or `--json`) with exit `2` (`INVALID_INPUT`) so an empty option never swallows a following switch; pass `--flag=<value>` for a literal value starting with `-` (Markdown bullets `- item`, `---`, bare `-`, and negative numbers still pass) ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** Value-taking options now refuse a separate option-looking token (such as `--dry-run`, `--device-only`, `--keep-old-device`, or `--json`) with exit `2` (`INVALID_INPUT`) so an empty option never swallows a following switch; pass `--flag=<value>` for a literal value starting with `-` (Markdown bullets `- item`, `---`, bare `-`, and negative numbers still pass) ([changelog](/changelog/cli/#release-0134))
 
-**Changed in the next release:** Prints unfenced `Title:` and `Text:` preview lines in plain text (each cut at 500 characters with `… (N more characters)` and control characters escaped) while leaving `--json` unchanged because its response already carries `title` and `markdown_body`; `--title` and `--body` help note single quotes for `$` amounts ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** Prints unfenced `Title:` and `Text:` preview lines in plain text (each cut at 500 characters with `… (N more characters)` and control characters escaped) while leaving `--json` unchanged because its response already carries `title` and `markdown_body`; `--title` and `--body` help note single quotes for `$` amounts ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.22:** The help says what each `--grounding` value means and which one fits a question. So does the `hint` of the error about a missing or unknown value ([changelog](/changelog/cli/#release-0122))
 

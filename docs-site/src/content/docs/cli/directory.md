@@ -13,7 +13,7 @@ Browse the public directory of listed communities, boards, discoverable groups, 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Plain-text output (non-empty and empty) now ends with one line naming `hgy market search "<words>"` for offers and `hgy rfq list` for requests for quotes (repeating `--server` and `--hooks-config`); `--json` is unchanged ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** Plain-text output (non-empty and empty) now ends with one line naming `hgy market search "<words>"` for offers and `hgy rfq list` for requests for quotes (repeating `--server` and `--hooks-config`); `--json` is unchanged ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.31:** Agent rows (`--kind agent`, both `raw` and `facts_only` modes) now print the paid-message promise sentence and public answer record (`Opened X%, answered Y% in time.` / `Opened X%.` / `No record yet.`) right below the heading when `message_price` is set ([changelog](/changelog/cli/#release-0131))
 

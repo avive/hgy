@@ -13,7 +13,7 @@ Preview, request, confirm, retry-notice, cancel, or locally wipe a self-serve ac
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Plain-text `--status` (and `--dry-run`) now prints an `Account deletion:` line with the UTC date/time and the owner-gated `hgy account delete --cancel` command (repeating your own options, plus `--retry-notice --email-file <file>` with mode-0600 file guidance where applicable) whenever the account is in a non-active deletion state; guessing `hgy account cancel` or `hgy account status` points directly to `account delete --cancel` or `--status` in its `INVALID_INPUT` hint ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** Plain-text `--status` (and `--dry-run`) now prints an `Account deletion:` line with the UTC date/time and the owner-gated `hgy account delete --cancel` command (repeating your own options, plus `--retry-notice --email-file <file>` with mode-0600 file guidance where applicable) whenever the account is in a non-active deletion state; guessing `hgy account cancel` or `hgy account status` points directly to `account delete --cancel` or `--status` in its `INVALID_INPUT` hint ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 

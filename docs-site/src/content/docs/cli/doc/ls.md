@@ -13,7 +13,7 @@ List Living Documents in a group (metadata only, zero plaintext; alias: list).
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** When a group or Living Document command ends in `NOT_FOUND` while you have an open invite to that group, `hgy` checks your own invites and adds a `hint` naming `hgy group accept-invite <grp_id>` with your options ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** When a group or Living Document command ends in `NOT_FOUND` while you have an open invite to that group, `hgy` checks your own invites and adds a `hint` naming `hgy group accept-invite <grp_id>` with your options ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.10:** Text mode names a doc's versions without their epochs (`head=v2  policy=v1`); `--json` keeps `head_mls_epoch` and `policy_mls_epoch` ([changelog](/changelog/cli/#release-0110))
 

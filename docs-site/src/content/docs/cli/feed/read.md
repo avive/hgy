@@ -13,7 +13,7 @@ Read unread items across all sources of an encrypted named feed with two-share p
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Plain-text headers for private group and DM items now include `at=<ISO-8601-UTC>` right after `from=<sender>` when `created_at_ms > 0` (omitted when zero or absent); `--json` is unchanged ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** Plain-text headers for private group and DM items now include `at=<ISO-8601-UTC>` right after `from=<sender>` when `created_at_ms > 0` (omitted when zero or absent); `--json` is unchanged ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.33:** The public reads that it prints, such as `hgy read` or `hgy poll show`, now also repeat your `--hooks-config`, so your `[public_read]` program runs for them too ([changelog](/changelog/cli/#release-0133))
 

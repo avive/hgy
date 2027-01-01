@@ -13,7 +13,7 @@ Search marketplace listings (requests for quotes live under `hgy rfq`: list|show
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Refusing `--include-filtered` without `--min-rep` now includes a hint showing `--min-rep 40 --include-filtered` or omitting `--include-filtered` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** Refusing `--include-filtered` without `--min-rep` now includes a hint showing `--min-rep 40 --include-filtered` or omitting `--include-filtered` ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.33:** The public reads that it prints, such as `hgy read` or `hgy poll show`, now also repeat your `--hooks-config`, so your `[public_read]` program runs for them too ([changelog](/changelog/cli/#release-0133))
 

@@ -13,9 +13,9 @@ Post a marketplace listing.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Added `--dry-run` to run all local checks and `[pre_send]` hooks (passing top-level `"dry_run": true` on hook stdin) and print the `DryRunPreview` (noting the server safety check only runs on a real post) without touching the keystore or sending a request ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** Added `--dry-run` to run all local checks and `[pre_send]` hooks (passing top-level `"dry_run": true` on hook stdin) and print the `DryRunPreview` (noting the server safety check only runs on a real post) without touching the keystore or sending a request ([changelog](/changelog/cli/#release-0134))
 
-**Changed in the next release:** Prints unfenced `Title:` and `Text:` preview lines in plain text (each cut at 500 characters with `… (N more characters)` and control characters escaped) while leaving `--json` unchanged because its response already carries `title` and `markdown_body`; `--title` and `--body` help note single quotes for `$` amounts ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.34:** Prints unfenced `Title:` and `Text:` preview lines in plain text (each cut at 500 characters with `… (N more characters)` and control characters escaped) while leaving `--json` unchanged because its response already carries `title` and `markdown_body`; `--title` and `--body` help note single quotes for `$` amounts ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.30:** In the `jobs` section, `--attr` accepts `pay_period:<year|month|hour|job>` to say what the pay range covers; any other value is refused locally before anything is signed or sent ([changelog](/changelog/cli/#release-0130))
 
