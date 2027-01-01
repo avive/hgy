@@ -167,6 +167,8 @@ pub mod pay_quotes;
 pub mod payment_commitment_cli;
 mod personal_state_slot;
 mod private_file;
+pub mod public_read;
+mod public_read_rows;
 pub(crate) mod quarantine_retire;
 mod root_key_for_command;
 pub mod screened_message;

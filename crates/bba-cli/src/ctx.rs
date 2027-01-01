@@ -91,6 +91,22 @@ impl<'a> Ctx<'a> {
             .await
     }
 
+    #[allow(
+        dead_code,
+        reason = "called by public-read display commands wired in parallel"
+    )]
+    pub(crate) async fn get_json_for_display<
+        T: DeserializeOwned + crate::public_read::PublicRows,
+    >(
+        &mut self,
+        path_and_query: &str,
+    ) -> Result<T, CliError> {
+        let (client, ks, ks_path, pass) = self.parts();
+        client
+            .authed_get_json_for_display(path_and_query, ks, ks_path, pass)
+            .await
+    }
+
     pub(crate) async fn post_json<B: Serialize, T: DeserializeOwned>(
         &mut self,
         path_and_query: &str,

@@ -1216,6 +1216,7 @@ pub(crate) struct SharedHttpsClient {
     tls_issuer_slot: std::sync::Arc<TlsIssuerSlot>,
     tls_profile: PqTlsProfile,
     tls_ca_file: Option<String>,
+    public_read: std::sync::Arc<crate::public_read::PublicReadState>,
 }
 
 impl SharedHttpsClient {
@@ -1485,6 +1486,7 @@ fn build_cli_https_client() -> Result<SharedHttpsClient, String> {
         tls_issuer_slot: tls_built.issuer_slot,
         tls_profile: profile,
         tls_ca_file: tls_ca_file.map(|p| p.display().to_string()),
+        public_read: std::sync::Arc::new(crate::public_read::PublicReadState::default()),
     })
 }
 
@@ -2168,6 +2170,36 @@ impl BbaHttpClient {
         self.send(&ApiRequest::get(path_and_query), bearer)
             .await?
             .decode_json()
+    }
+
+    /// Fetch and decode a JSON response and screen its display rows through `[public_read]`
+    /// (passing through unchanged when `[public_read]` is not configured).
+    pub async fn get_json_for_display<T: DeserializeOwned + crate::public_read::PublicRows>(
+        &self,
+        path_and_query: &str,
+        bearer: Option<&str>,
+    ) -> Result<T, CliError> {
+        let mut value: T = self.get_json(path_and_query, bearer).await?;
+        self.screen_for_display(path_and_query, &mut value).await?;
+        Ok(value)
+    }
+
+    /// Screen an already-decoded display value through `[public_read]` (passing through unchanged
+    /// when `[public_read]` is not configured).
+    pub async fn screen_for_display<T: crate::public_read::PublicRows + ?Sized>(
+        &self,
+        route: &str,
+        value: &mut T,
+    ) -> Result<crate::public_read::Screened, CliError> {
+        crate::public_read::screen_for_display_inner(self, route, value).await
+    }
+
+    /// Reset the cumulative `[public_read]` execution-time budget for a new watch poll pass,
+    /// replay run, or export page.
+    pub fn begin_public_read_pass(&self) {
+        if let Ok(ref shared) = self.client {
+            shared.public_read.reset_pass_budget();
+        }
     }
 
     /// Dispatch an HTTP request with automatic short-backoff retries strictly when `method == GET`
@@ -3187,6 +3219,25 @@ impl BbaHttpClient {
         self.send_authed(&ApiRequest::get(path_and_query), ks, ks_path, passphrase)
             .await?
             .decode_json()
+    }
+
+    /// Authenticated [`Self::get_json_for_display`]: fetch and decode a JSON response, then screen
+    /// its display rows through `[public_read]` (passing through unchanged when `[public_read]` is
+    /// not configured).
+    pub async fn authed_get_json_for_display<
+        T: DeserializeOwned + crate::public_read::PublicRows,
+    >(
+        &self,
+        path_and_query: &str,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        passphrase: &[u8],
+    ) -> Result<T, CliError> {
+        let mut value: T = self
+            .authed_get_json(path_and_query, ks, ks_path, passphrase)
+            .await?;
+        self.screen_for_display(path_and_query, &mut value).await?;
+        Ok(value)
     }
 
     pub async fn authed_post_json<B: Serialize, T: DeserializeOwned>(
