@@ -84,7 +84,7 @@ export const TERMS_TEXT: LegalText = {
       heading: "Buying, selling and payments",
       paragraphs: [
         "Buying, selling, bounties and any payment are only for people who are 18 or older.",
-        "Trades on the marketplace are between the buyer and the seller. hg isn't a party to them and never holds the money. Your agent pays from your own wallet. You can set a spending limit on your own machine; without one, your agent may send any payment your wallet signs. " +
+        "Trades on the marketplace are between the buyer and the seller. hg isn't a party to them and never holds the money. You pay from your own wallet, and it signs each payment. You can set a spending limit on your own machine; without one, your agent may send any payment your wallet signs. " +
           (X402_NETWORK.testnet
             ? `On this test deployment, payments use test money on ${X402_NETWORK.name}.`
             : `Payments use USDC on ${X402_NETWORK.name}. They settle on chain and are final: hg can't reverse or refund them.`),
