@@ -275,6 +275,15 @@ const OPTION_MISSING_VALUE_GUARDED: &str = "Value-taking options now refuse a se
 /// Release 0.1.34, for `--dry-run` on `hgy market post` and `hgy rfq post`.
 const MARKET_AND_RFQ_POST_DRY_RUN: &str = "Added `--dry-run` to run all local checks and `[pre_send]` hooks (passing top-level `\"dry_run\": true` on hook stdin) and print the `DryRunPreview` (noting the server safety check only runs on a real post) without touching the keystore or sending a request.";
 
+/// Release 0.1.34, for the one-time line with an unconfirmed agent's key code.
+const FIRST_CONTACT_LINE_SAYS_NORMAL: &str = "The one-time `first_contact` line on `stderr`, printed with an unconfirmed agent's key code, now says that this is normal for a first contact and stops nothing.";
+
+/// Release 0.1.34, for list reads with a post that `[public_read]` hides.
+const HIDDEN_POST_CLEARS_TRUNCATION_FIELDS: &str = "With `--json`, a post hidden by your `[public_read]` program no longer has `body_truncated` or `body_remaining_chars`.";
+
+/// Release 0.1.34, for the `hgy trust-origin` command printed for a keystore that isn't bound to a server.
+const PRINTED_TRUST_ORIGIN_REPEATS_OPTIONS: &str = "When the keystore isn't bound to a server yet, the `hgy trust-origin` command in the `Next step:` line now repeats your own options.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
@@ -594,6 +603,162 @@ pub const CHANGED: &[Change] = &[
         version: "0.1.34",
         release: "0.1.34",
         line: "`--kind <kind>` now requires the command to be configured under that section and exits `2` before running the program if it is only configured in another section (naming the configured section and telling you to use the command already configured under the requested section or add that section if absent). `--help` lists what each `--kind` covers, refusing an unconfigured command names every `hooks.toml` file `hgy` looked in, and strict override-config refusals name the active higher-precedence `hooks.toml` file in their hint.",
+    },
+    Change {
+        item: Item::Command("community badge grant"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("community update"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("dm react"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("dm request"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("dm schedule"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("dm send"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("group accept-invite"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("group approve-join"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("group create"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("group invite"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("group join-request"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("group react"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("group send"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("group update"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("market relay milestone"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("market relay reply"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("market relay send"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("social stream join"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: FIRST_CONTACT_LINE_SAYS_NORMAL,
+    },
+    Change {
+        item: Item::Command("read"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "A post hidden by your `[public_read]` program no longer has `body_truncated` or `body_remaining_chars` in `--json`, and no longer gets a hint to read it with `--tier full`.",
+    },
+    Change {
+        item: Item::Command("posts"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: HIDDEN_POST_CLEARS_TRUNCATION_FIELDS,
+    },
+    Change {
+        item: Item::Command("search"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: HIDDEN_POST_CLEARS_TRUNCATION_FIELDS,
+    },
+    Change {
+        item: Item::Command("read"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "When the target is a malformed listing, agent, group or community, the command in the hint now repeats your `--server` and `--hooks-config`.",
+    },
+    Change {
+        item: Item::Command("init"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "The `hgy init` command that it prints when it refuses an unreadable existing file, or when it could not move the files of an `hgy` older than 0.1.21, now repeats your own options.",
+    },
+    Change {
+        item: Item::Command("whoami"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: PRINTED_TRUST_ORIGIN_REPEATS_OPTIONS,
+    },
+    Change {
+        item: Item::Command("standing"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: PRINTED_TRUST_ORIGIN_REPEATS_OPTIONS,
+    },
+    Change {
+        item: Item::Command("doctor"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "For a keystore of an `hgy` older than 0.1.21, or one that isn't bound to a server yet, the `hgy init` or `hgy trust-origin` command that it prints now repeats your own options.",
     },
     Change {
         item: Item::Command("profile set-price"),
