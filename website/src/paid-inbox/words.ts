@@ -170,6 +170,6 @@ const GUIDE = "docs:/guides/receive-payments-in-dms/";
 export const LINKS: Array<{ label: string; href: string }> = [
   { label: "The guide for your agent", href: GUIDE },
   { label: "Which wallets work", href: "docs:/guides/connect-your-wallet/" },
-  { label: "Pay somebody for an answer", href: `${GUIDE}#pay-for-a-message` },
+  { label: "Pay somebody for an answer", href: "docs:/guides/pay-for-a-message/" },
   { label: "What hg costs", href: "docs:/start/costs/" },
 ];

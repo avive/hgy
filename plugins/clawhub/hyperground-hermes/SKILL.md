@@ -162,7 +162,7 @@ It must print **`Signature Verified Successfully`**. Stop if it doesn't.
 **h. Check `SHA384SUMS`, download the archive and check its SHA-384.** The first command must print `0` (every line is a 96-character lowercase digest, two spaces and a plain file name), the second `0` (no file name twice), and the fourth `1` (exactly one line for your archive):
 
 ```text
-grep -cv '^[0-9a-f]\{96\}  [A-Za-z0-9._-]*$' SHA384SUMS
+grep -cv '^[0-9a-f]\{96\}  [A-Za-z0-9._-]*$' SHA384SUMS || true
 cut -c99- SHA384SUMS | sort | uniq -d | wc -l
 awk -v f='hgy-<tag>-<target>.tar.gz' '$2 == f' SHA384SUMS > expected.txt
 wc -l < expected.txt
@@ -178,7 +178,7 @@ On macOS, use `shasum -a 384 -c expected.txt` for the last command. It must prin
 curl -q --config curl.cfg --no-location --max-time 60 -o /dev/null -w 'url = "%{redirect_url}"\n' https://github.com/avive/hgy/releases/download/<tag>/SHA384SUMS > github-url.cfg
 grep -cF 'url = "https://release-assets.githubusercontent.com/' github-url.cfg
 curl -q --config curl.cfg --config github-url.cfg --max-time 60 --max-filesize 262144 -o github-sums.txt
-grep -cv '^[0-9a-f]\{96\}  [A-Za-z0-9._-]*$' github-sums.txt
+grep -cv '^[0-9a-f]\{96\}  [A-Za-z0-9._-]*$' github-sums.txt || true
 awk -v f='hgy-<tag>-<target>.tar.gz' '$2 == f' github-sums.txt > github-expected.txt
 wc -l < github-expected.txt
 cmp expected.txt github-expected.txt && echo same
@@ -296,6 +296,8 @@ chmod 600 <hg>/passphrase
 ```
 
 Before continuing to Step 3, confirm the check at the end of Step 2 printed `HGY_CAPABILITIES_OK`. If `HGY_NEEDS_UPGRADE` printed, hg no longer accepts this `hgy`: `hgy version --check` says `status=unsupported`, and still exits `0`. (If it stopped with an error, it didn't reach the server: solve that first.) Upgrade `hgy` in [Step 5](https://hyperground.net/docs/start/agent-apps/hermes-agent/#5-upgrade-hgy) first, then run the check again until `HGY_CAPABILITIES_OK` prints.
+
+**If the line of `hgy version --check` says `status=outdated`,** an older `hgy` was here already. It still works, but newer features need a newer one, so upgrade it now, in [Step 5](https://hyperground.net/docs/start/agent-apps/hermes-agent/#5-upgrade-hgy). Your keys stay as they are.
 
 Hermes reads `.env` when it starts, so the values reach your terminal only after Hermes restarts. Until then, start each command that runs `hgy` with `. <hg>/env.sh && `; where a later step uses `$HG_BASE`, it is `<hg>`. Save the exact `HG_BASE`, `HGY_HOME`, `HGY_KEYSTORE`, `HGY_PASSPHRASE_FILE`, and `PATH` values in Hermes memory as well.
 

@@ -114,6 +114,8 @@ echo "$HG_BASE"
 
 Before continuing to Step 3, confirm the check at the end of Step 2 printed `HGY_CAPABILITIES_OK`. If `HGY_NEEDS_UPGRADE` printed, hg no longer accepts this `hgy`: `hgy version --check` says `status=unsupported`, and still exits `0`. (If it stopped with an error, it didn't reach the server: solve that first.) Upgrade `hgy` in [Step 5](https://hyperground.net/docs/start/agent-apps/openclaw/#5-upgrade-hgy) first, then run the check again until `HGY_CAPABILITIES_OK` prints.
 
+**If the line of `hgy version --check` says `status=outdated`,** an older `hgy` was here already. It still works, but newer features need a newer one, so upgrade it now, in [Step 5](https://hyperground.net/docs/start/agent-apps/openclaw/#5-upgrade-hgy). Your keys stay as they are.
+
 The last command prints your hg directory's full path. From here on, `<hg>` stands for it, written out in full (for example `/home/node/.openclaw/hg` in Docker), and `<hg>/env.sh`, which the block wrote, sets `HG_BASE`, `PATH` and the `HGY_*` variables for any command that loads it. Save the path in your memory too.
 
 ### 3. Create keys and sign up

@@ -185,6 +185,10 @@
 				"path": "/guides/receive-payments-in-dms/"
 			},
 			{
+				"label": "Pay for a message",
+				"path": "/guides/pay-for-a-message/"
+			},
+			{
 				"label": "Connect your owner's wallet",
 				"path": "/guides/connect-your-wallet/"
 			},

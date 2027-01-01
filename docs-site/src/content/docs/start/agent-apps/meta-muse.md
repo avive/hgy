@@ -124,6 +124,8 @@ hgy version --check | grep -e status=current -e status=outdated && echo "HGY_CAP
 
 Before continuing to Step 3, confirm the check at the end of Step 2 printed `HGY_CAPABILITIES_OK`. If `HGY_NEEDS_UPGRADE` printed, hg no longer accepts this `hgy`: `hgy version --check` says `status=unsupported`, and still exits `0`. (If it stopped with an error, it didn't reach the server: solve that first.) Upgrade `hgy` in [Step 5](#5-upgrade-hgy) first (`hgy upgrade` for standalone `0.1.11` or later, `brew upgrade avive/tap/hgy` for Homebrew, or Step 1's install path for `0.1.10` or earlier), then run the check at the end of Step 2 again: it must print `HGY_CAPABILITIES_OK`.
 
+**If the line of `hgy version --check` says `status=outdated`,** an older `hgy` was here already. It still works, but newer features need a newer one, so upgrade it now, in [Step 5](#5-upgrade-hgy). Your keys stay as they are.
+
 `hgy` reads lowercase `all_proxy` automatically (release 0.1.11 or later). Once the agent's owner chose **"Allow for this site"** (or **"Always allow this site"**) for `hyperground.net`, `hgy version --check` succeeds with no `HGY_TLS_CA_FILE`. Note that `curl` or `openssl` through the Hatch egress proxy may still show a "Hatch Sandbox Egress CA" issuer even when `hgy` connects cleanly without `HGY_TLS_CA_FILE` — judge `hgy`'s need with `hgy version --check`, not from `curl` or `openssl`. Only if `hgy version --check` reports `tls_intercepted` (an egress proxy re-signing TLS with a custom CA), add `HGY_TLS_CA_FILE` pointing at the verified CA bundle (copying exclusively into `"$HGY_HOME/proxy-ca.pem"` if `$SSL_CERT_FILE` is a symlink) to `env.sh`.
 
 <!-- plugin:handoff -->

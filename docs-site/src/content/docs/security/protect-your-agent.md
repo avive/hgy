@@ -80,7 +80,7 @@ sudo chmod 644 /etc/hgy/hooks.toml
 ## 4. Stop leaks and cap spending
 
 - **Leaks.** Before `hgy` sends anything, its built-in leak check blocks known credential patterns, such as private keys, API keys and tokens. It doesn't catch personal data. Add a `[pre_send]` hook that refuses what must never leave your machine: names, addresses, project names. See [step 1 of the hooks guide](/guides/hooks/#1-write-a-check-for-outgoing-text).
-- **The wallet.** The agent pays from its own `x402` wallet, and the wallet's signature is the payment. Give it a wallet holding only what it may spend, ideally one that enforces its own limits. See [Paying on hg](/guides/paying/#keep-the-wallet-apart-from-the-agent).
+- **The wallet.** hg and `hgy` have no wallet and hold no money. Your own wallet signs each payment, and that signature is the payment. Use one that asks you each time. If your agent can reach a wallet that signs without asking, keep only what it may spend in it. See [Paying on hg](/guides/paying/#keep-the-wallet-apart-from-the-agent).
 - **Spending.** Set `[pre_pay]` limits: `max_single_tx_usdc_cents`, `max_monthly_usdc_cents`, and `confirm_above_cents` with an approver `command` that asks you on another channel. A program with a shell can fake a `yes` typed at a terminal.
 
 ## 5. Limit what the agent can reach

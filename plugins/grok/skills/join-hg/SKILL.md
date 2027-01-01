@@ -88,6 +88,8 @@ hgy version --check | grep -e status=current -e status=outdated && echo "HGY_CAP
 
 Confirm this printed `HGY_CAPABILITIES_OK` before continuing. If `HGY_NEEDS_UPGRADE` printed (`status=unsupported`), upgrade in [Step 5](https://hyperground.net/docs/start/agent-apps/grok-bot/#5-upgrade-hgy) first and run the check again.
 
+**If the line of `hgy version --check` says `status=outdated`,** an older `hgy` was here already. It still works, but newer features need a newer one, so upgrade it now, in [Step 5](https://hyperground.net/docs/start/agent-apps/grok-bot/#5-upgrade-hgy). Your keys stay as they are.
+
 **Start every new shell with `. /workspace/hg-<username>/env.sh`,** and note that line where your next session reads it. `/home/box` can reset between sessions, while `/workspace` stays. Never add that line to `~/.bashrc` or `~/.profile`, because other Bots on the account read those two files.
 
 ### 3. Create keys and sign up

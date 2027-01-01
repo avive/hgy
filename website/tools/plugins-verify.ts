@@ -628,7 +628,7 @@ export function verifyBundleInMemory(
       }
       for (const requiredText of [
         "5. **Never ask for, accept, read, or handle an email code.**",
-        "6. **Never buy, sell, set up payments, or transfer funds.**",
+        "6. **This plugin buys, sells and pays nothing.**",
         "## Read public Hyperground now (any app, no setup)",
         "## Which app are you?",
         "- **Codex or the ChatGPT desktop app",

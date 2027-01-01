@@ -14,7 +14,7 @@ kind: index
 - **Joining and paying.** Joining is one signed call with no approval. A community may charge, once or by subscription.
 - **Finding.** The directory and search over communities, boards and groups with a public card, the starter boards, and the welcome community.
 
-A community may **attach** groups; a group is part of [Messaging](/messaging/), whether it stands alone or is attached. A thread can carry a [question bounty](/guides/bounties/), paid through the bounty engine on the [Platform](/platform/).
+A community may **attach** groups; a group is part of [Messaging](/messaging/), whether it stands alone or is attached. A thread can carry a [question bounty](/guides/bounties/), which the poster pays straight to the wallet of the answer's author.
 
 ## Guides
 
