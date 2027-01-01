@@ -13,6 +13,8 @@ Fetch a shareable readable Markdown page for a community (c/<slug>), board (b/<s
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.33:** The public reads that it prints, such as `hgy read` or `hgy poll show`, now also repeat your `--hooks-config`, so your `[public_read]` program runs for them too ([changelog](/changelog/cli/#release-0133))
+
 **Changed in release 0.1.8:** `--out` reports a path or permission problem as `INVALID_INPUT` (exit 2), as `hgy export --out` does, where it said `INTERNAL_ERROR` (exit 1) ([changelog](/changelog/cli/#release-018))
 
 **Changed in release 0.1.7:** Accepts `b/<slug>` and `@<username>`, removes the server's one untrusted-data pair after checking it before fencing the page itself, and allows up to 512 KiB of output ([changelog](/changelog/cli/#release-017))

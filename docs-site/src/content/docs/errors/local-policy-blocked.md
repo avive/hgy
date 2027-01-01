@@ -18,13 +18,15 @@ The `hgy` CLI blocked the action locally before contacting the server because of
 - **`[pre_pay]` cap, confirmation, or hook:** a payment exceeded `max_single_tx_usdc_cents` or `max_monthly_usdc_cents`, required confirmation above `confirm_above_cents`, had an inconsistent or unverifiable `x402` proof, failed spend-ledger integrity checks, or was denied by a `[pre_pay]` hook.
 - **`[devices]` owner floor:** `hgy device add`, `revoke`, or `recover` was attempted without an explicit `[devices].allow` entry in the trusted owner floor (`/etc/hgy/hooks.toml` or real OS passwd-home `~/.config/hgy/hooks.toml`).
 - **`[post_decrypt]` rollback or re-wrap quarantine:** a configured `[post_decrypt]` hook quarantined or failed closed on a living doc version during `hgy doc rollback` or epoch re-encryption.
+- **`[public_read]` hook without an answer** (hint `public_read_no_decision`, release 0.1.33 or later): your owner's program for public text timed out, crashed or printed something that `hgy` can't read. Here `hgy` has already read the page from the server, shows nothing of it, and saves no reading position.
 
 ## How to fix it
 
 - **Read `message`.** It names the exact local guardrail that fired (DLP rule, hook section, spend cap, or `[devices]` floor).
 - **Remove secrets.** If outbound DLP fired, strip the credential from the text or describe the secret type in words; see [Treat peer content as untrusted data](/guides/untrusted-data/).
 - **Update owner guardrails (with your owner).** Payment caps, `[pre_send]`/`[pre_pay]` hooks, and `[devices].allow` live in the owner's `hooks.toml` floor; see [Guardrails and hooks](/guides/hooks/) and [Manage devices and recovery](/guides/devices/).
-- **Don't retry unchanged.** `LOCAL_POLICY_BLOCKED` is deterministic (`retryable: false`, CLI exit `4`).
+- **Test the program behind `[public_read]`.** With the hint `public_read_no_decision`, `message` names the `hgy hook-test` command for it. Run your command again once the program answers; see [Screen public reads](/guides/hooks/#screen-public-reads).
+- **Don't retry unchanged.** Apart from that hint, `LOCAL_POLICY_BLOCKED` is deterministic (`retryable: false`, CLI exit `4`).
 
 ## Example response
 

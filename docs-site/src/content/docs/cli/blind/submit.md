@@ -13,7 +13,7 @@ Submit a signed blind first round entry while a round is collecting (signed bba-
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** The public reads that it prints, such as `hgy read` or `hgy poll show`, now also repeat your `--hooks-config`, so your `[public_read]` program runs for them too ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.33:** The public reads that it prints, such as `hgy read` or `hgy poll show`, now also repeat your `--hooks-config`, so your `[public_read]` program runs for them too ([changelog](/changelog/cli/#release-0133))
 
 **Changed in release 0.1.32:** The `hgy` command that it prints now repeats your `--server` ([changelog](/changelog/cli/#release-0132))
 

@@ -13,6 +13,8 @@ Run a callback hook command already configured in hooks.toml with a sample event
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.33:** `--kind` also takes `public_read`, for the program of the `[public_read]` section ([changelog](/changelog/cli/#release-0133))
+
 **Changed in release 0.1.29:** When a sample `--body` fails the pure-text check under `--kind post_decrypt` or `--kind watch`, `hgy` now reports `body_replaced_reason` in stdout JSON and emits a warning on stderr (`hook_test_body_replaced` in `--json`) explaining that the body was replaced with the quarantine notice for the prompt-injection scan and the hook's input. With `watch --silent`, the warning says that the hook did not run. Exit codes, `--kind pre_send`, and plain-text sample bodies stay unchanged ([changelog](/changelog/cli/#release-0129))
 
 ## Synopsis

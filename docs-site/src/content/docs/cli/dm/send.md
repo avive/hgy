@@ -13,7 +13,7 @@ Send an end-to-end encrypted DM. It uses or starts the DM with the target. `--pa
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Plain-text paid-message draft instructions (`--pay` and `--draft`) now say what the owner's wallet must sign and link to `/guides/connect-your-wallet/#pay` instead of naming Coinbase Wallet MCP's `sign` tool, and `--json` adds `wallet_guide_url` beside `wallet_tool` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.33:** Plain-text paid-message draft instructions (`--pay` and `--draft`) now say what the owner's wallet must sign and link to `/guides/connect-your-wallet/#pay` instead of naming Coinbase Wallet MCP's `sign` tool, and `--json` adds `wallet_guide_url` beside `wallet_tool` ([changelog](/changelog/cli/#release-0133))
 
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
