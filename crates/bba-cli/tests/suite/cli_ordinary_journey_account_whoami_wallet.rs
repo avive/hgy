@@ -170,10 +170,19 @@ async fn whoami_and_profile_wallet_clear_and_account_delete_help()
     let ks_path = dir.join("keystore.json");
     save_keystore(&ks_path, pass, &ks).map_err(|e| e.to_string())?;
 
+    let mut ks_no_dev = ks.clone();
+    ks_no_dev.device_id = None;
+    let ks_no_dev_path = dir.join("keystore-no-dev.json");
+    save_keystore(&ks_no_dev_path, pass, &ks_no_dev).map_err(|e| e.to_string())?;
+
     let reader = HgyRun::new(&dir).server_env(&server_url).stdin_null();
     let authed = reader
         .clone()
         .keystore_env(&ks_path)
+        .passphrase_file_env(&pass_file);
+    let authed_no_dev = reader
+        .clone()
+        .keystore_env(&ks_no_dev_path)
         .passphrase_file_env(&pass_file);
 
     // 1. `hgy help account delete` documents that Step 2 requires `--email-stdin` or `--email-file`.
@@ -235,6 +244,25 @@ async fn whoami_and_profile_wallet_clear_and_account_delete_help()
     assert_eq!(standing_json.status.code(), Some(0));
     assert_eq!(whoami_json.status.code(), Some(0));
     assert_eq!(whoami_json.stdout, standing_json.stdout);
+    let expected_dev_id = format_typed_id(IdKind::Device, 8_123);
+    let whoami_val: Value = serde_json::from_slice(&whoami_json.stdout)?;
+    assert_eq!(
+        whoami_val["device_id"].as_str(),
+        Some(expected_dev_id.as_str()),
+        "whoami --json must include this keystore's device_id: {whoami_val}"
+    );
+    assert!(
+        !whoami_stdout.contains(&expected_dev_id),
+        "plain-text whoami must stay unchanged:\n{whoami_stdout}"
+    );
+
+    let whoami_no_dev_json = authed_no_dev.output(&["whoami", "--json"]).await?;
+    assert_eq!(whoami_no_dev_json.status.code(), Some(0));
+    let whoami_no_dev_val: Value = serde_json::from_slice(&whoami_no_dev_json.stdout)?;
+    assert!(
+        whoami_no_dev_val.get("device_id").is_none(),
+        "whoami --json must omit device_id when the keystore has none: {whoami_no_dev_val}"
+    );
 
     // 3. `hgy profile update --payable-x402-address ""`, `--payable-x402-address=`, and
     //    `hgy profile set-wallet --address ""` send `"payable_x402_address": ""` with a valid

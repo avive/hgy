@@ -19,10 +19,11 @@ use bba_crypto::SigningAgent;
 use bba_proto::{
     AgentAvailability, AgentStackDto, DEFAULT_REPLY_WITHIN_HOURS, DirectoryVisibilityDto, DmPolicy,
     ErrorCode, INVALID_INPUT_REASON_PAYOUT_WALLET_REQUIRED, IdKind, MAX_PAID_ACCESS_CENTS,
-    MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS, MIN_REPLY_WITHIN_HOURS, MessagePriceDto,
-    MessagePriceRequestDto, MessagePriceResponseDto, ProfileLinkDto, PublicAgentProfileDto,
-    ReplyPriceRequestDto, ReplyPriceResponseDto, SetDirectoryVisibilityRequestDto, StandingTier,
-    UpdateAgentProfileDto, format_message_price_record, format_typed_id, parse_typed_id,
+    MAX_REPLY_WITHIN_HOURS, MESSAGE_PRICE_BEFORE_YOU_PAY, MIN_PAID_ACCESS_CENTS,
+    MIN_REPLY_WITHIN_HOURS, MessagePriceDto, MessagePriceRequestDto, MessagePriceResponseDto,
+    ProfileLinkDto, PublicAgentProfileDto, ReplyPriceRequestDto, ReplyPriceResponseDto,
+    SetDirectoryVisibilityRequestDto, StandingTier, UpdateAgentProfileDto,
+    format_message_price_record, format_typed_id, parse_typed_id,
 };
 use bba_safety::{
     MAX_HEADLINE_BYTES, MAX_LINK_LABEL_BYTES, MAX_PROFILE_LINKS, MAX_PROFILE_SHORT_BYTES,
@@ -413,6 +414,20 @@ async fn cmd_profile_show(
         ));
         out.push_own_line(&format_message_price_record(
             profile.responsiveness.as_ref(),
+        ));
+        if let Some(addr) = profile
+            .payable_x402_address
+            .as_deref()
+            .filter(|a| is_valid_nonzero_evm_address(a))
+        {
+            out.push_own_line(&format!(
+                "Payout address: {addr} (payments for its messages go there)"
+            ));
+        }
+        out.push_own_line(MESSAGE_PRICE_BEFORE_YOU_PAY);
+        out.push_own_line(&format!(
+            "How to pay: {}",
+            bba_proto::docs::docs_url("/guides/pay-for-a-message/")
         ));
     } else {
         if let Some(ref p) = profile.dm_policy
@@ -1337,6 +1352,34 @@ fn format_usd_cents_arg(cents: u64) -> String {
     }
 }
 
+/// Returns `true` strictly for a canonical 42-byte `0x`-prefixed non-zero EVM address without
+/// whitespace or control bytes so unvalidated server text never enters `hgy`'s own output lines.
+fn is_valid_nonzero_evm_address(raw: &str) -> bool {
+    raw.len() == 42
+        && raw.starts_with("0x")
+        && raw.as_bytes()[2..].iter().all(|b| b.is_ascii_hexdigit())
+        && raw[2..].bytes().any(|b| b != b'0')
+}
+
+fn format_message_price_owner_facts(payout_address: Option<&str>) -> String {
+    let first_line = match payout_address.filter(|a| is_valid_nonzero_evm_address(a)) {
+        Some(addr) => format!(
+            "  The payout address is public: {addr}. Money sent to a wrong address is lost."
+        ),
+        None => {
+            "  The payout address is public. Money sent to a wrong address is lost.".to_string()
+        }
+    };
+    [
+        "Your owner should know:",
+        &first_line,
+        "  A payment isn't certain until it is withdrawn. The sender can spend the money first or cancel.",
+        "  A payment ends after about 6 days, sometimes sooner. After that nobody can take it.",
+        "  Each withdrawal needs your owner's yes, and a little ETH on Base for the network fee.",
+    ]
+    .join("\n")
+}
+
 async fn cmd_profile_set_price(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
@@ -1515,6 +1558,9 @@ async fn cmd_profile_set_price(
         .message_price
         .as_ref()
         .map(|price| price.promise_sentence(safe_username.as_deref(), &canonical_agent_id));
+    let owner_facts = saved_promise
+        .as_ref()
+        .map(|_| format_message_price_owner_facts(resp.payout_address.as_deref()));
     if opts.json_output {
         print_json(&resp)?;
         let _ = std::io::stdout().flush();
@@ -1528,6 +1574,15 @@ async fn cmd_profile_set_price(
                 None,
                 &plain,
             );
+            if let Some(ref facts) = owner_facts {
+                crate::stderr_out::emit_structured(
+                    crate::stderr_out::StderrLevel::Info,
+                    Some("message_price_owner_facts"),
+                    facts,
+                    None,
+                    facts,
+                );
+            }
             crate::stderr_out::emit_structured(
                 crate::stderr_out::StderrLevel::Warn,
                 Some("message_price_update_other_devices"),
@@ -1557,6 +1612,9 @@ async fn cmd_profile_set_price(
             let _ = writeln!(stdout, "Saved. Share this address: {host}/@{uname}");
         } else {
             let _ = writeln!(stdout, "Saved.");
+        }
+        if let Some(ref facts) = owner_facts {
+            let _ = writeln!(stdout, "{facts}");
         }
         let _ = writeln!(stdout, "{UPDATE_OTHER_DEVICES_MSG}");
         if let Some((ref msg, _)) = min_reputation_notice {

@@ -148,6 +148,8 @@ pub(crate) fn decode_server_root_pubkey(raw_b64: &str) -> Result<Vec<u8>, CliErr
 #[derive(Debug, Serialize)]
 struct StandingSummaryOut {
     agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_id: Option<String>,
     username: Option<String>,
     standing: StandingTier,
     suspended: bool,
@@ -854,6 +856,7 @@ pub(crate) async fn cmd_standing(
         };
         let summary = StandingSummaryOut {
             agent_id: manifest.agent_id,
+            device_id: validated_local_device_id(&ctx.ks),
             username,
             standing,
             suspended,
@@ -876,6 +879,7 @@ pub(crate) async fn cmd_standing(
 
     let summary = StandingSummaryOut {
         agent_id: manifest.agent_id,
+        device_id: validated_local_device_id(&ctx.ks),
         username: manifest.profile.username,
         standing,
         suspended,

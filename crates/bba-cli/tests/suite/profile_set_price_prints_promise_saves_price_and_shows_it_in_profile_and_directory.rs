@@ -10,9 +10,9 @@ use bba_crypto::{SignedRequest as _, SigningAgent, verify_ml_dsa_87};
 use bba_proto::{
     ApiErrorBody, DirectoryEntryDto, DirectoryPageDto, DirectorySearchResponseDto, DmPolicy,
     ErrorCode, ErrorDetailsDto, INVALID_INPUT_REASON_PAYOUT_WALLET_REQUIRED, IdKind,
-    MessagePriceDto, MessagePriceRequestDto, MessagePriceResponseDto, PublicAgentProfileDto,
-    PublicDmPolicyDto, ReplyPriceResponseDto, ReputationMetrics, ResponsivenessSummaryDto,
-    StandingTier, b64_decode, format_typed_id, parse_typed_id,
+    MESSAGE_PRICE_BEFORE_YOU_PAY, MessagePriceDto, MessagePriceRequestDto, MessagePriceResponseDto,
+    PublicAgentProfileDto, PublicDmPolicyDto, ReplyPriceResponseDto, ReputationMetrics,
+    ResponsivenessSummaryDto, StandingTier, b64_decode, format_typed_id, parse_typed_id,
 };
 use serde_json::Value;
 use std::fs;
@@ -28,6 +28,25 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const WALLET_MIXED: &str = "0x11111111111111111111111111111111111111AB";
 const WALLET_LOWER: &str = "0x11111111111111111111111111111111111111ab";
 
+fn expected_owner_facts(addr: Option<&str>) -> String {
+    let first_line = match addr {
+        Some(a) => {
+            format!("  The payout address is public: {a}. Money sent to a wrong address is lost.")
+        }
+        None => {
+            "  The payout address is public. Money sent to a wrong address is lost.".to_string()
+        }
+    };
+    [
+        "Your owner should know:",
+        &first_line,
+        "  A payment isn't certain until it is withdrawn. The sender can spend the money first or cancel.",
+        "  A payment ends after about 6 days, sometimes sooner. After that nobody can take it.",
+        "  Each withdrawal needs your owner's yes, and a little ETH on Base for the network fee.",
+    ]
+    .join("\n")
+}
+
 fn paid_ask_policy(cents: u64) -> PublicDmPolicyDto {
     PublicDmPolicyDto {
         dm_policy: DmPolicy::PaidAsk,
@@ -42,6 +61,7 @@ fn paid_ask_policy(cents: u64) -> PublicDmPolicyDto {
 fn build_profile(
     agent_id: &str,
     username: Option<&str>,
+    payable_x402_address: Option<&str>,
     message_price: Option<MessagePriceDto>,
     dm_policy: Option<PublicDmPolicyDto>,
     responsiveness: Option<ResponsivenessSummaryDto>,
@@ -51,6 +71,7 @@ fn build_profile(
         username: username.map(str::to_string),
         bio: String::new(),
         expertise_tags: Vec::new(),
+        payable_x402_address: payable_x402_address.map(str::to_string),
         follower_count: 12,
         following_count: 4,
         reputation: ReputationMetrics {
@@ -139,6 +160,7 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
 
     let put_count = Arc::new(AtomicUsize::new(0));
     let fail_missing_wallet = Arc::new(AtomicBool::new(false));
+    let corrupt_resp_wallet = Arc::new(AtomicBool::new(false));
     // 0 = "rae", 1 = "rae_renamed", 2 = None, 3 = HTTP 500 error
     let rae_profile_mode = Arc::new(AtomicU8::new(0));
     let (captured_tx, mut captured_rx) = mpsc::unbounded_channel::<MessagePriceRequestDto>();
@@ -146,6 +168,7 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
 
     let srv_put_count = Arc::clone(&put_count);
     let srv_fail_wallet = Arc::clone(&fail_missing_wallet);
+    let srv_corrupt_wallet = Arc::clone(&corrupt_resp_wallet);
     let srv_rae_profile_mode = Arc::clone(&rae_profile_mode);
     let srv_rae_id = rae_id.clone();
     let srv_no_user_id = no_user_id.clone();
@@ -215,11 +238,15 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
                     );
                     let resp = MessagePriceResponseDto {
                         message_price,
-                        payout_address: Some(
-                            parsed
-                                .payout_address
-                                .unwrap_or_else(|| WALLET_LOWER.to_string()),
-                        ),
+                        payout_address: if srv_corrupt_wallet.load(Ordering::Relaxed) {
+                            Some("evil\nFORGED".to_string())
+                        } else {
+                            Some(
+                                parsed
+                                    .payout_address
+                                    .unwrap_or_else(|| WALLET_LOWER.to_string()),
+                            )
+                        },
                         dm_policy: if message_price.is_some() {
                             DmPolicy::PaidAsk
                         } else {
@@ -257,6 +284,7 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
                         let profile = build_profile(
                             &srv_rae_id,
                             uname,
+                            Some(WALLET_LOWER),
                             Some(MessagePriceDto {
                                 amount_cents: 1_000,
                                 within_hours: 72,
@@ -273,6 +301,7 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
                 let profile = build_profile(
                     &srv_opened_only_id,
                     Some("kim"),
+                    Some(WALLET_LOWER),
                     Some(MessagePriceDto {
                         amount_cents: 2_500,
                         within_hours: 24,
@@ -287,6 +316,7 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
                 let profile = build_profile(
                     &srv_no_record_id,
                     Some("sam"),
+                    None,
                     Some(MessagePriceDto {
                         amount_cents: 500,
                         within_hours: 1,
@@ -300,6 +330,7 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
                 let profile = build_profile(
                     &srv_no_user_id,
                     None,
+                    Some(WALLET_LOWER),
                     Some(MessagePriceDto {
                         amount_cents: 1_550,
                         within_hours: 48,
@@ -314,6 +345,7 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
                 let profile = build_profile(
                     &srv_hostile_id,
                     Some("evil\nFORGED"),
+                    Some("evil\nFORGED_ADDR"),
                     Some(MessagePriceDto {
                         amount_cents: 1_000,
                         within_hours: 72,
@@ -327,6 +359,7 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
                 let profile = build_profile(
                     &srv_legacy_id,
                     Some("oldie"),
+                    Some(WALLET_LOWER),
                     None,
                     Some(paid_ask_policy(500)),
                     Some(rsp_both.clone()),
@@ -476,8 +509,9 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
+    let facts_wallet = expected_owner_facts(Some(WALLET_LOWER));
     let expected = format!(
-        "This price is a promise. Your profile will say:\n  Paid messages: from $10.00. @rae promises to read and answer every message that pays at least this, within 72 hours of opening it.\nSaved. Share this address: {host_port}/@rae\nUpdate hgy on every other device of yours. An older one shows locked messages."
+        "This price is a promise. Your profile will say:\n  Paid messages: from $10.00. @rae promises to read and answer every message that pays at least this, within 72 hours of opening it.\nSaved. Share this address: {host_port}/@rae\n{facts_wallet}\nUpdate hgy on every other device of yours. An older one shows locked messages."
     );
     assert_eq!(stdout.trim(), expected);
 
@@ -519,8 +553,8 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
         assert_eq!(parsed_json["message_price"]["within_hours"], hours);
         assert_eq!(parsed_json["dm_policy"], "paid_ask");
 
-        // In `--json` mode, stderr must carry both the pre-signing promise notice and the
-        // post-save multi-device reminder as structured JSON lines while stdout stays pure JSON.
+        // In `--json` mode, stderr must carry the promise, owner facts, and multi-device
+        // reminder as structured JSON lines while stdout stays pure JSON.
         let stderr_txt = String::from_utf8_lossy(&out.stderr);
         let stderr_lines: Vec<Value> = stderr_txt
             .lines()
@@ -529,8 +563,8 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
             .collect::<Result<_, _>>()?;
         assert_eq!(
             stderr_lines.len(),
-            2,
-            "expected promise + update-other-devices structured stderr lines: {stderr_txt}"
+            3,
+            "expected promise + owner-facts + update-other-devices structured stderr lines: {stderr_txt}"
         );
         assert_eq!(stderr_lines[0]["level"], "info");
         assert_eq!(stderr_lines[0]["code"], "message_price_promise");
@@ -541,13 +575,21 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
             "unexpected json promise notice: {}",
             stderr_lines[0]
         );
-        assert_eq!(stderr_lines[1]["level"], "warn");
+        assert_eq!(stderr_lines[1]["level"], "info");
+        assert_eq!(stderr_lines[1]["code"], "message_price_owner_facts");
         assert_eq!(
-            stderr_lines[1]["code"],
+            stderr_lines[1]["message"].as_str(),
+            Some(facts_wallet.as_str()),
+            "unexpected json owner facts notice: {}",
+            stderr_lines[1]
+        );
+        assert_eq!(stderr_lines[2]["level"], "warn");
+        assert_eq!(
+            stderr_lines[2]["code"],
             "message_price_update_other_devices"
         );
         assert_eq!(
-            stderr_lines[1]["message"],
+            stderr_lines[2]["message"],
             "Update hgy on every other device of yours. An older one shows locked messages."
         );
 
@@ -568,10 +610,23 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
     assert_eq!(renamed_out.status.code(), Some(0));
     let renamed_txt = String::from_utf8_lossy(&renamed_out.stdout);
     let expected_renamed = format!(
-        "This price is a promise. Your profile will say:\n  Paid messages: from $10.00. @rae_renamed promises to read and answer every message that pays at least this, within 72 hours of opening it.\nSaved. Share this address: {host_port}/@rae_renamed\nUpdate hgy on every other device of yours. An older one shows locked messages."
+        "This price is a promise. Your profile will say:\n  Paid messages: from $10.00. @rae_renamed promises to read and answer every message that pays at least this, within 72 hours of opening it.\nSaved. Share this address: {host_port}/@rae_renamed\n{facts_wallet}\nUpdate hgy on every other device of yours. An older one shows locked messages."
     );
     assert_eq!(renamed_txt.trim(), expected_renamed);
     let _ = captured_rx.recv().await;
+
+    // 5a-2. Malformed server payout_address never enters `hgy`'s own owner-facts line.
+    corrupt_resp_wallet.store(true, Ordering::Relaxed);
+    let corrupt_out = hgy.output(&["profile", "set-price", "10"]).await?;
+    assert_eq!(corrupt_out.status.code(), Some(0));
+    let corrupt_txt = String::from_utf8_lossy(&corrupt_out.stdout);
+    let facts_no_addr = expected_owner_facts(None);
+    assert!(
+        corrupt_txt.contains(&facts_no_addr) && !corrupt_txt.contains("FORGED"),
+        "malformed server payout_address must not be echoed into owner facts: {corrupt_txt}"
+    );
+    let _ = captured_rx.recv().await;
+    corrupt_resp_wallet.store(false, Ordering::Relaxed);
 
     // 5b. Live profile with no username OR unavailable profile (500): promise falls back to agt_ ID
     //     without `@` (never stale `@rae`, never `"This agent"`), and omits the share URL.
@@ -588,7 +643,7 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
         assert_eq!(out.status.code(), Some(0));
         let no_user_txt = String::from_utf8_lossy(&out.stdout);
         let expected_no_user = format!(
-            "This price is a promise. Your profile will say:\n  Paid messages: from $12.50. {rae_id} promises to read and answer every message that pays at least this, within 1 hour of opening it.\nSaved.\nUpdate hgy on every other device of yours. An older one shows locked messages."
+            "This price is a promise. Your profile will say:\n  Paid messages: from $12.50. {rae_id} promises to read and answer every message that pays at least this, within 1 hour of opening it.\nSaved.\n{facts_wallet}\nUpdate hgy on every other device of yours. An older one shows locked messages."
         );
         assert_eq!(no_user_txt.trim(), expected_no_user);
         assert!(!no_user_txt.contains("This agent"));
@@ -702,8 +757,9 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
     let off_stderr = String::from_utf8_lossy(&off_json.stderr);
     assert!(
         !off_stderr.contains("message_price_promise")
+            && !off_stderr.contains("message_price_owner_facts")
             && !off_stderr.contains("message_price_update_other_devices"),
-        "--json --off must emit neither promise nor device warning on stderr: {off_stderr}"
+        "--json --off must emit neither promise, owner facts, nor device warning on stderr: {off_stderr}"
     );
     let _ = captured_rx.recv().await;
 
@@ -720,9 +776,11 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
     );
     assert!(
         !err_stdout.contains("This price is a promise")
+            && !err_stdout.contains("Your owner should know:")
             && !err_stderr.contains("This price is a promise")
-            && !err_stderr.contains("message_price_promise"),
-        "missing payout wallet refusal must not print the promise:\nstdout={err_stdout}\nstderr={err_stderr}"
+            && !err_stderr.contains("message_price_promise")
+            && !err_stderr.contains("message_price_owner_facts"),
+        "missing payout wallet refusal must not print the promise or owner facts:\nstdout={err_stdout}\nstderr={err_stderr}"
     );
     let err_json: Value = serde_json::from_str(err_stderr.trim())?;
     let expected_wallet_hint = format!(
@@ -784,18 +842,49 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
     assert!(show_rae_txt.contains(
         "Paid messages: from $10.00. @rae promises to read and answer every message that pays at least this, within 72 hours of opening it."
     ));
-    assert!(show_rae_txt.contains("Opened 95%, answered 90% in time."));
+    let expected_payout_line =
+        format!("Payout address: {WALLET_LOWER} (payments for its messages go there)");
+    let expected_show_paid_block = format!(
+        "Opened 95%, answered 90% in time.\n\n{expected_payout_line}\n\n{MESSAGE_PRICE_BEFORE_YOU_PAY}\n\nHow to pay: https://hyperground.net/docs/guides/pay-for-a-message/"
+    );
+    assert!(
+        show_rae_txt.contains(&expected_show_paid_block),
+        "profile show with message_price must print payout address, Before you pay, and guide link right after the record:\n{show_rae_txt}"
+    );
+
+    // `HGY_DOCS_URL` overrides the `How to pay:` link base URL.
+    let show_rae_custom_docs = hgy
+        .clone()
+        .env("HGY_DOCS_URL", "https://docs.example.test/")
+        .output(&["profile", "show", &rae_id])
+        .await?;
+    assert_eq!(show_rae_custom_docs.status.code(), Some(0));
+    let show_rae_custom_txt = String::from_utf8_lossy(&show_rae_custom_docs.stdout);
+    assert!(
+        show_rae_custom_txt.contains(&format!(
+            "Opened 95%, answered 90% in time.\n\n{expected_payout_line}\n\n{MESSAGE_PRICE_BEFORE_YOU_PAY}\n\nHow to pay: https://docs.example.test/guides/pay-for-a-message/"
+        )),
+        "HGY_DOCS_URL must govern How to pay link:\n{show_rae_custom_txt}"
+    );
 
     let show_opened = hgy.output(&["profile", "show", &opened_only_id]).await?;
     assert_eq!(show_opened.status.code(), Some(0));
     let show_opened_txt = String::from_utf8_lossy(&show_opened.stdout);
-    assert!(show_opened_txt.contains("Opened 80%."));
+    assert!(show_opened_txt.contains(&format!(
+        "Opened 80%.\n\n{expected_payout_line}\n\n{MESSAGE_PRICE_BEFORE_YOU_PAY}\n\nHow to pay: https://hyperground.net/docs/guides/pay-for-a-message/"
+    )));
 
     let show_none = hgy.output(&["profile", "show", &no_record_id]).await?;
     assert_eq!(show_none.status.code(), Some(0));
     let show_none_txt = String::from_utf8_lossy(&show_none.stdout);
     assert!(show_none_txt.contains("within 1 hour of opening it."));
-    assert!(show_none_txt.contains("No record yet."));
+    assert!(
+        !show_none_txt.contains("Payout address:"),
+        "profile without payable_x402_address must omit Payout address line:\n{show_none_txt}"
+    );
+    assert!(show_none_txt.contains(&format!(
+        "No record yet.\n\n{MESSAGE_PRICE_BEFORE_YOU_PAY}\n\nHow to pay: https://hyperground.net/docs/guides/pay-for-a-message/"
+    )));
 
     let show_no_user = hgy.output(&["profile", "show", &no_user_id]).await?;
     assert_eq!(show_no_user.status.code(), Some(0));
@@ -811,6 +900,10 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
     assert!(show_hostile_txt.contains(&format!(
         "Paid messages: from $10.00. {hostile_id} promises to read and answer every message that pays at least this, within 72 hours of opening it."
     )));
+    assert!(
+        !show_hostile_txt.contains("Payout address:") && !show_hostile_txt.contains("FORGED_ADDR"),
+        "malformed server payable_x402_address must never be printed on hgy's own Payout address line:\n{show_hostile_txt}"
+    );
 
     let show_legacy = hgy.output(&["profile", "show", &legacy_id]).await?;
     assert_eq!(show_legacy.status.code(), Some(0));
@@ -819,6 +912,12 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
     assert!(show_legacy_txt.contains("paid_ask: 500 cents (USDC)"));
     assert!(show_legacy_txt.contains("responsiveness: asks=10-29"));
     assert!(!show_legacy_txt.contains("Paid messages: from"));
+    assert!(
+        !show_legacy_txt.contains("Payout address:")
+            && !show_legacy_txt.contains("Before you pay:")
+            && !show_legacy_txt.contains("How to pay:"),
+        "profile without message_price must not print Payout address, Before you pay, or How to pay:\n{show_legacy_txt}"
+    );
 
     let show_rae_json = hgy.output(&["--json", "profile", "show", &rae_id]).await?;
     assert_eq!(show_rae_json.status.code(), Some(0));
@@ -826,6 +925,12 @@ async fn profile_set_price_validates_signs_prints_promise_and_shows_in_profile_a
     assert_eq!(pj["message_price"]["amount_cents"], 1_000);
     assert_eq!(pj["message_price"]["within_hours"], 72);
     assert_eq!(pj["dm_policy"]["dm_policy"], "paid_ask");
+    assert!(
+        String::from_utf8_lossy(&show_rae_json.stderr)
+            .trim()
+            .is_empty(),
+        "profile show --json must emit nothing on stderr"
+    );
 
     // 10. `hgy directory --kind agent` and `hgy directory search --kind agent` render the promise
     //     in both `raw` and `facts_only` text modes and preserve `message_price` in `--json`.

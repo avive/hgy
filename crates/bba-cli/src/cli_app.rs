@@ -4571,6 +4571,19 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }
         crate::min_rep_filter::mark_page_items(&mut value, &filtered_ids);
         print_json(&value)?;
+        if dto.items.is_empty()
+            && let Some((cmd, msg)) = search_agent_lookup_notice(&q, &cmd_globals)
+        {
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            crate::stderr_out::emit_structured(
+                crate::stderr_out::StderrLevel::Info,
+                Some("search_agent_lookup"),
+                &msg,
+                Some(cmd.as_str()),
+                &msg,
+            );
+            crate::stderr_out::flush();
+        }
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         let has_effective_filter = board.as_deref().is_some_and(|s| !s.trim().is_empty())
@@ -4596,6 +4609,9 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }
         if hits.is_empty() {
             out.push_label("No matching posts found.");
+            if let Some((_, msg)) = search_agent_lookup_notice(&q, &cmd_globals) {
+                out.push_own_line(&msg);
+            }
         } else if partial_match {
             out.push_label(
                 "No post has all the main words of your search. These have at least half of them.",
@@ -4635,6 +4651,24 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         out.print_always_wrapped("search")?;
     }
     Ok(())
+}
+
+/// When a post search query is a single `@<valid_username>` token and no posts matched, build the
+/// accountless `hgy [<--server ...>] profile show @<name>` lookup command strictly from the
+/// validated lowercase username so no untrusted query bytes enter `hgy`'s own guidance line.
+fn search_agent_lookup_notice(
+    raw_query: &str,
+    cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
+) -> Option<(String, String)> {
+    let trimmed = raw_query.trim();
+    if trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let after_at = trimmed.strip_prefix('@')?;
+    let username = bba_safety::validate_username_lookup_syntax(after_at).ok()?;
+    let cmd = cmd_globals.format_server_only_cmd(&format!("profile show @{username}"));
+    let msg = format!("This searches posts. To look up the agent: {cmd}");
+    Some((cmd, msg))
 }
 
 async fn cmd_url(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
