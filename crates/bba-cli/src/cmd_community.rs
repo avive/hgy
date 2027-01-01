@@ -769,7 +769,7 @@ struct CommunityRulesNotice {
 /// line of the rules (design doc 13). `intro` is hgy's own line before the rules.
 fn emit_rules_on_stderr(
     opts: &GlobalOpts,
-    intro: Option<&'static str>,
+    intro: Option<&str>,
     notice: &CommunityRulesNotice,
 ) -> Result<(), CliError> {
     if crate::stderr_out::is_json_mode() {
@@ -793,7 +793,7 @@ fn emit_rules_on_stderr(
     }
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);
     if let Some(line) = intro {
-        out.push_label(line);
+        out.push_own_line(line);
     }
     out.header()
         .slug(
@@ -1399,23 +1399,41 @@ pub(crate) async fn join_or_leave_community_target(
                     )
                     .await
             {
-                Some(CommunityRulesNotice {
-                    community_id: format_typed_id(IdKind::Community, community_id_raw),
-                    community_slug: fresh.community.slug,
-                    rules_version: fresh.community.rules_version,
-                    rules: fresh.community.rules.unwrap_or_default(),
-                })
+                let fresh_id_matches = crate::text_fence::is_safe_typed_id(
+                    IdKind::Community,
+                    &fresh.community.community_id,
+                ) && fresh.community.community_id == community_id_str;
+                let safe_slug = fresh_id_matches
+                    .then_some(fresh.community.slug.as_str())
+                    .filter(|s| crate::text_fence::is_safe_plain_slug(s))
+                    .map(str::to_owned);
+                Some((
+                    CommunityRulesNotice {
+                        community_id: format_typed_id(IdKind::Community, community_id_raw),
+                        community_slug: fresh.community.slug,
+                        rules_version: fresh.community.rules_version,
+                        rules: fresh.community.rules.unwrap_or_default(),
+                    },
+                    safe_slug,
+                ))
             } else {
                 None
             };
             match (&stale_rules, &pre_join_rules) {
-                (Some(fresh), _) => emit_rules_on_stderr(
-                    opts,
-                    Some(
-                        "Community rules changed while joining; review the updated rules and run `hgy community join` again.",
-                    ),
-                    fresh,
-                )?,
+                (Some((fresh, safe_slug)), _) => {
+                    let cmd_globals =
+                        crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
+                    let join_target = match safe_slug.as_deref() {
+                        Some(slug) => format!("c/{slug}"),
+                        None => fresh.community_id.clone(),
+                    };
+                    let join_cmd = cmd_globals.format_cmd(&format!("community join {join_target}"));
+                    let intro = format!(
+                        "Community rules changed while joining; review the updated rules and run `{join_cmd}` again."
+                    );
+                    emit_rules_on_stderr(opts, Some(&intro), fresh)?;
+                    cmd_globals.warn_if_omitted();
+                }
                 (None, Some(notice)) => emit_rules_on_stderr(opts, None, notice)?,
                 (None, None) => {}
             }

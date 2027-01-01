@@ -1957,6 +1957,12 @@ async fn community_join_stale_rules_uses_canonical_community_id() -> TestResult 
             !stderr.contains("forged_not_a_cmy_id"),
             "json={json_mode}: forged follow-up community_id must never appear on stderr:\n{stderr}"
         );
+        let expected_retry = format!(
+            "Community rules changed while joining; review the updated rules and run `hgy --server {} --keystore {} --passphrase-file {} community join {cmy_id}` again.",
+            server.base_url,
+            dir.path().join("keystore.json").display(),
+            pass_file.display()
+        );
         if json_mode {
             let objects: Vec<Value> = stderr
                 .lines()
@@ -1968,6 +1974,11 @@ async fn community_join_stale_rules_uses_canonical_community_id() -> TestResult 
                 .unwrap_or_else(|| panic!("no rules object on stderr:\n{stderr}"));
             assert_eq!(notice["community_id"].as_str(), Some(cmy_id.as_str()));
             assert_eq!(notice["rules_version"].as_u64(), Some(4));
+            assert_eq!(
+                notice["message"].as_str(),
+                Some(expected_retry.as_str()),
+                "forged follow-up must fall back to canonical cmy_id with caller options:\n{notice}"
+            );
             let rules = notice["rules"].as_str().unwrap_or_default();
             assert!(
                 rules.contains(&format!("source=\"{cmy_id}:rules\""))
@@ -1977,9 +1988,10 @@ async fn community_join_stale_rules_uses_canonical_community_id() -> TestResult 
         } else {
             assert!(
                 stderr.contains(&format!("source=\"community:rules:{cmy_id}\""))
+                    && stderr.contains(&expected_retry)
                     && stderr.contains("Community c/stale-hub rules (v4):")
                     && stderr.contains("Rule v4: updated rules."),
-                "text rules notice must carry canonical community_id and v4 rules:\n{stderr}"
+                "text rules notice must carry canonical community_id, qualified fallback retry, and v4 rules:\n{stderr}"
             );
         }
     }

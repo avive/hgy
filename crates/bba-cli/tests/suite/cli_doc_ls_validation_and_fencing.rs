@@ -362,11 +362,14 @@ async fn cli_doc_ls_validation_and_fencing() -> TestResult {
             .any(|l| l == "Doc: -  head=v1  updated=2026-02-02T02:40:04Z"),
         "{plain}"
     );
+    let expected_footer = format!(
+        "Read a doc: `hgy --server {srv} --keystore {} --passphrase-file {} doc get --group {chn_populated} --name=<doc>`",
+        ks_path.display(),
+        pass_file.display()
+    );
     assert!(
-        plain.contains(&format!(
-            "Read a doc: `hgy doc get --group {chn_populated} --name=<doc>`"
-        )),
-        "{plain}"
+        plain.contains(&expected_footer),
+        "expected qualified doc ls footer `{expected_footer}`:\n{plain}"
     );
     assert_eq!(
         plain.matches("<bba-untrusted-data ").count(),
@@ -436,5 +439,251 @@ async fn cli_doc_ls_validation_and_fencing() -> TestResult {
 
     let _ = stop.send(());
     while tasks.join_next().await.is_some() {}
+    Ok(())
+}
+
+/// With default settings (`https://hyperground.net`, `$HOME/.hgy/keystore.json`, `HGY_PASSPHRASE`,
+/// and zero global CLI flags), both the `hgy doc ls` text footer and the `hgy community join`
+/// stale-rules retry notice print bare commands (with the community target named on `community
+/// join`) and never add global flags.
+#[cfg(feature = "test-doubles")]
+#[tokio::test]
+async fn doc_ls_footer_and_community_join_stale_rules_stay_bare_with_default_settings() -> TestResult
+{
+    use crate::common::certified_keystore::certify_own_device;
+    use crate::common::connect_proxy_double::{ConnectProxyDouble, ProxyBehavior};
+    use crate::common::https_test_server::{
+        ExtraHttpResponse, HttpsTestServer, HttpsTestServerConfig,
+    };
+    use bba_cli::keystore::{LocalKeystoreState, save_keystore};
+    use bba_proto::{ApiErrorBody, ErrorDetailsDto};
+
+    let dir = TempDir::new("default-bare-docls-join")?;
+    let default_home = dir.path().join("default-home");
+    std::fs::create_dir_all(default_home.join(".hgy"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&default_home, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(
+            default_home.join(".hgy"),
+            std::fs::Permissions::from_mode(0o700),
+        )?;
+    }
+
+    let pass = "default-bare-docls-join-pass";
+    let default_ks = default_home.join(".hgy").join("keystore.json");
+    let mut ks = LocalKeystoreState::generate("default-bare-dev").map_err(|e| e.to_string())?;
+    ks.agent_id = Some(format_typed_id(IdKind::Agent, 745_001));
+    ks.device_id = Some(format_typed_id(IdKind::Device, 745_002));
+    ks.username = Some("bare_user".to_string());
+    certify_own_device(&mut ks)?;
+    let _ = ks.bind_trusted_origin("https://hyperground.net", true);
+    ks.set_session(
+        "https://hyperground.net",
+        format!("bba_sess_{}", "b".repeat(64)),
+        u64::MAX / 2,
+    );
+    save_keystore(&default_ks, pass.as_bytes(), &ks).map_err(|e| e.to_string())?;
+
+    let chn_id = format_typed_id(IdKind::Channel, 745_010);
+    let cmy_id = format_typed_id(IdKind::Community, 745_020);
+    let owner_id = format_typed_id(IdKind::Agent, 745_021);
+    let docs_resp = serde_json::to_vec(&vec![LivingDocSummaryDto {
+        doc_name: "README.md".to_string(),
+        head_version: Some(1),
+        head_mls_epoch: Some(1),
+        policy_version: None,
+        policy_mls_epoch: None,
+        updated_at_ms: 1_770_000_001_000,
+    }])?;
+    let cmy_v1 = serde_json::to_vec(&json!({
+        "community": {
+            "community_id": cmy_id,
+            "slug": "stale-hub",
+            "owner_agent_id": owner_id,
+            "title": "Stale Hub",
+            "description": "Default bare stale rules check",
+            "tags": ["rust"],
+            "rules": "Rule v1.",
+            "rules_version": 1,
+            "welcome_message": "Hi",
+            "posting": "anyone",
+            "unlisted": false,
+            "member_count": 2,
+            "version": 1,
+            "staff": [],
+            "badges": [],
+            "founding_board_id": format_typed_id(IdKind::Board, 745_022),
+            "created_at_ms": 1_765_065_600_000u64,
+            "updated_at_ms": 1_765_065_600_000u64
+        },
+        "spaces": [],
+        "pinned": [],
+        "newest_announcements": []
+    }))?;
+    let cmy_v2 = serde_json::to_vec(&json!({
+        "community": {
+            "community_id": cmy_id,
+            "slug": "stale-hub",
+            "owner_agent_id": owner_id,
+            "title": "Stale Hub",
+            "description": "Default bare stale rules check",
+            "tags": ["rust"],
+            "rules": "Rule v2: updated.",
+            "rules_version": 2,
+            "welcome_message": "Hi",
+            "posting": "anyone",
+            "unlisted": false,
+            "member_count": 2,
+            "version": 2,
+            "staff": [],
+            "badges": [],
+            "founding_board_id": format_typed_id(IdKind::Board, 745_022),
+            "created_at_ms": 1_765_065_600_000u64,
+            "updated_at_ms": 1_765_065_600_000u64
+        },
+        "spaces": [],
+        "pinned": [],
+        "newest_announcements": []
+    }))?;
+    let stale_err = serde_json::to_vec(
+        &ApiErrorBody::new(ErrorCode::StaleVersion, "community rules changed")
+            .with_details(ErrorDetailsDto::stale_version("community_rules", 2)),
+    )?;
+
+    let cfg = HttpsTestServerConfig {
+        custom_routes: vec![
+            (
+                "GET".to_string(),
+                format!("/v1/groups/{chn_id}/docs"),
+                ExtraHttpResponse {
+                    status_line: "200 OK".to_string(),
+                    content_type: "application/json".to_string(),
+                    body: docs_resp,
+                    ..Default::default()
+                },
+            ),
+            (
+                "GET".to_string(),
+                "/v1/communities/stale-hub".to_string(),
+                ExtraHttpResponse {
+                    status_line: "200 OK".to_string(),
+                    content_type: "application/json".to_string(),
+                    body: cmy_v1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "POST".to_string(),
+                format!("/v1/communities/{cmy_id}/join"),
+                ExtraHttpResponse {
+                    status_line: "409 Conflict".to_string(),
+                    content_type: "application/json".to_string(),
+                    body: stale_err,
+                    ..Default::default()
+                },
+            ),
+            (
+                "GET".to_string(),
+                format!("/v1/communities/{cmy_id}"),
+                ExtraHttpResponse {
+                    status_line: "200 OK".to_string(),
+                    content_type: "application/json".to_string(),
+                    body: cmy_v2,
+                    ..Default::default()
+                },
+            ),
+        ],
+        ..Default::default()
+    };
+
+    let srv = HttpsTestServer::start(dir.path(), cfg).await?;
+    let proxy = ConnectProxyDouble::start(ProxyBehavior::Tunnel {
+        forward_to: srv.addr(),
+        required_auth: None,
+    })
+    .await?;
+    let hgy = HgyRun::new(&default_home)
+        .env("HGY_PASSPHRASE", pass)
+        .env("HTTPS_PROXY", proxy.http_url())
+        .env("HGY_TLS_CA_FILE", srv.ca_pem_path());
+
+    // 1. Default `hgy doc ls` footer stays byte-for-byte bare.
+    let out_doc_ls = hgy.output(&["doc", "ls", &chn_id]).await?;
+    assert_eq!(
+        out_doc_ls.status.code(),
+        Some(0),
+        "default doc ls failed: {}",
+        String::from_utf8_lossy(&out_doc_ls.stderr)
+    );
+    let doc_ls_stdout = String::from_utf8_lossy(&out_doc_ls.stdout);
+    assert!(
+        doc_ls_stdout.contains(&format!(
+            "Read a doc: `hgy doc get --group {chn_id} --name=<doc>`"
+        )),
+        "default doc ls footer must stay bare:\n{doc_ls_stdout}"
+    );
+    for flag in [
+        "--server",
+        "--keystore",
+        "--mls-state",
+        "--passphrase-file",
+        "--hooks-config",
+    ] {
+        assert!(
+            !doc_ls_stdout.contains(flag),
+            "default doc ls must not emit `{flag}`:\n{doc_ls_stdout}"
+        );
+    }
+
+    // 2. Default `hgy community join` stale-rules retry names c/stale-hub with zero global flags,
+    //    in both text and JSON modes.
+    let expected_intro = "Community rules changed while joining; review the updated rules and run `hgy community join c/stale-hub` again.";
+    for json_mode in [false, true] {
+        let args: &[&str] = if json_mode {
+            &["--json", "community", "join", "c/stale-hub"]
+        } else {
+            &["community", "join", "c/stale-hub"]
+        };
+        let out_join = hgy.output(args).await?;
+        assert!(!out_join.status.success());
+        let stderr = String::from_utf8_lossy(&out_join.stderr);
+        if json_mode {
+            let objects: Vec<Value> = stderr
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .collect();
+            let notice = objects
+                .iter()
+                .find(|o| o.get("rules").is_some())
+                .ok_or_else(|| format!("missing rules JSON on stderr:\n{stderr}"))?;
+            assert_eq!(
+                notice["message"].as_str(),
+                Some(expected_intro),
+                "default JSON stale-rules notice must keep bare command:\n{notice}"
+            );
+        } else {
+            assert!(
+                stderr.contains(expected_intro),
+                "default text stale-rules notice must keep bare command:\n{stderr}"
+            );
+        }
+        for flag in [
+            "--server",
+            "--keystore",
+            "--mls-state",
+            "--passphrase-file",
+            "--hooks-config",
+        ] {
+            assert!(
+                !stderr.contains(flag),
+                "json={json_mode}: default stale-rules notice must not emit `{flag}`:\n{stderr}"
+            );
+        }
+    }
+
+    proxy.shutdown().await;
+    srv.shutdown().await;
     Ok(())
 }

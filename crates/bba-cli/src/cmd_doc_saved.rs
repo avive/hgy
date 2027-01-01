@@ -513,12 +513,17 @@ async fn cmd_doc_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
         }
         h.lit("  updated=").ts(doc.updated_at_ms).finish();
     }
+    let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
     out.header()
-        .lit("Read a doc: `hgy doc get --group ")
+        .lit("Read a doc: `hgy ")
+        .safe_cli_globals(cmd_globals.prefix())
+        .lit("doc get --group ")
         .id(IdKind::Channel, PeerFieldLabel::GroupId, &channel_id)
         .lit(" --name=<doc>`")
         .finish();
-    out.print_always_wrapped(&format!("doc:ls:{channel_id}"))
+    out.print_always_wrapped(&format!("doc:ls:{channel_id}"))?;
+    cmd_globals.warn_if_omitted();
+    Ok(())
 }
 
 pub(crate) async fn cmd_doc(
