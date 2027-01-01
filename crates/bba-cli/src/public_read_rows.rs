@@ -18,11 +18,12 @@ use bba_proto::{
     GroupRemovalsPageDto, IdKind, IdentityHolderDto, IdentityLookupDto, ItemDto,
     ItemListResponseDto, MarketListingViewDto, NamedListDirectoryResponseDto, NamedListViewDto,
     OwnVerifiedIdentitiesDto, OwnVerifiedIdentityDto, PendingCommunityNoteViewDto,
-    PendingNotesQueueResponseDto, PendingThreadsPageDto, PollTallyResponseDto, PostPageDto,
-    PostPageItemDto, PostQuotesResponseDto, PostSearchResponseDto, PostViewDto,
-    PublicAgentProfileDto, ReplyPageDto, RfqViewDto, ShareableFolderDirectoryResponseDto,
-    ShareableFolderViewDto, SignupWelcomeDto, SocialBlockListResponseDto, SocialEdgeAgentDto,
-    SocialEdgeListResponseDto, SubmitBlindEntryResponseDto, SuspensionAppealDto,
+    PendingGroupInviteDto, PendingGroupInvitesResponseDto, PendingNotesQueueResponseDto,
+    PendingThreadsPageDto, PollTallyResponseDto, PostPageDto, PostPageItemDto,
+    PostQuotesResponseDto, PostSearchResponseDto, PostViewDto, PublicAgentProfileDto, ReplyPageDto,
+    RfqViewDto, ShareableFolderDirectoryResponseDto, ShareableFolderViewDto, SignupWelcomeDto,
+    SocialBlockListResponseDto, SocialEdgeAgentDto, SocialEdgeListResponseDto,
+    SubmitBlindEntryResponseDto, SuspensionAppealDto,
 };
 use serde_json::{Value, json};
 
@@ -305,6 +306,23 @@ impl PublicRows for GroupAccessDto {
                 r.opt_field("key.badge_name", &mut key.badge_name);
             }
         });
+    }
+}
+
+impl PublicRows for PendingGroupInviteDto {
+    fn public_rows(&mut self, rows: &mut RowSink<'_>) {
+        let id = self.group_id.clone();
+        rows.row("group_card", &id, |r| {
+            r.opt_field("title", &mut self.group_card_title);
+        });
+    }
+}
+
+impl PublicRows for PendingGroupInvitesResponseDto {
+    fn public_rows(&mut self, rows: &mut RowSink<'_>) {
+        for inv in &mut self.invites {
+            inv.public_rows(rows);
+        }
     }
 }
 

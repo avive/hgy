@@ -515,6 +515,18 @@ pub const CHANGED: &[Change] = &[
         line: "With `--member … --json`, each `member_invites` entry whose agent was added now has `can_read_from_now_on: true` (omitted when `added` is `false`).",
     },
     Change {
+        item: Item::Route("groups.list_pending_group_invites"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "Each pending invite now includes `group_card_title` when the group has a live public directory card readable via `GET /v1/groups/{id}/directory` (omitted for unlisted groups or cleared/removed cards).",
+    },
+    Change {
+        item: Item::Command("group invites"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "Shows the group's public directory card title (`Title:` inside the untrusted-data fence in plain text, `group_card_title` fenced in `--json`, both screened by `[public_read]`) when the group has a live public card, or notes that the group's name is encrypted and readable after joining (`group_name_note` in `--json`) when it has none.",
+    },
+    Change {
         item: Item::Command("profile set-price"),
         version: "0.1.33",
         release: "0.1.33",

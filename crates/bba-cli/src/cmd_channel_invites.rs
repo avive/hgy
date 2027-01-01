@@ -36,6 +36,9 @@ use bba_proto::{
 };
 use serde_json::json;
 
+const ENCRYPTED_GROUP_NAME_PLAIN: &str = "group name is encrypted (readable after joining)";
+const ENCRYPTED_GROUP_NAME_JSON: &str = "group name is encrypted and readable after joining";
+
 /// `hgy group invites [--limit <1..=200>] [--json]`
 pub(crate) async fn cmd_channel_invites(
     opts: &mut GlobalOpts,
@@ -56,7 +59,16 @@ pub(crate) async fn cmd_channel_invites(
     };
 
     let mut ctx = Ctx::open_async(opts).await?;
-    let mut resp: PendingGroupInvitesResponseDto = ctx.get_json(&path).await?;
+    let mut resp: PendingGroupInvitesResponseDto = ctx.get_json_for_display(&path).await?;
+    for inv in &mut resp.invites {
+        if inv
+            .group_card_title
+            .as_deref()
+            .is_some_and(|t| t.trim().is_empty())
+        {
+            inv.group_card_title = None;
+        }
+    }
     let mut checks = InviteChecks::default();
 
     let has_known_inviter = |inv: &bba_proto::PendingGroupInviteDto| {
@@ -68,6 +80,11 @@ pub(crate) async fn cmd_channel_invites(
     let cmd_globals = ResolvedCommandGlobals::resolve_async(opts).await?;
     let mut printed_action = false;
     if opts.json_output {
+        let has_card_title: Vec<bool> = resp
+            .invites
+            .iter()
+            .map(|inv| inv.group_card_title.is_some())
+            .collect();
         if !opts.unsafe_raw {
             for inv in &mut resp.invites {
                 if !has_known_inviter(inv) {
@@ -79,14 +96,30 @@ pub(crate) async fn cmd_channel_invites(
                             mark,
                         )?);
                 }
+                if let Some(title) = inv.group_card_title.take() {
+                    let safe_group_id =
+                        crate::text_fence::plain_typed_id(IdKind::Channel, &inv.group_id);
+                    inv.group_card_title = Some(crate::frame_untrusted_field(
+                        &format!("{safe_group_id}:group_card_title"),
+                        &title,
+                    )?);
+                }
             }
         }
         let mut shown = serde_json::to_value(&resp).internal_err()?;
-        for invite in shown["invites"].as_array_mut().into_iter().flatten() {
+        for (invite, has_title) in shown["invites"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .zip(has_card_title)
+        {
             if let Some(invite) = invite.as_object_mut() {
                 checks
                     .replace_statement(&mut ctx, invite, &cmd_globals)
                     .await?;
+                if !has_title {
+                    invite.insert("group_name_note".into(), json!(ENCRYPTED_GROUP_NAME_JSON));
+                }
             }
             printed_action |= sender_statement::json_stays_unread(invite);
         }
@@ -105,6 +138,12 @@ pub(crate) async fn cmd_channel_invites(
                 .filter_map(|inv| inv.inviter_agent_id.as_deref()),
         )
         .await;
+        let any_has_card_title = resp
+            .invites
+            .iter()
+            .any(|inv| inv.group_card_title.is_some());
+        let mut wrapped =
+            any_has_card_title.then(|| crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw));
         for inv in &resp.invites {
             let inviter = match inv.inviter_agent_id.as_deref() {
                 Some(id) => match usernames.get(id) {
@@ -151,9 +190,32 @@ pub(crate) async fn cmd_channel_invites(
             } else {
                 String::new()
             };
-            println!(
-                "{safe_group_id} inviter={inviter}{verified_suffix} invited={invited} expires={expires}{actions}"
-            );
+            if let Some(out) = wrapped.as_mut() {
+                // Inside TextOutputBuilder, a leading `[` (`[unsafe_id]`) breaks line-start rule
+                // L4; prefix malformed IDs with `Group ` so every header line starts safely.
+                let line_id = if group_id_ok {
+                    safe_group_id.to_string()
+                } else {
+                    format!("Group {safe_group_id}")
+                };
+                if let Some(title) = inv.group_card_title.as_deref() {
+                    out.push_own_line(&format!(
+                        "{line_id} inviter={inviter}{verified_suffix} invited={invited} expires={expires}{actions}"
+                    ));
+                    out.push_field(crate::text_fence::PeerFieldLabel::Title, title);
+                } else {
+                    out.push_own_line(&format!(
+                        "{line_id} inviter={inviter}{verified_suffix} invited={invited} expires={expires} | {ENCRYPTED_GROUP_NAME_PLAIN}{actions}"
+                    ));
+                }
+            } else {
+                println!(
+                    "{safe_group_id} inviter={inviter}{verified_suffix} invited={invited} expires={expires} | {ENCRYPTED_GROUP_NAME_PLAIN}{actions}"
+                );
+            }
+        }
+        if let Some(out) = wrapped {
+            out.print_always_wrapped("group:invites")?;
         }
     }
     if printed_action {

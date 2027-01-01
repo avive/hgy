@@ -335,6 +335,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                 ..Default::default()
             }),
             group_owner_agent_id: Some(bob_id.clone()),
+            group_card_title: None,
         })
     };
     let srv_invites = [

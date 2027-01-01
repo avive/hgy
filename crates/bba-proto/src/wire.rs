@@ -1403,6 +1403,11 @@ pub struct PendingGroupInviteDto {
     /// The group owner that `sender_proof` names (`agt_...`). Present with `sender_proof`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_owner_agent_id: Option<String>,
+    /// Public directory card title of the group when the group has a live public card readable
+    /// via `GET /v1/groups/{id}/directory` (omitted when the group is unlisted or its public card
+    /// was cleared or removed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_card_title: Option<String>,
 }
 
 /// Response listing active non-expired group invitations addressed to the caller.

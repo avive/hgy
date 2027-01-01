@@ -5225,7 +5225,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["group", "invites"],
-            "List active non-expired group invitations addressed to you.",
+            "List pending group invitations with the public card title when available. Group names are encrypted until you join.",
             AccountNeed::Session,
             &[],
             &[with_default(

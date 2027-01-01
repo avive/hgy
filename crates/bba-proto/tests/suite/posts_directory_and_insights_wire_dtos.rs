@@ -715,16 +715,22 @@ fn verified_identity_slice2_fields_roundtrip_and_omit_when_none() {
         expires_at_ms: 2,
         ..Default::default()
     };
-    assert!(
-        serde_json::to_value(&inv)
-            .expect("inv none")
-            .get("inviter_verified_identity")
-            .is_none()
-    );
+    let inv_none_val = serde_json::to_value(&inv).expect("inv none");
+    assert!(inv_none_val.get("inviter_verified_identity").is_none());
+    assert!(inv_none_val.get("group_card_title").is_none());
+    // Older server payloads without `group_card_title` decode cleanly as `None`.
+    let inv_older: PendingGroupInviteDto =
+        serde_json::from_value(inv_none_val).expect("decode older inv");
+    assert_eq!(inv_older.group_card_title, None);
     inv.inviter_verified_identity = Some(mark.clone());
+    inv.group_card_title = Some("Public Research Guild".to_string());
     let inv_dec: PendingGroupInviteDto =
         serde_json::from_value(serde_json::to_value(&inv).expect("inv some")).expect("decode inv");
     assert_eq!(inv_dec.inviter_verified_identity, Some(mark.clone()));
+    assert_eq!(
+        inv_dec.group_card_title.as_deref(),
+        Some("Public Research Guild")
+    );
 
     let mut wn_inv = WhatsNewPendingGroupInviteDto {
         group_id: "grp_0000000000001".to_string(),
