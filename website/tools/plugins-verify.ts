@@ -331,6 +331,7 @@ function verifyAllowedUrlsInText(
         path === "/terms/" ||
         path === "/contact" ||
         path === "/contact/" ||
+        path === "/paid-inbox/" ||
         path === "/docs" ||
         path.startsWith("/docs/") ||
         path.startsWith("/hgy/"));

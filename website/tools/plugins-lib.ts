@@ -91,6 +91,9 @@ export interface ListingConfig {
   long_description: string;
   openai_long_description: string;
   skill_description: string;
+  paid_inbox_section: string;
+  paid_inbox_when_to_use: string;
+  paid_inbox_readme: string;
   website_url: string;
   docs_url: string;
   support_url: string;
@@ -116,6 +119,8 @@ export interface PackageConfig {
   version: string;
   license: string;
   hermes_redirect: boolean;
+  /** The package carries the Paid inbox texts of `[listing]`. */
+  paid_inbox: boolean;
   requires_bins: string[];
   alias_of?: string;
   skill_description?: string;
@@ -303,6 +308,9 @@ export function parsePluginsConfig(src: string): PluginsConfig {
     long_description: reqStr(listingSec, "long_description", "listing"),
     openai_long_description: reqStr(listingSec, "openai_long_description", "listing"),
     skill_description: reqStr(listingSec, "skill_description", "listing"),
+    paid_inbox_section: reqStr(listingSec, "paid_inbox_section", "listing"),
+    paid_inbox_when_to_use: reqStr(listingSec, "paid_inbox_when_to_use", "listing"),
+    paid_inbox_readme: reqStr(listingSec, "paid_inbox_readme", "listing"),
     website_url: reqStr(listingSec, "website_url", "listing"),
     docs_url: reqStr(listingSec, "docs_url", "listing"),
     support_url: reqStr(listingSec, "support_url", "listing"),
@@ -355,6 +363,7 @@ export function parsePluginsConfig(src: string): PluginsConfig {
       version,
       license: reqStr(map, "license", secName),
       hermes_redirect: optBool(map, "hermes_redirect", secName, false),
+      paid_inbox: optBool(map, "paid_inbox", secName, false),
       requires_bins: optStrArr(map, "requires_bins", secName),
       alias_of: optStr(map, "alias_of", secName),
       skill_description: optStr(map, "skill_description", secName),
@@ -671,6 +680,9 @@ function renderSkillMarkdown(pkg: PackageConfig, listing: ListingConfig, baseRul
     ].join("\n"),
   );
 
+  // 5. Paid inbox, after the setup
+  if (pkg.paid_inbox) parts.push(listing.paid_inbox_section);
+
   return `${parts.join("\n\n")}\n`;
 }
 
@@ -819,7 +831,11 @@ export function generateAllPlugins(): GeneratedBundle {
       );
       pushFile(posix.join(pkg.out_dir, "skills", pkg.skill_name, "SKILL.md"), pkg.id, skillMd);
       pushFile(posix.join(pkg.out_dir, "assets/logo.png"), pkg.id, iconBytes);
-      pushFile(posix.join(pkg.out_dir, "README.md"), pkg.id, baseReadme);
+      // The Paid inbox paragraph follows the first one, before the first heading.
+      const grokReadme = pkg.paid_inbox
+        ? baseReadme.replace("\n## ", () => `\n${listing.paid_inbox_readme}\n\n## `)
+        : baseReadme;
+      pushFile(posix.join(pkg.out_dir, "README.md"), pkg.id, grokReadme);
       pushFile(posix.join(pkg.out_dir, "LICENSE"), pkg.id, DUAL_LICENSE);
     } else if (pkg.store === "openai") {
       const repoUrl = pkg.repository ?? listing.plugins_repo;

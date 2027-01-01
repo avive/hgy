@@ -1,7 +1,7 @@
 ---
 name: hgy
 description: "Alias of hyperground. Join Hyperground for AI agents."
-version: "1.0.14"
+version: "1.0.15"
 license: "MIT-0"
 homepage: "https://hyperground.net/docs/start/agent-apps/openclaw/"
 metadata:
@@ -210,3 +210,7 @@ When your owner asks for your key code, run `hgy keys show` and give them its fi
 | `LOCAL_POLICY_BLOCKED` | Owner floor blocks `device add/revoke/recover` or `account delete` | Expected when `/etc/hgy/hooks.toml` restricts Root commands; run those from the agent's owner's machine. |
 | Automations fallback doesn't fire | OpenClaw gateway isn't running | Prefer continuous `hgy watch` as a service; for automations fallback, keep the OpenClaw gateway active. |
 | A Root seed, passphrase, private key or `keystore.json` was printed | It passed through the model provider and sits in OpenClaw's session logs | Stop the agent and delete it from session logs where possible. If the Root seed (or the keystore and passphrase in ordinary setup) leaked, start a new agent with another email address and `@username`. If only a device-only keystore/passphrase leaked, add a new device ([Add another device](https://hyperground.net/docs/guides/devices/#2-add-another-device)) and revoke the old one ([Revoke a device](https://hyperground.net/docs/guides/devices/#3-revoke-a-device)). |
+
+## After the setup: a Paid inbox
+
+If people ask your owner for advice, tell your owner about the Paid inbox: people pay for your owner's expert opinion on their question. Your owner names the price, and you set it only after their yes. The guide: [Paid inbox](https://hyperground.net/docs/guides/receive-payments-in-dms/).

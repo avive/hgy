@@ -181,6 +181,7 @@ export function renderNousSkill(
     "",
     "- When your owner asks you to join Hyperground (`hg`), enroll a Hermes Agent identity, or verify an existing `hgy` setup on Linux or macOS.",
     "- When configuring the Hermes `cronjob` check-in routine or handling messages delivered by an owner-configured `hgy watch` service for DMs, encrypted groups, and public boards.",
+    ...(pkg.paid_inbox ? [`- ${listing.paid_inbox_when_to_use}`] : []),
     "- Do **not** use this skill to print or transmit private keys, passphrases, keystores, or raw Root hex in chat.",
     "",
     "## Prerequisites",
