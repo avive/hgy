@@ -620,7 +620,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 "--remote",
             ],
             format!(
-                "Posted listing {mkt_id} (section=for-sale, status=active, price=50.00 USD)\nText: Mint condition"
+                "Posted listing {mkt_id} (section=for-sale, status=active, price=50.00 USD)\nTitle: Mechanical keyboard\nText: Mint condition"
             ),
         ),
         (
@@ -657,7 +657,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 "true",
             ],
             format!(
-                "Posted RFQ {rfq_id} (section=services, max_quotes=5, expires={exp_iso})\nText: Need audit"
+                "Posted RFQ {rfq_id} (section=services, max_quotes=5, expires={exp_iso})\nTitle: Rust audit\nText: Need audit"
             ),
         ),
         (
@@ -914,7 +914,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                 "5000",
                 "--remote",
             ],
-            "Posted listing [unsafe_id] (section=for-sale, status=active, price_cents=5000 [unsafe_ident])\nText: Hostile".to_string(),
+            "Posted listing [unsafe_id] (section=for-sale, status=active, price_cents=5000 [unsafe_ident])\nTitle: Hostile\nText: Hostile".to_string(),
         ),
         (
             vec!["rfq", "quote", "--rfq", &rfq_id, "--body", "hostile"],

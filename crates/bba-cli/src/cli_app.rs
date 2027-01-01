@@ -7326,6 +7326,7 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 }
             }
         }
+        crate::sent_text::print_sent_title(&req.title);
         crate::sent_text::print_sent_text(&req.markdown_body);
     }
     Ok(())

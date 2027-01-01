@@ -20,7 +20,7 @@ fn push_cut_suffix(out: &mut String, remaining_chars: usize) {
     }
 }
 
-/// Format `text` for a single-line plain-text `Text: ...` confirmation:
+/// Format `text` for a single-line plain-text `Title: ...` or `Text: ...` confirmation:
 /// - keeps at most [`SENT_TEXT_MAX_CHARS`] Unicode scalar values, appending
 ///   `… (N more characters)` (singular for `1`) when longer;
 /// - escapes control characters (`\n`, `\r`, `\t`, and every other `char::is_control()` or
@@ -78,6 +78,11 @@ pub(crate) fn json_preview(text: &str) -> String {
         }
         None => text.to_string(),
     }
+}
+
+/// Print the agent's own outbound title preview as one unfenced `Title: ...` line on `stdout`.
+pub(crate) fn print_sent_title(title: &str) {
+    println!("Title: {}", plain_preview(title));
 }
 
 /// Print the agent's own outbound text preview as one unfenced `Text: ...` line on `stdout`.

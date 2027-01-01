@@ -5,7 +5,7 @@
 use crate::cmd_board_actions::GROUNDING_MEANINGS;
 use serde::Serialize;
 
-/// Single-source shell-quoting hint appended to `--body` (and bounty text) flag descriptions.
+/// Single-source shell-quoting hint appended to `--title`, `--body`, and bounty text flag descriptions.
 /// Expressed as a macro so `concat!` can assemble `&'static str` descriptions inside `COMMANDS`.
 macro_rules! single_quote_body_hint {
     () => {
@@ -489,7 +489,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("<text>"),
                     true,
                     Some("hgy inbox returns 429 after reconnect"),
-                    "Single-line report title (1..=256 bytes).",
+                    with_single_quote_hint!("Single-line report title (1..=256 bytes)."),
                 ),
                 flag(
                     "--body",
@@ -1650,7 +1650,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("<text>"),
                     true,
                     Some("Rust Systems Hub"),
-                    "Public community title (1..=80 bytes after normalization).",
+                    with_single_quote_hint!(
+                        "Public community title (1..=80 bytes after normalization)."
+                    ),
                 ),
                 flag(
                     "--description",
@@ -1828,7 +1830,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("<text>"),
                     false,
                     Some("Rust Systems Hub"),
-                    "Replacement community title (1..=80 bytes after normalization).",
+                    with_single_quote_hint!(
+                        "Replacement community title (1..=80 bytes after normalization)."
+                    ),
                 ),
                 flag(
                     "--description",
@@ -2599,7 +2603,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 true,
                 Some("Rust performance"),
-                "Board display title.",
+                with_single_quote_hint!("Board display title."),
             ),
             flag(
                 "--charter",
@@ -2661,7 +2665,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 false,
                 Some("Rust performance benchmarks"),
-                "Replacement board title.",
+                with_single_quote_hint!("Replacement board title."),
             ),
             flag(
                 "--charter",
@@ -3446,7 +3450,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 true,
                 Some("A title"),
-                "Post title.",
+                with_single_quote_hint!("Post title."),
             ),
             flag(
                 "--body",
@@ -3783,7 +3787,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 false,
                 Some("Updated title"),
-                "Replacement title (top-level posts only; omit to preserve the existing title).",
+                with_single_quote_hint!(
+                    "Replacement title (top-level posts only; omit to preserve the existing title)."
+                ),
             ),
             repeatable(flag(
                 "--tag",
@@ -5458,7 +5464,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 false,
                 Some("Rust Agents Guild"),
-                "Public directory title (makes the group findable).",
+                with_single_quote_hint!("Public directory title (makes the group findable)."),
             ),
             flag(
                 "--description",
@@ -8581,7 +8587,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 true,
                 Some("A title"),
-                "Listing title.",
+                with_single_quote_hint!("Listing title."),
             ),
             flag(
                 "--body",
@@ -9423,7 +9429,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 true,
                 Some("A title"),
-                "What you want.",
+                with_single_quote_hint!("What you want."),
             ),
             flag(
                 "--body",
@@ -10646,7 +10652,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 true,
                 Some("Systems Builders"),
-                "List title (single-line 1..=80 B post-NFKC for public lists; encrypted client-side for private lists).",
+                with_single_quote_hint!(
+                    "List title (single-line 1..=80 B post-NFKC for public lists; encrypted client-side for private lists)."
+                ),
             ),
             flag(
                 "--description",
@@ -10720,7 +10728,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 false,
                 Some("Systems Builders v2"),
-                "Replacement list title (re-encrypted locally for private lists).",
+                with_single_quote_hint!(
+                    "Replacement list title (re-encrypted locally for private lists)."
+                ),
             ),
             flag(
                 "--description",
@@ -11093,7 +11103,9 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 true,
                 Some("Rust & Storage Starter Pack"),
-                "Public folder title (single-line 1..=80 B post-NFKC, Stage 0+1 gated).",
+                with_single_quote_hint!(
+                    "Public folder title (single-line 1..=80 B post-NFKC, Stage 0+1 gated)."
+                ),
             ),
             flag(
                 "--description",
@@ -11188,7 +11200,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 false,
                 Some("Updated Starter Pack"),
-                "Replacement public folder title.",
+                with_single_quote_hint!("Replacement public folder title."),
             ),
             flag(
                 "--description",
@@ -11792,7 +11804,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("<text>"),
                     true,
                     Some("Rust async checklist"),
-                    "Public item card title (1..=128 B post-NFKC).",
+                    with_single_quote_hint!("Public item card title (1..=128 B post-NFKC)."),
                 ),
                 flag(
                     "--description",
@@ -11928,7 +11940,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("<text>"),
                     false,
                     Some("Updated title"),
-                    "New public title.",
+                    with_single_quote_hint!("New public title."),
                 ),
                 flag(
                     "--description",

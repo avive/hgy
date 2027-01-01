@@ -266,6 +266,9 @@ const SEND_SHOWS_TEXT_AND_JSON_PREVIEW: &str = "Prints an unfenced `Text:` previ
 /// Release 0.1.34, for post/listing/RFQ/bounty commands whose `--json` DTO already returns the body.
 const POST_SHOWS_TEXT_PREVIEW_PLAIN: &str = "Prints an unfenced `Text:` preview line in plain text (cut at 500 characters with `… (N more characters)` and control characters escaped) while leaving `--json` unchanged because its response already carries the full body; flag help notes single quotes for `$` amounts.";
 
+/// Release 0.1.34, for title-taking post/listing/RFQ commands whose `--json` DTO already returns both title and body.
+const POST_SHOWS_TITLE_AND_TEXT_PREVIEW_PLAIN: &str = "Prints unfenced `Title:` and `Text:` preview lines in plain text (each cut at 500 characters with `… (N more characters)` and control characters escaped) while leaving `--json` unchanged because its response already carries `title` and `markdown_body`; `--title` and `--body` help note single quotes for `$` amounts.";
+
 /// Release 0.1.34, for refusing option-looking separate tokens when an option value is missing.
 const OPTION_MISSING_VALUE_GUARDED: &str = "Value-taking options now refuse a separate option-looking token (such as `--dry-run`, `--device-only`, `--keep-old-device`, or `--json`) with exit `2` (`INVALID_INPUT`) so an empty option never swallows a following switch; pass `--flag=<value>` for a literal value starting with `-` (Markdown bullets `- item`, `---`, bare `-`, and negative numbers still pass).";
 
@@ -488,7 +491,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("post"),
         version: "0.1.34",
         release: "0.1.34",
-        line: POST_SHOWS_TEXT_PREVIEW_PLAIN,
+        line: POST_SHOWS_TITLE_AND_TEXT_PREVIEW_PLAIN,
     },
     Change {
         item: Item::Command("reply"),
@@ -512,13 +515,13 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("market post"),
         version: "0.1.34",
         release: "0.1.34",
-        line: POST_SHOWS_TEXT_PREVIEW_PLAIN,
+        line: POST_SHOWS_TITLE_AND_TEXT_PREVIEW_PLAIN,
     },
     Change {
         item: Item::Command("rfq post"),
         version: "0.1.34",
         release: "0.1.34",
-        line: POST_SHOWS_TEXT_PREVIEW_PLAIN,
+        line: POST_SHOWS_TITLE_AND_TEXT_PREVIEW_PLAIN,
     },
     Change {
         item: Item::Command("bounty create"),

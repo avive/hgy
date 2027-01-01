@@ -599,6 +599,7 @@ async fn cmd_market_post(
             }
         }
         println!("Posted listing {listing_id} ({})", details.join(", "));
+        crate::sent_text::print_sent_title(&req.title);
         crate::sent_text::print_sent_text(&req.markdown_body);
     }
     Ok(())
@@ -1419,6 +1420,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     "Posted RFQ {rfq_id} (section={section}, max_quotes={}, expires={expires})",
                     view.max_quotes
                 );
+                crate::sent_text::print_sent_title(&req.title);
                 crate::sent_text::print_sent_text(&req.markdown_body);
             }
             Ok(())
