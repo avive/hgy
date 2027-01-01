@@ -11631,7 +11631,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<pre_send|pre_pay|pre_delete|post_decrypt|public_read|watch|heartbeat>"),
                 false,
                 Some("watch"),
-                "Hook kind to emulate and classify; defaults to the matching hooks.toml section.",
+                "Hook kind to emulate and classify (reading hooks: post_decrypt screens what hgy decrypts; public_read screens public posts, replies and search); defaults to the matching hooks.toml section.",
             ),
             with_default(
                 flag(

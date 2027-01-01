@@ -819,6 +819,14 @@ impl FloorPaths {
     }
 }
 
+/// One `hooks.toml` location probed during layered discovery, used to tell owners and agents
+/// exactly which paths `hgy` inspected when a command is not configured for `hgy hook-test`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CheckedHooksPath {
+    pub path: PathBuf,
+    pub loaded: bool,
+}
+
 /// Detailed result of layered `hooks.toml` resolution used by runtime enforcement to distinguish
 /// ambient/floor hooks from one-shot `--hooks-config` CLI overrides.
 #[derive(Debug, Clone)]
@@ -835,6 +843,39 @@ pub(crate) struct LoadedHooks {
     /// startup/success notices while keeping `no_owner_floor_warning` available for
     /// `LOCAL_POLICY_BLOCKED` errors.
     pub suppress_routine_no_owner_floor_warning: bool,
+    /// `true` when Layer 1 (`/etc/hgy/hooks.toml`) or Layer 2 (OS passwd-home floor) loaded.
+    pub owner_floor_loaded: bool,
+    /// `true` when any Layer 1, Layer 2, or Layer 3 (`$HOME` fallback) `hooks.toml` loaded before
+    /// Layer 4 (`--hooks-config` / `HGY_HOOKS_CONFIG` / `$XDG_CONFIG_HOME`), meaning Layer 4
+    /// overrides cannot add new executable commands.
+    pub had_any_before_layer4: bool,
+    /// Unique `hooks.toml` paths inspected during layered discovery, in precedence order.
+    pub checked_paths: Vec<CheckedHooksPath>,
+}
+
+impl LoadedHooks {
+    /// Return the highest-precedence `hooks.toml` path that loaded, if any.
+    pub(crate) fn first_loaded_path(&self) -> Option<&Path> {
+        self.checked_paths
+            .iter()
+            .find(|entry| entry.loaded)
+            .map(|entry| entry.path.as_path())
+    }
+
+    /// Format the inspected `hooks.toml` locations in precedence order for `hook-test` diagnostics.
+    pub(crate) fn format_checked_paths(&self) -> String {
+        if self.checked_paths.is_empty() {
+            return "(no default hooks.toml paths resolved)".to_string();
+        }
+        self.checked_paths
+            .iter()
+            .map(|entry| {
+                let state = if entry.loaded { "loaded" } else { "not found" };
+                format!("{} ({state})", entry.path.display())
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 /// Return `true` on Unix when `/etc/hgy/hooks.toml` exists as a regular root-owned file under
@@ -2572,6 +2613,17 @@ fn load_hooks_layers_inner(
     let mut owner_floor_loaded = false;
     let mut system_floor_ctx: Option<SystemFloorContext> = None;
     let mut no_owner_floor_warning: Option<String> = None;
+    let mut checked_paths: Vec<CheckedHooksPath> = Vec::new();
+    let mut record_checked = |path: &Path, loaded: bool| {
+        if let Some(existing) = checked_paths.iter_mut().find(|entry| entry.path == path) {
+            existing.loaded |= loaded;
+        } else {
+            checked_paths.push(CheckedHooksPath {
+                path: path.to_path_buf(),
+                loaded,
+            });
+        }
+    };
 
     // Layer 1 (Unix): root-owned system floor `/etc/hgy/hooks.toml`. Loaded FIRST so container
     // UIDs without an OS passwd entry still run cleanly under an installed system floor (with `~`
@@ -2587,6 +2639,7 @@ fn load_hooks_layers_inner(
             floor_watch_dir.as_deref(),
             floor_pre_pay_dir.as_deref(),
         )?;
+        record_checked(sys_path, sys_loaded.is_some());
         if let Some((ref mut cfg, _)) = sys_loaded {
             owner_floor_loaded = true;
             for route in cfg.watch.routes.values_mut() {
@@ -2622,6 +2675,7 @@ fn load_hooks_layers_inner(
                 floor_watch_dir.as_deref(),
                 floor_pre_pay_dir.as_deref(),
             )?;
+            record_checked(&p, passwd_loaded.is_some());
             if passwd_loaded.is_some() {
                 owner_floor_loaded = true;
             }
@@ -2660,6 +2714,7 @@ fn load_hooks_layers_inner(
                 override_state_dir.as_deref(),
                 override_state_dir.as_deref(),
             )?;
+            record_checked(&env_floor_path, env_loaded.is_some());
             apply_hooks_layer(&mut active_floor, env_loaded, false, owner_floor_loaded)?;
             if !had_trusted_floor
                 && active_floor.is_some()
@@ -2690,6 +2745,7 @@ fn load_hooks_layers_inner(
                 override_state_dir.as_deref(),
             )?;
             let loaded_now = selected_loaded.is_some();
+            record_checked(&selected_path, loaded_now);
             apply_hooks_layer(
                 &mut active_floor,
                 selected_loaded,
@@ -2736,6 +2792,9 @@ fn load_hooks_layers_inner(
         config,
         no_owner_floor_warning,
         suppress_routine_no_owner_floor_warning,
+        owner_floor_loaded,
+        had_any_before_layer4,
+        checked_paths,
     })
 }
 

@@ -179,6 +179,31 @@ pub(crate) async fn load_hooks_config_for_opts_inner_async(
     ))
 }
 
+/// Load the detailed layered `hooks.toml` result (including the inspected file paths and whether
+/// an owner floor loaded) on a blocking worker, updating `opts` caches identically to
+/// [`load_hooks_config_for_opts_inner_async`].
+pub(crate) async fn load_hooks_config_detailed_for_opts_async(
+    opts: &GlobalOpts,
+) -> Result<crate::hooks_config::LoadedHooks, CliError> {
+    let hooks_config = opts.hooks_config.clone();
+    #[cfg(feature = "test-doubles")]
+    let floor_paths = opts.floor_paths.clone();
+    let loaded = crate::blocking_io::run_blocking("load hooks config", move || {
+        #[cfg(feature = "test-doubles")]
+        {
+            load_hooks_config_detailed_with_paths(hooks_config.as_deref(), &floor_paths)
+        }
+        #[cfg(not(feature = "test-doubles"))]
+        {
+            load_hooks_config_detailed(hooks_config.as_deref())
+        }
+    })
+    .await?;
+
+    let _ = store_loaded_hooks_config(opts, loaded.clone(), false);
+    Ok(loaded)
+}
+
 /// Fail-closed owner floor check gating privileged device lifecycle commands
 /// (`hgy device add`, `hgy device revoke`, `hgy device recover`).
 ///

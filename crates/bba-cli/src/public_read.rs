@@ -70,6 +70,7 @@ pub struct ScreenedRow {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Screened {
     pub hidden_rows: Vec<ScreenedRow>,
+    pub(crate) hidden_slots: BTreeSet<usize>,
 }
 
 impl Screened {
@@ -83,6 +84,13 @@ impl Screened {
     #[must_use]
     pub fn any_hidden(&self) -> bool {
         !self.hidden_rows.is_empty()
+    }
+
+    /// Returns `true` when the display row registered at 0-based `slot` was hidden by
+    /// `[public_read]`.
+    #[must_use]
+    pub fn is_slot_hidden(&self, slot: usize) -> bool {
+        self.hidden_slots.contains(&slot)
     }
 }
 
@@ -1225,7 +1233,10 @@ pub(crate) async fn screen_for_display_inner<T: PublicRows + ?Sized>(
         })
         .collect();
     emit_quarantined_stderr_notice(&hidden_rows);
-    Ok(Screened { hidden_rows })
+    Ok(Screened {
+        hidden_rows,
+        hidden_slots,
+    })
 }
 
 /// Screen a readable Markdown page (`hgy readable`) through `[public_read]` before stdout or
@@ -1318,7 +1329,10 @@ pub async fn screen_page(
         id: safe_page_id,
     }];
     emit_quarantined_stderr_notice(&hidden_rows);
-    Ok(Screened { hidden_rows })
+    Ok(Screened {
+        hidden_rows,
+        hidden_slots,
+    })
 }
 
 /// Screen a stored `hgy watch` dead-letter `on_following_post` row through `[public_read]` before
@@ -1391,5 +1405,8 @@ pub async fn screen_stored_row(
         id: safe_row_id,
     }];
     emit_quarantined_stderr_notice(&hidden_rows);
-    Ok(Screened { hidden_rows })
+    Ok(Screened {
+        hidden_rows,
+        hidden_slots,
+    })
 }

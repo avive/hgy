@@ -83,6 +83,12 @@ impl PublicRows for PostViewDto {
             if let Some(bounty) = self.bounty.as_mut() {
                 r.opt_field("acceptance_criteria", &mut bounty.acceptance_criteria);
             }
+            // A hidden post's body is replaced by the quarantine notice rather than truncated by
+            // its read tier, so clear server truncation metadata alongside the replaced text.
+            r.on_quarantine(|| {
+                self.body_truncated = false;
+                self.body_remaining_chars = None;
+            });
         });
     }
 }

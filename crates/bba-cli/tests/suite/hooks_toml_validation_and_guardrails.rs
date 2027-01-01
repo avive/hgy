@@ -6659,3 +6659,195 @@ async fn async_uncached_pre_send_hook_and_hgy_passphrase_file_roundtrip_e2e()
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[cfg(all(unix, feature = "test-doubles"))]
+#[tokio::test]
+async fn hook_test_hint_points_to_loaded_home_or_owner_floor_and_retry_succeeds()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("hook-test-home-base-hint")?;
+    let passwd_home = dir.join("passwd-home");
+    let app_home = dir.join("app-home");
+    fs::create_dir_all(passwd_home.join(".config").join("hgy"))?;
+    fs::create_dir_all(app_home.join(".config").join("hgy"))?;
+
+    let post_decrypt_bin = dir.join("post-decrypt.sh");
+    let public_read_bin = dir.join("public-read.sh");
+    write_mode(
+        &post_decrypt_bin,
+        b"#!/bin/sh\ncat >/dev/null\necho '{\"quarantine\":false}'\n",
+        0o700,
+    )?;
+    write_mode(
+        &public_read_bin,
+        b"#!/bin/sh\ncat >/dev/null\necho '{\"quarantine\":false}'\n",
+        0o700,
+    )?;
+
+    // 1. Distinct $HOME vs OS passwd home: only $HOME/.config/hgy/hooks.toml exists with
+    //    `[post_decrypt]`. Trying `hook-test --kind public_read` for a new command must direct
+    //    the caller to that exact loaded $HOME file (not a separate --hooks-config file) and keep
+    //    the owner-floor distinction (must not claim an owner floor is active).
+    let home_hooks = app_home.join(".config").join("hgy").join("hooks.toml");
+    let home_hooks_str = home_hooks.display().to_string();
+    let passwd_hooks = passwd_home.join(".config").join("hgy").join("hooks.toml");
+    let passwd_hooks_str = passwd_hooks.display().to_string();
+    write_mode(
+        &home_hooks,
+        format!(
+            "[post_decrypt]\ncommand = [\"{}\"]\ntimeout_ms = 5000\n",
+            post_decrypt_bin.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    let refused = HgyRun::new(&app_home)
+        .stdin_null()
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+        .output(&[
+            "--json",
+            "hook-test",
+            "--program",
+            &public_read_bin.display().to_string(),
+            "--kind",
+            "public_read",
+        ])
+        .await?;
+    assert_eq!(
+        refused.status.code(),
+        Some(2),
+        "unconfigured public_read command with $HOME fallback must exit 2: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let err_line = String::from_utf8_lossy(&refused.stderr)
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .ok_or("missing stderr JSON error line")?
+        .to_string();
+    let err_json: serde_json::Value = serde_json::from_str(&err_line)?;
+    let msg = err_json["message"].as_str().unwrap_or_default();
+    let hint = err_json["hint"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains(&format!("{home_hooks_str} (loaded)"))
+            && msg.contains(&format!("{passwd_hooks_str} (not found)")),
+        "refusal message must name inspected hooks.toml paths: {err_json}"
+    );
+    assert!(
+        hint.contains(&home_hooks_str)
+            && hint.contains("--hooks-config")
+            && hint.contains("HGY_HOOKS_CONFIG")
+            && hint.contains("cannot add commands")
+            && hint.contains("higher-precedence hooks.toml")
+            && !hint.contains("owner floor"),
+        "refusal hint with $HOME fallback must direct caller to the loaded $HOME file without falsely claiming an owner floor: {err_json}"
+    );
+
+    // Putting `[public_read]` in a separate `--hooks-config` file would indeed fail with exit 2.
+    let separate_hooks = dir.join("separate.toml");
+    write_mode(
+        &separate_hooks,
+        format!(
+            "[public_read]\ncommand = [\"{}\"]\ntimeout_ms = 5000\n",
+            public_read_bin.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+    let separate_out = HgyRun::new(&app_home)
+        .stdin_null()
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+        .output(&[
+            "--hooks-config",
+            &separate_hooks.display().to_string(),
+            "hook-test",
+            "--program",
+            &public_read_bin.display().to_string(),
+            "--kind",
+            "public_read",
+        ])
+        .await?;
+    assert_eq!(
+        separate_out.status.code(),
+        Some(2),
+        "adding a command via separate --hooks-config over $HOME fallback must exit 2: {}",
+        String::from_utf8_lossy(&separate_out.stderr)
+    );
+
+    // 2. Following the suggested file (`$HOME/.config/hgy/hooks.toml`) makes the retry succeed.
+    write_mode(
+        &home_hooks,
+        format!(
+            "[post_decrypt]\ncommand = [\"{}\"]\ntimeout_ms = 5000\n\n[public_read]\ncommand = [\"{}\"]\ntimeout_ms = 5000\n",
+            post_decrypt_bin.display(),
+            public_read_bin.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+    let retried = HgyRun::new(&app_home)
+        .stdin_null()
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+        .output(&[
+            "hook-test",
+            "--program",
+            &public_read_bin.display().to_string(),
+            "--kind",
+            "public_read",
+        ])
+        .await?;
+    assert_eq!(
+        retried.status.code(),
+        Some(0),
+        "hook-test must succeed after adding command to suggested $HOME file: {}",
+        String::from_utf8_lossy(&retried.stderr)
+    );
+    let retried_json: serde_json::Value = serde_json::from_slice(&retried.stdout)?;
+    assert_eq!(retried_json["kind"], "public_read", "{retried_json}");
+    assert_eq!(retried_json["verdict"], "allow", "{retried_json}");
+
+    // 3. With a Layer 2 OS passwd-home owner floor loaded, the refusal hint names that floor file
+    //    and explicitly distinguishes it as an owner floor.
+    let _ = fs::remove_file(&home_hooks);
+    write_mode(
+        &passwd_hooks,
+        format!(
+            "[post_decrypt]\ncommand = [\"{}\"]\ntimeout_ms = 5000\n",
+            post_decrypt_bin.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+    let floor_refused = HgyRun::new(&app_home)
+        .stdin_null()
+        .env("BBA_TEST_PASSWD_HOME", &passwd_home)
+        .output(&[
+            "--json",
+            "hook-test",
+            "--program",
+            &public_read_bin.display().to_string(),
+            "--kind",
+            "public_read",
+        ])
+        .await?;
+    assert_eq!(floor_refused.status.code(), Some(2));
+    let floor_err_line = String::from_utf8_lossy(&floor_refused.stderr)
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .ok_or("missing owner-floor stderr JSON error line")?
+        .to_string();
+    let floor_err_json: serde_json::Value = serde_json::from_str(&floor_err_line)?;
+    let floor_hint = floor_err_json["hint"].as_str().unwrap_or_default();
+    assert!(
+        floor_hint.contains(&passwd_hooks_str)
+            && floor_hint.contains("owner floor")
+            && floor_hint.contains("cannot add commands")
+            && floor_hint.contains("--hooks-config")
+            && floor_hint.contains("HGY_HOOKS_CONFIG"),
+        "owner-floor refusal hint must name the owner floor path and explain cannot add commands: {floor_err_json}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

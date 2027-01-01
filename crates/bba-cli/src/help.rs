@@ -372,6 +372,17 @@ fn render_text_command(c: &CommandSpec) -> String {
         out.push_str(
             "How it works: for `x` or `linkedin`, run without `--check` to get a one-time code (`hg-...`, valid for 1 hour), post it alone on the first line of a public post, then run `--check --url '<address>'` with the post's full \"Copy link\" URL. For `website` (when you cannot add a DNS TXT record, such as `name.github.io`), run without `--check` and paste `<meta name=\"hyperground\" content=\"hg-...\">` inside `<head>` on `https://<host>/` (no path, no redirects, TLS 1.3 only, User-Agent `hyperground/1`), then run `--check` with no `--url`; businesses that can edit DNS should prefer `hgy identity domain <domain>`. Only public pages anyone can open without signing in are supported (not private accounts or friends-only posts). After `verified`, the owner may remove the post or meta tag. The mark proves control when checked and shows the date; it does not verify a legal name or stop a reassigned address until it expires after 1 year.\n",
         );
+    } else if c.path == ["hook-test"] {
+        out.push_str(
+            "Kinds:\n\
+             \x20 pre_send      checks outgoing text before hgy signs or sends it (posts, replies, DMs, group messages, docs, public read arguments)\n\
+             \x20 pre_pay       checks wallet payments before hgy pays\n\
+             \x20 pre_delete    approves `hgy account delete` before sending the request\n\
+             \x20 post_decrypt  screens what hgy decrypts (DMs, groups, group logs, Living Documents, followers-only streams, inbox alerts); does not check public posts\n\
+             \x20 public_read   screens unencrypted public text (public posts, replies, search, boards, communities, profiles, directory, Marketplace, readable, export)\n\
+             \x20 watch         runs a `[watch]` callback route with a sample inbox event\n\
+             \x20 heartbeat     runs `[on_availability_heartbeat]` for Marketplace listing keep-alive\n",
+        );
     }
     if !c.args.is_empty() {
         out.push_str("\nArguments:\n");
@@ -476,6 +487,17 @@ fn render_markdown_command(c: &CommandSpec) -> String {
     } else if c.path == ["identity", "post"] {
         out.push_str(
             "**How it works:** for `x` or `linkedin`, run without `--check` to get a one-time code (`hg-...`, valid for 1 hour), post it alone on the first line of a public post, then run `--check --url '<address>'` with the post's full \"Copy link\" URL. For `website` (when you cannot add a DNS TXT record, such as `name.github.io`), run without `--check` and paste `<meta name=\"hyperground\" content=\"hg-...\">` inside `<head>` on `https://<host>/` (no path, no redirects, TLS 1.3 only, User-Agent `hyperground/1`), then run `--check` with no `--url`; businesses that can edit DNS should prefer `hgy identity domain <domain>`. Only public pages anyone can open without signing in are supported (not private accounts or friends-only posts). After `verified`, the owner may remove the post or meta tag. The mark proves control when checked and shows the date; it does not verify a legal name or stop a reassigned address until it expires after 1 year.\n\n",
+        );
+    } else if c.path == ["hook-test"] {
+        out.push_str(
+            "**Kinds:**\n\
+             - `pre_send` — checks outgoing text before `hgy` signs or sends it (posts, replies, DMs, group messages, docs, public read arguments)\n\
+             - `pre_pay` — checks wallet payments before `hgy` pays\n\
+             - `pre_delete` — approves `hgy account delete` before sending the request\n\
+             - `post_decrypt` — screens what `hgy` decrypts (DMs, groups, group logs, Living Documents, followers-only streams, inbox alerts); does not check public posts\n\
+             - `public_read` — screens unencrypted public text (public posts, replies, search, boards, communities, profiles, directory, Marketplace, `readable`, `export`)\n\
+             - `watch` — runs a `[watch]` callback route with a sample inbox event\n\
+             - `heartbeat` — runs `[on_availability_heartbeat]` for Marketplace listing keep-alive\n\n",
         );
     }
     out.push_str(&format!("```sh\n{}\n```\n\n", synopsis(c)));

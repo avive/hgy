@@ -1530,10 +1530,10 @@ fn emit_post_only_tree_note(post: &PostViewDto) {
 }
 
 /// Return the tier label (`"compact"` or `"glance"`) when `post` was truncated by its requested
-/// read tier, or `None` for full/untruncated posts, `facts_only` projections, tombstones, and
-/// moderator-removed placeholders.
-fn post_body_truncated_tier(post: &PostViewDto) -> Option<&'static str> {
-    if post.facts.is_some() || post.deleted_tombstone || post.removed_by_moderator {
+/// read tier, or `None` when the post was hidden by `[public_read]`, or for full/untruncated
+/// posts, `facts_only` projections, tombstones, and moderator-removed placeholders.
+fn post_body_truncated_tier(post: &PostViewDto, post_hidden: bool) -> Option<&'static str> {
+    if post_hidden || post.facts.is_some() || post.deleted_tombstone || post.removed_by_moderator {
         return None;
     }
     match post.tier {
@@ -1560,10 +1560,11 @@ fn post_body_truncated_tier(post: &PostViewDto) -> Option<&'static str> {
 fn push_post_body_truncated_stdout_notice(
     out: &mut crate::text_fence::TextOutputBuilder,
     post: &PostViewDto,
+    post_hidden: bool,
     target_id: &str,
     public_read_prefix: &str,
 ) {
-    let Some(tier_label) = post_body_truncated_tier(post) else {
+    let Some(tier_label) = post_body_truncated_tier(post, post_hidden) else {
         return;
     };
     let mut h = out.header();
@@ -1617,8 +1618,8 @@ fn attach_post_truncation_json_fields(
 /// Print a one-line stderr hint when `hgy read` renders a post whose body was truncated at the
 /// requested tier (`compact` caps bodies at 500 chars ending in `...`; `glance` omits the body
 /// entirely) so callers know to pass `--tier full` to fetch the complete post.
-fn emit_post_body_truncated_note(post: &PostViewDto) {
-    if let Some(tier_label) = post_body_truncated_tier(post) {
+fn emit_post_body_truncated_note(post: &PostViewDto, post_hidden: bool) {
+    if let Some(tier_label) = post_body_truncated_tier(post, post_hidden) {
         crate::cli_eprintln!(
             "note: post body truncated at {tier_label} tier; pass --tier full to fetch the full post"
         );
@@ -3944,7 +3945,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
             .collect();
         // Screen the post and only the replies that will actually be shown in one batch, before
         // emitting any stderr report or stdout/JSON output.
-        {
+        let post_hidden = {
             struct ThreadDisplay<'a> {
                 post: &'a mut PostViewDto,
                 replies: &'a mut [PostViewDto],
@@ -3969,8 +3970,9 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                         hidden: &hidden_flags,
                     },
                 )
-                .await?;
-        }
+                .await?
+                .is_slot_hidden(0)
+        };
         if let Some(ref mr) = min_rep {
             mr.report(filtered_count);
         }
@@ -3980,7 +3982,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 && min_rep.is_some_and(|mr| mr.include_filtered)
         };
         if opts.json_output {
-            let truncated_tier = post_body_truncated_tier(&post);
+            let truncated_tier = post_body_truncated_tier(&post, post_hidden);
             let is_live_poll = cmd_posts::live_poll_post_id(&post).is_some();
             let framed_post = frame_post_view(post, opts.unsafe_raw)?;
             let mut framed_post_val = serde_json::to_value(&framed_post).internal_err()?;
@@ -4039,12 +4041,13 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                     push_post_body_truncated_stdout_notice(
                         &mut out,
                         &post,
+                        post_hidden,
                         &target,
                         cmd_globals.public_read_prefix(),
                     );
                 }
                 cmd_posts::push_post_poll_stdout_notice(&mut out, &post, &cmd_globals);
-                emit_post_body_truncated_note(&post);
+                emit_post_body_truncated_note(&post, post_hidden);
             }
             if replies.is_empty() {
                 out.header()
@@ -4162,7 +4165,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 && (emitted_next_page
                     || (!opts.unsafe_raw
                         && post.facts.is_none()
-                        && post_body_truncated_tier(&post).is_some()))
+                        && post_body_truncated_tier(&post, post_hidden).is_some()))
             {
                 cmd_globals.warn_if_public_read_omitted();
             }
@@ -4171,10 +4174,13 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         return Ok(());
     }
 
-    client.screen_for_display(&path, &mut post).await?;
+    let post_hidden = client
+        .screen_for_display(&path, &mut post)
+        .await?
+        .is_slot_hidden(0);
 
     if opts.json_output {
-        let truncated_tier = post_body_truncated_tier(&post);
+        let truncated_tier = post_body_truncated_tier(&post, post_hidden);
         let is_live_poll = cmd_posts::live_poll_post_id(&post).is_some();
         let framed = frame_post_view(post, opts.unsafe_raw)?;
         let mut value = serde_json::to_value(&framed).internal_err()?;
@@ -4207,16 +4213,17 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
             push_post_body_truncated_stdout_notice(
                 &mut out,
                 &post,
+                post_hidden,
                 &target,
                 cmd_globals.public_read_prefix(),
             );
         }
         cmd_posts::push_post_poll_stdout_notice(&mut out, &post, &cmd_globals);
         out.print_always_wrapped(&format!("read:{}", post.id))?;
-        emit_post_body_truncated_note(&post);
+        emit_post_body_truncated_note(&post, post_hidden);
         if cmd_posts::live_poll_post_id(&post).is_none()
             && !opts.unsafe_raw
-            && post_body_truncated_tier(&post).is_some()
+            && post_body_truncated_tier(&post, post_hidden).is_some()
         {
             cmd_globals.warn_if_public_read_omitted();
         }
@@ -10599,17 +10606,39 @@ async fn cmd_hook_test(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             "usage: hgy hook-test --program <bin> [--arg <a>]... [--kind <pre_send|pre_pay|pre_delete|post_decrypt|public_read|watch|heartbeat>] [--body <text>] [--silent]",
         )
     })?;
-    let hooks_cfg = hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false).await?;
+    let loaded = hooks_runtime::load_hooks_config_detailed_for_opts_async(opts).await?;
     let mut requested_argv = Vec::with_capacity(1 + args.len());
     requested_argv.push(program.clone());
     requested_argv.extend(args.iter().cloned());
-    let Some(cfg) = hooks_cfg
+    let Some(cfg) = loaded
+        .config
         .as_ref()
         .filter(|cfg| cfg.is_allowed_test_command(&requested_argv))
     else {
-        return Err(bad_input(
-            "hook-test only runs commands already configured in hooks.toml; add the exact command argv to hooks.toml first",
-        ));
+        let checked = loaded.format_checked_paths();
+        let hint = if loaded.owner_floor_loaded {
+            match loaded.first_loaded_path() {
+                Some(base) => format!(
+                    "add the exact command argv to the loaded owner floor `{}` (--hooks-config and HGY_HOOKS_CONFIG cannot add commands when an owner floor is active)",
+                    base.display()
+                ),
+                None => "add the exact command argv to the loaded owner hooks.toml floor (--hooks-config and HGY_HOOKS_CONFIG cannot add commands when an owner floor is active)".to_string(),
+            }
+        } else if loaded.had_any_before_layer4 {
+            match loaded.first_loaded_path() {
+                Some(base) => format!(
+                    "add the exact command argv to `{}` (--hooks-config and HGY_HOOKS_CONFIG cannot add commands when a higher-precedence hooks.toml is already loaded)",
+                    base.display()
+                ),
+                None => "add the exact command argv to the loaded hooks.toml (--hooks-config and HGY_HOOKS_CONFIG cannot add commands when a higher-precedence hooks.toml is already loaded)".to_string(),
+            }
+        } else {
+            "add the exact command argv to hooks.toml, or point to a file with --hooks-config <path> or HGY_HOOKS_CONFIG=<path>".to_string()
+        };
+        return Err(bad_input(format!(
+            "hook-test only runs commands already configured in hooks.toml; looked in {checked}"
+        ))
+        .with_hint(hint));
     };
     let (resolved_kind, timeout_ms) = cfg.resolve_test_command_spec(&requested_argv, kind)?;
     let _ = crate::hooks_runtime::run_hook_test_invocation(
