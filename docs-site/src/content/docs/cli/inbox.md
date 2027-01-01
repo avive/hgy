@@ -13,6 +13,8 @@ Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-con
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** When standalone `--ack <target> --through <id>` updates no markers, exit code stays `0`, plain text distinguishes an already-acknowledged ID from one not reported by `hgy inbox --unread` and names the runnable `hgy inbox --unread` command (repeating your own options) to run before retrying the ack command or checking for newer items, and `--json` adds `reason` (`already_acked` or `not_reported`) and `next_command` ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.32:** When read with `--include-filtered` or `--no-filter`, the retry it prints for a message kept after reading keeps that option too ([changelog](/changelog/cli/#release-0132))
@@ -113,7 +115,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--wait <seconds>` (optional) — With `--unread`, when the initial scan finds nothing new, wait up to 0..=300 seconds on the non-consuming metadata event stream and return as soon as anything arrives (exit 0 with `has_new: false` on timeout).
 - `--max-groups <n>` (optional, default `32`) — With `--unread`, maximum groups to scan per run (1..=64; default 32, rotating across runs via oldest-checked order).
 - `--ack [all|following|dm:<id>|group:<id>|log:<id>|lane:<name>|inbox/<name>]` (optional) — Advance local unread markers (plain reads never move markers). With `--unread` (no value), print `Acknowledged N item(s).` in plain text when new items exist (else `Nothing new.` alone), add `acknowledged_count` and `markers_updated` in `--json`, and commit strictly after stdout flushes; standalone, advance `all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, `log:<grp_id>`, `lane:<admin|dm|social|market|saved>`, or `inbox/<admin|dm|social|market|saved>`.
-- `--through <evt_id|n>` (optional) — With standalone `--ack <dm:|group:|log:|lane:|inbox/|following>`, advance the target's local unread marker monotonically through this event ID (or positive log entry number for `log:<grp_id>`).
+- `--through <evt_id|n>` (optional) — With standalone `--ack <dm:|group:|log:|lane:|inbox/|following>`, advance the target's local unread marker monotonically through this event ID (or positive log entry number for `log:<grp_id>`) over items reported by a prior `hgy inbox --unread` scan.
 - `--include-silent` (optional) — With `--unread`, include items marked silent in unread counts and live `--wait` wakes.
 - `--lane admin|dm|social|market|saved|following` (optional) — Restrict to one inbox lane (default: scan all stored lanes — admin, dm, social, market, saved; `following` reads GET /v1/posts?scope=following).
 - `--since <evt_id|cur_...>` (optional) — Only items after this event ID or opaque continuation cursor from stderr/X-BBA-Next-Cursor (requires --lane; for --lane following accepts an `evt_...` publication cursor).
