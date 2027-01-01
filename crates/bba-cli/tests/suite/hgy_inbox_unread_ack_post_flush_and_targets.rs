@@ -187,8 +187,10 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     );
     assert_eq!(v_part["lanes"][0]["unread_count"], 1, "{v_part}");
 
-    // 3. Monotonicity: passing an older `--through` NEVER regresses `social` back to 2 unread and
-    //    reports that nothing new was reported at or before that cursor.
+    // 3. Monotonicity: passing an older already-acked `--through` NEVER regresses `social` back to
+    //    2 unread, reports that the ID is already acknowledged with a runnable `inbox --unread`
+    //    next step (and additive `reason`/`next_command` under `--json`), keeps exit 0, and leaves
+    //    stderr quiet.
     let older_evt = format_typed_id(IdKind::Event, 92_001);
     let ack_older = run_hgy(
         &dir,
@@ -201,10 +203,53 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     .await?;
     assert!(ack_older.status.success());
     let older_stdout = String::from_utf8_lossy(&ack_older.stdout);
+    let older_stderr = String::from_utf8_lossy(&ack_older.stderr);
     assert!(
-        older_stdout.contains("Nothing reported at or before")
-            && older_stdout.contains("no markers updated"),
-        "expected nothing-reported notice on older --through: {older_stdout}"
+        older_stderr.trim().is_empty(),
+        "expected quiet stderr on already-acked --through: {older_stderr}"
+    );
+    assert!(
+        older_stdout.contains(&format!(
+            "{older_evt} for lane:social is already acknowledged"
+        )) && older_stdout.contains("no markers updated")
+            && older_stdout.contains("inbox --unread")
+            && older_stdout.contains("to check for newer items"),
+        "expected already-acknowledged notice with next step on older --through: {older_stdout}"
+    );
+    let ack_older_json = run_hgy(
+        &dir,
+        &url,
+        &ks_path,
+        &pass_path,
+        &[
+            "inbox",
+            "--ack",
+            "lane:social",
+            "--through",
+            &older_evt,
+            "--json",
+        ],
+        &[],
+    )
+    .await?;
+    assert!(ack_older_json.status.success());
+    assert!(
+        String::from_utf8_lossy(&ack_older_json.stderr)
+            .trim()
+            .is_empty(),
+        "expected quiet stderr on already-acked --through --json: {}",
+        String::from_utf8_lossy(&ack_older_json.stderr)
+    );
+    let v_older_ack: Value = serde_json::from_slice(&ack_older_json.stdout)?;
+    assert_eq!(v_older_ack["acked"], false, "{v_older_ack}");
+    assert_eq!(v_older_ack["markers_updated"], 0, "{v_older_ack}");
+    assert_eq!(v_older_ack["reason"], "already_acked", "{v_older_ack}");
+    let next_cmd = v_older_ack["next_command"]
+        .as_str()
+        .expect("next_command on already_acked --through");
+    assert!(
+        next_cmd.contains("inbox --unread") && next_cmd.contains(&url),
+        "next_command must repeat caller options: {v_older_ack}"
     );
     let after_older = run_hgy(
         &dir,

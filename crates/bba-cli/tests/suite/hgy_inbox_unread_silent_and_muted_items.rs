@@ -760,7 +760,9 @@ async fn standalone_ack_all_and_through_on_mixed_hidden_visible_preserve_gaps() 
     {
         let (dir, srv, url, ks_path, pass_path) = build_env("standalone-through-gaps").await?;
 
-        // 1. Before any scan, `--through` has zero reported items -> says so and acks nothing.
+        // 1. Before any scan, `--through` has zero reported items -> says so, explains the
+        //    `inbox --unread` next step, emits `reason: "not_reported"` + `next_command`, leaves
+        //    stderr quiet, and acks nothing.
         let pre = run_hgy(
             &dir,
             &url,
@@ -778,14 +780,29 @@ async fn standalone_ack_all_and_through_on_mixed_hidden_visible_preserve_gaps() 
         )
         .await?;
         assert!(pre.status.success());
+        assert!(
+            String::from_utf8_lossy(&pre.stderr).trim().is_empty(),
+            "expected quiet stderr on not_reported --through: {}",
+            String::from_utf8_lossy(&pre.stderr)
+        );
         let v_pre: Value = serde_json::from_slice(&pre.stdout)?;
         assert_eq!(v_pre["acked"], false, "{v_pre}");
         assert_eq!(v_pre["markers_updated"], 0, "{v_pre}");
+        assert_eq!(v_pre["reason"], "not_reported", "{v_pre}");
+        let pre_next = v_pre["next_command"]
+            .as_str()
+            .expect("next_command on pre-scan --through");
         assert!(
-            v_pre["message"]
-                .as_str()
-                .is_some_and(|m| m.contains("Nothing reported at or before")),
-            "expected clear nothing-reported message: {v_pre}"
+            pre_next.contains("inbox --unread") && pre_next.contains(&url),
+            "expected runnable next_command with caller options: {v_pre}"
+        );
+        assert!(
+            v_pre["message"].as_str().is_some_and(|m| {
+                m.contains("Nothing reported by `inbox --unread` at or before")
+                    && m.contains(pre_next)
+                    && m.contains("then run this command again.")
+            }),
+            "expected clear nothing-reported message with next step: {v_pre}"
         );
 
         // 2. Run `hgy inbox --unread --json` (NO `--ack`): flushes only visible items.
@@ -801,7 +818,7 @@ async fn standalone_ack_all_and_through_on_mixed_hidden_visible_preserve_gaps() 
         assert!(scan.status.success());
 
         // 3. `--through <soc_silent_evt>` (strictly before first reported social ID B):
-        //    nothing <= A was reported -> acks nothing!
+        //    nothing <= A was reported -> acks nothing with `reason: "not_reported"`!
         let before_b = run_hgy(
             &dir,
             &url,
@@ -819,9 +836,21 @@ async fn standalone_ack_all_and_through_on_mixed_hidden_visible_preserve_gaps() 
         )
         .await?;
         assert!(before_b.status.success());
+        assert!(
+            String::from_utf8_lossy(&before_b.stderr).trim().is_empty(),
+            "expected quiet stderr on before-first-reported --through: {}",
+            String::from_utf8_lossy(&before_b.stderr)
+        );
         let v_before_b: Value = serde_json::from_slice(&before_b.stdout)?;
         assert_eq!(v_before_b["acked"], false, "{v_before_b}");
         assert_eq!(v_before_b["markers_updated"], 0, "{v_before_b}");
+        assert_eq!(v_before_b["reason"], "not_reported", "{v_before_b}");
+        assert!(
+            v_before_b["next_command"]
+                .as_str()
+                .is_some_and(|c| c.contains("inbox --unread") && c.contains(&url)),
+            "expected next_command on before-first-reported --through: {v_before_b}"
+        );
 
         // 4. `--ack lane:social --through <B>` acks ONLY B, leaving BOTH silent A and visible C unread.
         let ack_soc_b = run_hgy(

@@ -536,7 +536,9 @@ pub(crate) fn is_event_acked(
         return false;
     };
     let read_raw = read_event_id.and_then(event_id_raw).unwrap_or(0);
-    evt_raw <= read_raw || acked_ids.contains(event_id)
+    evt_raw <= read_raw
+        || acked_ids.contains(event_id)
+        || acked_ids.contains(&format_typed_id(IdKind::Event, evt_raw))
 }
 
 pub(crate) fn apply_delta_to_read_state(
@@ -922,6 +924,10 @@ impl LaneUnreadMarker {
             through,
         )
     }
+
+    pub(crate) fn is_through_already_acked(&self, through: &str) -> bool {
+        self.is_acked(through)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1153,6 +1159,10 @@ impl DmUnreadMarker {
         }
         let _ = self.clear_satisfied_hidden_gap();
         inbox_changed || mls_changed || opening_changed
+    }
+
+    pub(crate) fn is_through_already_acked(&self, through: &str) -> bool {
+        self.is_inbox_acked(through) || self.is_mls_acked(through)
     }
 }
 
@@ -1431,9 +1441,17 @@ impl GroupUnreadMarker {
         changed
     }
 
+    pub(crate) fn is_through_already_acked(&self, through: &str) -> bool {
+        self.is_acked(through)
+    }
+
     pub(crate) fn is_log_acked(&self, number: u64) -> bool {
         self.log_read_number.is_some_and(|r| number <= r)
             || self.log_acked_numbers.contains(&number)
+    }
+
+    pub(crate) fn is_log_through_already_acked(&self, through: u64) -> bool {
+        self.is_log_acked(through)
     }
 
     pub(crate) fn effective_log_after(&self) -> u64 {
@@ -1756,6 +1774,10 @@ impl FollowingUnreadMarker {
             &mut self.muted_skip_earliest_expiry_ms,
             through,
         )
+    }
+
+    pub(crate) fn is_through_already_acked(&self, through: &str) -> bool {
+        self.is_acked(through)
     }
 }
 

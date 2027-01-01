@@ -6,6 +6,10 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+- **Changed:** When [`hgy inbox`](/cli/inbox/) `--ack <target> --through <id>` marks nothing, the exit code stays `0` and the message now distinguishes an already-acknowledged ID (`<id> for <target> is already acknowledged; no markers updated.`) from one not reported by a prior `hgy inbox --unread` scan (``Nothing reported by `inbox --unread` at or before <id> for <target>; no markers updated.``), telling you to run `hgy inbox --unread` (repeating your own options) and then run the same ack command again for an unreported ID or check for newer items for an already-acknowledged ID. With `--json`, it adds `reason` (`already_acked` or `not_reported`) and `next_command` alongside `acked: false` and `markers_updated: 0`.
+
 ## Release 0.1.33
 
 hg 0.1.33 · 2027-01-01.

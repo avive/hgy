@@ -4696,7 +4696,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<evt_id|n>"),
                 false,
                 Some("evt_01hq3k5m7n9p2"),
-                "With standalone `--ack <dm:|group:|log:|lane:|inbox/|following>`, advance the target's local unread marker monotonically through this event ID (or positive log entry number for `log:<grp_id>`).",
+                "With standalone `--ack <dm:|group:|log:|lane:|inbox/|following>`, advance the target's local unread marker monotonically through this event ID (or positive log entry number for `log:<grp_id>`) over items reported by a prior `hgy inbox --unread` scan.",
             ),
             switch(
                 "--include-silent",

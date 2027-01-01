@@ -945,6 +945,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
         dirty: bool,
         had_unconsumed_scan: bool,
         missing_frontier: bool,
+        through_already_acked: bool,
         acked_group_markers: BTreeMap<String, (Option<String>, BTreeSet<String>)>,
         acked_messages: Vec<AckedMessages>,
     }
@@ -956,6 +957,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
         dirty,
         had_unconsumed_scan,
         missing_frontier,
+        through_already_acked,
         acked_group_markers,
         acked_messages,
     } = save_unread_state_merged_async(state_path, identity, None, move |disk, now_ms| {
@@ -963,6 +965,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
         let mut dirty = false;
         let mut had_unconsumed_scan = false;
         let mut missing_frontier = false;
+        let mut through_already_acked = false;
         let mut acked_group_markers: BTreeMap<String, (Option<String>, BTreeSet<String>)> =
             BTreeMap::new();
         match &target {
@@ -1012,12 +1015,14 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             }
             InboxAckTarget::Dm(dm_id) => {
                 if let Some(ref evt) = through {
-                    if let Some(slot) = disk.dms.get_mut(dm_id)
-                        && slot.apply_through(evt)
-                    {
-                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                        updated_count = 1;
-                        dirty = true;
+                    if let Some(slot) = disk.dms.get_mut(dm_id) {
+                        if slot.apply_through(evt) {
+                            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                            updated_count = 1;
+                            dirty = true;
+                        } else {
+                            through_already_acked = slot.is_through_already_acked(evt);
+                        }
                     }
                 } else {
                     let mut dm_had = false;
@@ -1046,16 +1051,18 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             }
             InboxAckTarget::Group(grp_id) => {
                 if let Some(ref evt) = through {
-                    if let Some(slot) = disk.groups.get_mut(grp_id)
-                        && slot.apply_through(evt)
-                    {
-                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                        updated_count = 1;
-                        dirty = true;
-                        acked_group_markers.insert(
-                            grp_id.clone(),
-                            (slot.read_event_id.clone(), slot.acked_event_ids.clone()),
-                        );
+                    if let Some(slot) = disk.groups.get_mut(grp_id) {
+                        if slot.apply_through(evt) {
+                            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                            updated_count = 1;
+                            dirty = true;
+                            acked_group_markers.insert(
+                                grp_id.clone(),
+                                (slot.read_event_id.clone(), slot.acked_event_ids.clone()),
+                            );
+                        } else {
+                            through_already_acked = slot.is_through_already_acked(evt);
+                        }
                     }
                 } else {
                     let mut grp_had = false;
@@ -1088,12 +1095,14 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             }
             InboxAckTarget::Log(grp_id) => {
                 if let Some(num) = through_log_number {
-                    if let Some(slot) = disk.groups.get_mut(grp_id)
-                        && slot.apply_log_through(num)
-                    {
-                        slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
-                        updated_count = 1;
-                        dirty = true;
+                    if let Some(slot) = disk.groups.get_mut(grp_id) {
+                        if slot.apply_log_through(num) {
+                            slot.updated_at_ms = slot.updated_at_ms.max(now_ms);
+                            updated_count = 1;
+                            dirty = true;
+                        } else {
+                            through_already_acked = slot.is_log_through_already_acked(num);
+                        }
                     }
                 } else if let Some(slot) = disk.groups.get_mut(grp_id) {
                     let (had, adv) = slot.commit_log_last_reported();
@@ -1112,11 +1121,13 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             }
             InboxAckTarget::Lane(lane) => {
                 if let Some(ref evt) = through {
-                    if let Some(slot) = disk.inbox_lanes.get_mut(lane)
-                        && slot.apply_through(evt)
-                    {
-                        updated_count = 1;
-                        dirty = true;
+                    if let Some(slot) = disk.inbox_lanes.get_mut(lane) {
+                        if slot.apply_through(evt) {
+                            updated_count = 1;
+                            dirty = true;
+                        } else {
+                            through_already_acked = slot.is_through_already_acked(evt);
+                        }
                     }
                 } else if let Some(slot) = disk.inbox_lanes.get_mut(lane) {
                     let (had, adv) = slot.commit_last_reported();
@@ -1137,6 +1148,8 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                     if disk.following.apply_through(evt) {
                         updated_count = 1;
                         dirty = true;
+                    } else {
+                        through_already_acked = disk.following.is_through_already_acked(evt);
                     }
                 } else {
                     let (had, adv) = disk.following.commit_last_reported();
@@ -1160,6 +1173,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                 dirty,
                 had_unconsumed_scan,
                 missing_frontier,
+                through_already_acked,
                 acked_group_markers,
                 acked_messages,
             },
@@ -1181,22 +1195,39 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
     if let Some(ref evt) = args.through
         && updated_count == 0
     {
-        let msg = format!(
-            "Nothing reported at or before {evt} for {}; no markers updated.",
-            args.target.as_label()
-        );
+        let unread_cmd = cmd_globals.format_cmd("inbox --unread");
+        let (reason, msg) = if through_already_acked {
+            (
+                "already_acked",
+                format!(
+                    "{evt} for {} is already acknowledged; no markers updated. Run `{unread_cmd}` to check for newer items.",
+                    args.target.as_label()
+                ),
+            )
+        } else {
+            (
+                "not_reported",
+                format!(
+                    "Nothing reported by `inbox --unread` at or before {evt} for {}; no markers updated. Run `{unread_cmd}`, then run this command again.",
+                    args.target.as_label()
+                ),
+            )
+        };
         if opts.json_output {
             let out = json!({
                 "acked": false,
                 "target": args.target.as_label(),
                 "through": evt,
                 "markers_updated": 0,
+                "reason": reason,
+                "next_command": unread_cmd,
                 "message": msg,
             });
             crate::print_json(&out)?;
         } else {
             println!("{msg}");
         }
+        cmd_globals.warn_if_omitted();
         crate::cmd_group_log::outbox::best_effort_drain_all_groups_for_opts(opts).await;
         return Ok(());
     }
