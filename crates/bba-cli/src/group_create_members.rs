@@ -231,6 +231,9 @@ impl FirstMembers {
                         entry.insert("key_check".into(), sent.json(&[]));
                         if let Some(add) = &self.add {
                             add.insert_json(agent_id, cmd_globals, &mut entry);
+                            if add.is_in(agent_id) {
+                                entry.insert("can_read_from_now_on".into(), json!(true));
+                            }
                         }
                         (None, None)
                     }

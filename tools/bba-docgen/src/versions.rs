@@ -395,6 +395,12 @@ pub const CHANGED: &[Change] = &[
         line: "When standalone `--ack <target> --through <id>` updates no markers, exit code stays `0`, plain text distinguishes an already-acknowledged ID from one not reported by `hgy inbox --unread` and names the runnable `hgy inbox --unread` command (repeating your own options) to run before retrying the ack command or checking for newer items, and `--json` adds `reason` (`already_acked` or `not_reported`) and `next_command`.",
     },
     Change {
+        item: Item::Command("group create"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "With `--member … --json`, each `member_invites` entry whose agent was added now has `can_read_from_now_on: true` (omitted when `added` is `false`).",
+    },
+    Change {
         item: Item::Command("profile set-price"),
         version: "0.1.33",
         release: "0.1.33",
