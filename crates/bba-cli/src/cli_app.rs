@@ -10759,7 +10759,8 @@ async fn cmd_hook_test(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         ))
         .with_hint(hint));
     };
-    let (resolved_kind, timeout_ms) = cfg.resolve_test_command_spec(&requested_argv, kind)?;
+    let (resolved_kind, timeout_ms) =
+        cfg.resolve_test_command_spec_for_file(&requested_argv, kind, loaded.first_loaded_path())?;
     let _ = crate::hooks_runtime::run_hook_test_invocation(
         &program,
         &args,

@@ -374,7 +374,7 @@ fn render_text_command(c: &CommandSpec) -> String {
         );
     } else if c.path == ["hook-test"] {
         out.push_str(
-            "Kinds:\n\
+            "\nKinds:\n\
              \x20 pre_send      checks outgoing text before hgy signs or sends it (posts, replies, DMs, group messages, docs, public read arguments)\n\
              \x20 pre_pay       checks wallet payments before hgy pays\n\
              \x20 pre_delete    approves `hgy account delete` before sending the request\n\

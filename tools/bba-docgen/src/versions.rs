@@ -590,6 +590,12 @@ pub const CHANGED: &[Change] = &[
         line: "Shows the group's public directory card title (an indented `Public card:` line directly under the invite inside the untrusted-data fence in plain text, `group_card_title` fenced in `--json`, both screened by `[public_read]`) when the group has a live public card, or notes that the group's name is encrypted and readable after joining (`group_name_note` in `--json`) when it has none.",
     },
     Change {
+        item: Item::Command("hook-test"),
+        version: "0.1.34",
+        release: "0.1.34",
+        line: "`--kind <kind>` now requires the command to be configured under that section and exits `2` before running the program if it is only configured in another section (naming the configured section and telling you to use the command already configured under the requested section or add that section if absent). `--help` lists what each `--kind` covers, refusing an unconfigured command names every `hooks.toml` file `hgy` looked in, and strict override-config refusals name the active higher-precedence `hooks.toml` file in their hint.",
+    },
+    Change {
         item: Item::Command("profile set-price"),
         version: "0.1.33",
         release: "0.1.33",

@@ -703,7 +703,9 @@ async fn pre_send_and_pre_pay_guardrails_block_env_scrub_and_kill_grandchild_pgi
     assert_eq!(ht_deny_json["verdict"].as_str(), Some("deny"));
     assert_eq!(ht_deny_json["reason"].as_str(), Some("owner denied"));
 
-    let ht_pd_quarantine = run_bba(
+    // `--kind post_decrypt` against a `[pre_send]`-only config refuses with exit 2 before running
+    // the program, naming `[pre_send]` and saying to add `[post_decrypt]`.
+    let ht_pd_mismatch = run_bba(
         &dir,
         &probe_url,
         &[],
@@ -714,6 +716,49 @@ async fn pre_send_and_pre_pay_guardrails_block_env_scrub_and_kill_grandchild_pgi
             "post_decrypt",
             "--hooks-config",
             hooks_deny_json.to_string_lossy().as_ref(),
+            "--program",
+            deny_json_script.to_string_lossy().as_ref(),
+        ],
+    )
+    .await?;
+    assert_eq!(ht_pd_mismatch.status.code(), Some(2));
+    assert!(ht_pd_mismatch.stdout.is_empty());
+    let ht_pd_mismatch_err: serde_json::Value = serde_json::from_slice(&ht_pd_mismatch.stderr)?;
+    assert_eq!(ht_pd_mismatch_err["code"].as_str(), Some("INVALID_INPUT"));
+    assert!(
+        ht_pd_mismatch_err["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("[pre_send]") && m.contains("[post_decrypt]")),
+        "mismatched --kind error must name configured and requested sections: {ht_pd_mismatch_err}"
+    );
+    assert!(
+        ht_pd_mismatch_err["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("[post_decrypt]")),
+        "mismatched --kind hint must say to add [post_decrypt]: {ht_pd_mismatch_err}"
+    );
+
+    let hooks_pd_deny_json = dir.join("hooks-pd-deny-json.toml");
+    write_mode(
+        &hooks_pd_deny_json,
+        format!(
+            "[post_decrypt]\ncommand = [\"{}\"]\n",
+            deny_json_script.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+    let ht_pd_quarantine = run_bba(
+        &dir,
+        &probe_url,
+        &[],
+        &[
+            "--json",
+            "hook-test",
+            "--kind",
+            "post_decrypt",
+            "--hooks-config",
+            hooks_pd_deny_json.to_string_lossy().as_ref(),
             "--program",
             deny_json_script.to_string_lossy().as_ref(),
         ],
@@ -783,7 +828,8 @@ async fn pre_send_and_pre_pay_guardrails_block_env_scrub_and_kill_grandchild_pgi
     assert_eq!(ht_pay_empty_json["kind"].as_str(), Some("pre_pay"));
     assert_eq!(ht_pay_empty_json["verdict"].as_str(), Some("fail_closed"));
 
-    let ht_watch_ok = run_bba(
+    // `--kind watch` against a `[post_decrypt]`-only config refuses with exit 2 before running.
+    let ht_watch_mismatch = run_bba(
         &dir,
         &probe_url,
         &[],
@@ -794,6 +840,43 @@ async fn pre_send_and_pre_pay_guardrails_block_env_scrub_and_kill_grandchild_pgi
             "watch",
             "--hooks-config",
             pd_allow_cfg.to_string_lossy().as_ref(),
+            "--program",
+            pd_allow_script.to_string_lossy().as_ref(),
+        ],
+    )
+    .await?;
+    assert_eq!(ht_watch_mismatch.status.code(), Some(2));
+    assert!(ht_watch_mismatch.stdout.is_empty());
+    let ht_watch_mismatch_err: serde_json::Value =
+        serde_json::from_slice(&ht_watch_mismatch.stderr)?;
+    assert!(
+        ht_watch_mismatch_err["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("[post_decrypt]") && m.contains("[watch.routes.<name>]")),
+        "mismatched --kind watch must name [post_decrypt] and [watch.routes.<name>]: {ht_watch_mismatch_err}"
+    );
+
+    let watch_allow_cfg = dir.join("hooks-watch-allow.toml");
+    write_mode(
+        &watch_allow_cfg,
+        format!(
+            "[watch.routes.default]\ncommand = [\"{}\"]\n",
+            pd_allow_script.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+    let ht_watch_ok = run_bba(
+        &dir,
+        &probe_url,
+        &[],
+        &[
+            "--json",
+            "hook-test",
+            "--kind",
+            "watch",
+            "--hooks-config",
+            watch_allow_cfg.to_string_lossy().as_ref(),
             "--program",
             pd_allow_script.to_string_lossy().as_ref(),
         ],

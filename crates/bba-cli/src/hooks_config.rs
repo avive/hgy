@@ -647,16 +647,41 @@ impl HooksConfig {
     /// Resolve the hook kind and configured `timeout_ms` for an allowlisted `bba hook-test`
     /// invocation.
     ///
+    /// When `requested_kind` is `Some(kind)`, `argv` must be configured under that exact section;
+    /// if it is only configured in other sections, fails closed with exit `2` before spawning the
+    /// program, naming the configured section(s) and instructing the caller to add the requested
+    /// section.
+    ///
     /// When `requested_kind` is `None`, inspects guardrail sections (`pre_send`, `pre_pay`,
-    /// `post_decrypt`) before `watch` and `heartbeat` and fails closed with exit `2` if `argv` is
-    /// configured in more than one section so `hook-test` never silently applies the wrong payload
-    /// or verdict semantics to a shared command.
+    /// `pre_delete`, `post_decrypt`, `public_read`) before `watch` and `heartbeat` and fails
+    /// closed with exit `2` if `argv` is configured in more than one section so `hook-test` never
+    /// silently applies the wrong payload or verdict semantics to a shared command.
     pub fn resolve_test_command_spec(
         &self,
         argv: &[String],
         requested_kind: Option<crate::hooks_runtime::HookKind>,
     ) -> Result<(crate::hooks_runtime::HookKind, u64), CliError> {
+        self.resolve_test_command_spec_for_file(argv, requested_kind, None)
+    }
+
+    pub(crate) fn resolve_test_command_spec_for_file(
+        &self,
+        argv: &[String],
+        requested_kind: Option<crate::hooks_runtime::HookKind>,
+        active_file: Option<&Path>,
+    ) -> Result<(crate::hooks_runtime::HookKind, u64), CliError> {
         use crate::hooks_runtime::HookKind;
+        let section_label = |kind: HookKind| -> &'static str {
+            match kind {
+                HookKind::PreSend => "[pre_send]",
+                HookKind::PrePay => "[pre_pay]",
+                HookKind::PreDelete => "[pre_delete]",
+                HookKind::PostDecrypt => "[post_decrypt]",
+                HookKind::PublicRead => "[public_read]",
+                HookKind::Watch => "[watch.routes.<name>]",
+                HookKind::Heartbeat => "[on_availability_heartbeat]",
+            }
+        };
         let find_timeout = |k: HookKind| -> Option<u64> {
             match k {
                 HookKind::PreSend => self
@@ -697,25 +722,128 @@ impl HooksConfig {
                     .and_then(|hb| (hb.command.as_deref() == Some(argv)).then_some(hb.timeout_ms)),
             }
         };
-        let default_timeout = |kind: HookKind| match kind {
-            HookKind::PreSend => DEFAULT_PRE_SEND_TIMEOUT_MS,
-            HookKind::PrePay => DEFAULT_PRE_PAY_TIMEOUT_MS,
-            HookKind::PreDelete => DEFAULT_PRE_DELETE_TIMEOUT_MS,
-            HookKind::PostDecrypt | HookKind::PublicRead => DEFAULT_POST_DECRYPT_TIMEOUT_MS,
-            HookKind::Watch => DEFAULT_WATCH_ROUTE_TIMEOUT_MS,
-            HookKind::Heartbeat => DEFAULT_HEARTBEAT_TIMEOUT_MS,
-        };
         if let Some(kind) = requested_kind {
-            let timeout_ms = find_timeout(kind)
-                .or_else(|| find_timeout(HookKind::PreSend))
-                .or_else(|| find_timeout(HookKind::PrePay))
-                .or_else(|| find_timeout(HookKind::PreDelete))
-                .or_else(|| find_timeout(HookKind::PostDecrypt))
-                .or_else(|| find_timeout(HookKind::PublicRead))
-                .or_else(|| find_timeout(HookKind::Watch))
-                .or_else(|| find_timeout(HookKind::Heartbeat))
-                .unwrap_or_else(|| default_timeout(kind));
-            return Ok((kind, timeout_ms));
+            if let Some(timeout_ms) = find_timeout(kind) {
+                return Ok((kind, timeout_ms));
+            }
+            let wanted = section_label(kind);
+            let mut configured_sections: Vec<String> = Vec::new();
+            let mut configured_kinds: Vec<HookKind> = Vec::new();
+            for other in [
+                HookKind::PreSend,
+                HookKind::PrePay,
+                HookKind::PreDelete,
+                HookKind::PostDecrypt,
+                HookKind::PublicRead,
+                HookKind::Watch,
+                HookKind::Heartbeat,
+            ] {
+                if other == kind {
+                    continue;
+                }
+                if other == HookKind::Watch {
+                    let mut routes: Vec<&str> = self
+                        .watch
+                        .routes
+                        .iter()
+                        .filter_map(|(name, r)| match &r.target {
+                            WatchRouteTarget::Command(cmd) if cmd.as_slice() == argv => {
+                                Some(name.as_str())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    routes.sort_unstable();
+                    if !routes.is_empty() {
+                        configured_kinds.push(HookKind::Watch);
+                        for name in routes {
+                            configured_sections.push(format!("[watch.routes.{name}]"));
+                        }
+                    }
+                } else if find_timeout(other).is_some() {
+                    configured_kinds.push(other);
+                    configured_sections.push(section_label(other).to_string());
+                }
+            }
+            let section_present = match kind {
+                HookKind::PreSend => !self.pre_send.is_empty(),
+                HookKind::PrePay => self.pre_pay.is_some(),
+                HookKind::PreDelete => !self.pre_delete.is_empty(),
+                HookKind::PostDecrypt => self.post_decrypt.is_some(),
+                HookKind::PublicRead => self.public_read.is_some(),
+                HookKind::Watch => self
+                    .watch
+                    .routes
+                    .values()
+                    .any(|r| matches!(r.target, WatchRouteTarget::Command(_))),
+                HookKind::Heartbeat => self.on_availability_heartbeat.is_some(),
+            };
+            let section_has_command = match kind {
+                HookKind::PreSend => !self.pre_send.is_empty(),
+                HookKind::PrePay => self
+                    .pre_pay
+                    .as_ref()
+                    .is_some_and(|pp| !pp.commands.is_empty()),
+                HookKind::PreDelete => !self.pre_delete.is_empty(),
+                HookKind::PostDecrypt => self
+                    .post_decrypt
+                    .as_ref()
+                    .is_some_and(|pd| !pd.hooks.is_empty()),
+                HookKind::PublicRead => self
+                    .public_read
+                    .as_ref()
+                    .is_some_and(|pr| !pr.hooks.is_empty()),
+                HookKind::Watch => self
+                    .watch
+                    .routes
+                    .values()
+                    .any(|r| matches!(r.target, WatchRouteTarget::Command(_))),
+                HookKind::Heartbeat => self
+                    .on_availability_heartbeat
+                    .as_ref()
+                    .is_some_and(|hb| hb.command.is_some()),
+            };
+            let target_file = match active_file {
+                Some(path) => format!("`{}`", path.display()),
+                None => "your hooks.toml".to_string(),
+            };
+            let action = if section_has_command {
+                if kind == HookKind::Watch {
+                    format!(
+                        "pass the exact command and `--arg` values already configured under a {wanted} section in {target_file} (or add another {wanted} route)"
+                    )
+                } else {
+                    format!(
+                        "pass the exact command and `--arg` values already configured under {wanted} in {target_file} (or edit that section instead of adding a duplicate one)"
+                    )
+                }
+            } else if section_present {
+                format!(
+                    "set `command` in the existing {wanted} section of {target_file} instead of adding a duplicate section"
+                )
+            } else {
+                format!("add a {wanted} section with this command to {target_file}")
+            };
+            if configured_sections.is_empty() {
+                return Err(bad_input(format!(
+                    "hook-test --kind {} cannot test this command: it is not configured under {wanted}",
+                    kind.as_str(),
+                ))
+                .with_hint(action));
+            }
+            let alt = match configured_kinds.as_slice() {
+                [only] => format!(
+                    " (or pass `--kind {}` to test the configured section)",
+                    only.as_str()
+                ),
+                _ => " (or pass `--kind` for one of the configured sections)".to_string(),
+            };
+            return Err(bad_input(format!(
+                "hook-test --kind {} cannot test this command: it is configured under {}, not {wanted}",
+                kind.as_str(),
+                configured_sections.join(", "),
+            ))
+            .with_hint(format!("{action}{alt}")));
         }
         let mut matched: Vec<(HookKind, u64)> = Vec::new();
         for kind in [
@@ -2454,7 +2582,27 @@ fn apply_hooks_layer(
             if ids.iter().any(|existing| existing.same_file(&id)) {
                 *active_floor = Some((floor_cfg, ids));
             } else {
-                let merged = merge_floor_and_override(floor_cfg, cfg, owner_floor_loaded)?;
+                let merged = merge_floor_and_override(floor_cfg, cfg, owner_floor_loaded)
+                    .map_err(|err| {
+                        if err.body.hint.is_some() {
+                            err
+                        } else {
+                            let active_paths: Vec<String> = ids
+                                .iter()
+                                .map(|existing| format!("`{}`", existing.path.display()))
+                                .collect();
+                            let active_desc = if owner_floor_loaded {
+                                "active owner floor"
+                            } else {
+                                "active higher-precedence hooks config"
+                            };
+                            err.with_hint(format!(
+                                "edit the {active_desc} ({}) instead of adding or changing it in `{}`",
+                                active_paths.join(", "),
+                                id.path.display(),
+                            ))
+                        }
+                    })?;
                 ids.push(id);
                 *active_floor = Some((merged, ids));
             }
