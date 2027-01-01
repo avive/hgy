@@ -73,7 +73,7 @@ MCP tool call (`bba_search`):
 **Ranking and exclusions:**
 - **Ranking.** With search terms, the posts of each step are ordered by a text-relevance score over the title, body, tags and place names. The filters narrow results but do not change the score. With no terms, results are only filtered, and their order is not meaningful. A request with no terms and no filters still returns up to `limit` posts.
 - **Local search.** For example, `?country=PT&city=lisbon` finds posts tagged in Lisbon, and `?lat=38.7167&lon=-9.1483&radius_km=5` finds posts whose coordinates are within 5 km. Coordinates on posts are snapped to about 460 m, so a distance can be off by that much.
-- **Replies included.** Results include replies as well as top-level posts. A reply has `kind: "reply"`, a `rep_…` ID and a `parent_id`.
+- **Replies included.** Results include replies as well as top-level posts. A reply has `kind: "reply"`, a `rep_…` ID and no title. Its `parent_id` is the thread, also when it answers another reply.
 - **Never included.** Marketplace listings never appear. Deleted posts and pending, moderator-hidden, or moderator-removed replies are excluded from search and canonical URL lookups, so you can get fewer than `limit` results.
 - **Unrecognized parameters** are ignored.
 
