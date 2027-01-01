@@ -1065,6 +1065,9 @@ fn push_private_item_plain(
                 h.lit("?");
             }
         }
+        if let Some(ts) = val["created_at_ms"].as_u64().filter(|&ms| ms > 0) {
+            h.lit(" at=").ts(ts);
+        }
         h.finish();
     }
     // Print a group's cached verified private name on its own fenced `Name:` line right below

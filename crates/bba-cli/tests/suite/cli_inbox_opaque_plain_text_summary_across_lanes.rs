@@ -3103,15 +3103,17 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
     assert_eq!(
         grp_headers,
         vec![
-            format!("## {evt_grp_untimed} from={alice_id}"),
-            format!("## {evt_grp_burn} from={alice_id} (deleted after it's read)"),
-            format!("## {evt_grp_dar60} from={alice_id} (deleted 60 s after it's read)"),
-            format!("## {evt_grp_exp_in} from={alice_id} (expires at {exp_ts_1_iso})"),
+            format!("## {evt_grp_untimed} from={alice_id} at={ts_iso}"),
+            format!("## {evt_grp_burn} from={alice_id} at={ts_iso} (deleted after it's read)"),
             format!(
-                "## {evt_grp_both} from={alice_id} (deleted 5 s after it's read; expires at {exp_ts_2_iso})"
+                "## {evt_grp_dar60} from={alice_id} at={ts_iso} (deleted 60 s after it's read)"
+            ),
+            format!("## {evt_grp_exp_in} from={alice_id} at={ts_iso} (expires at {exp_ts_1_iso})"),
+            format!(
+                "## {evt_grp_both} from={alice_id} at={ts_iso} (deleted 5 s after it's read; expires at {exp_ts_2_iso})"
             ),
             format!(
-                "## {evt_grp_prior} from={alice_id} [not readable: sent under an earlier group key, such as before you joined] (deleted after it's read; expires at {exp_ts_3_iso})"
+                "## {evt_grp_prior} from={alice_id} at={ts_iso} [not readable: sent under an earlier group key, such as before you joined] (deleted after it's read; expires at {exp_ts_3_iso})"
             ),
         ],
         "unexpected group read headers:\n{grp_stdout}"
@@ -3141,9 +3143,9 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
     assert_eq!(
         dm_headers,
         vec![
-            format!("## {evt_dm_untimed} from={alice_id}"),
-            format!("## {evt_dm_burn} from={alice_id} (deleted after it's read)"),
-            format!("## {evt_dm_exp_in} from={alice_id} (expires at {exp_ts_1_iso})"),
+            format!("## {evt_dm_untimed} from={alice_id} at={ts_iso}"),
+            format!("## {evt_dm_burn} from={alice_id} at={ts_iso} (deleted after it's read)"),
+            format!("## {evt_dm_exp_in} from={alice_id} at={ts_iso} (expires at {exp_ts_1_iso})"),
         ],
         "unexpected dm read headers:\n{dm_read_stdout}"
     );

@@ -1360,6 +1360,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
         "Hello pending X",
         x_mark("AliceOnX", "4242"),
     );
+    let pend_x_created_at_ms = d_pend_x.created_at_ms;
     let d_pend_bad = seal_dm(
         &dm_pending_bad,
         &bad_ks,
@@ -1376,6 +1377,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
         "Hello active DM",
         domain_mark("bob.dev"),
     );
+    let active_created_at_ms = d_active.created_at_ms;
 
     let mls_fixture = prepare_two_party_mls_group_fixture(
         &ks_loaded,
@@ -1647,6 +1649,8 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     ));
 
     // 2. Pending `hgy dm read` (valid X mark & malformed mark) + Active `hgy dm read` (`opening_message` via mls_chat.rs)
+    let pend_x_iso = crate::common::iso8601_utc_ms(pend_x_created_at_ms);
+    let active_iso = crate::common::iso8601_utc_ms(active_created_at_ms);
     let read_px = hgy_srv_auth.output(&["dm", "read", &dm_pending_x]).await?;
     assert!(
         read_px.status.success(),
@@ -1656,9 +1660,9 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     let rpx_s = String::from_utf8_lossy(&read_px.stdout);
     assert!(
         rpx_s.contains(&format!(
-            "## {dm_pending_x} (opening request, status=pending_approval) from={peer_alice} | x.com/AliceOnX (verified by hg, 21 Dec 2026)"
+            "## {dm_pending_x} (opening request, status=pending_approval) from={peer_alice} at={pend_x_iso} | x.com/AliceOnX (verified by hg, 21 Dec 2026)"
         )),
-        "pending dm read must render initiator mark on header:\n{rpx_s}"
+        "pending dm read must render timestamp and initiator mark on header:\n{rpx_s}"
     );
 
     let read_pbad_json = hgy_srv_auth
@@ -1684,9 +1688,9 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     let ract_s = String::from_utf8_lossy(&read_active.stdout);
     assert!(
         ract_s.contains(&format!(
-            "## {dm_active} (opening request) from={peer_bob} | bob.dev (verified by hg)"
+            "## {dm_active} (opening request) from={peer_bob} at={active_iso} | bob.dev (verified by hg)"
         )),
-        "active dm read must render initiator mark on opening header:\n{ract_s}"
+        "active dm read must render timestamp and initiator mark on opening header:\n{ract_s}"
     );
 
     let read_active_json = hgy_srv_auth

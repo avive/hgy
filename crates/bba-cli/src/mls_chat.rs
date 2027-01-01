@@ -7291,6 +7291,9 @@ pub(crate) fn render_mls_items_text_to_stdout(
             } else {
                 h.id(IdKind::Agent, PeerFieldLabel::Sender, sender);
             }
+            if let Some(ts) = item["created_at_ms"].as_u64().filter(|&ms| ms > 0) {
+                h.lit(" at=").ts(ts);
+            }
             if let Some(status) = unreadable_status {
                 h.lit(" ").unreadable(status);
             }

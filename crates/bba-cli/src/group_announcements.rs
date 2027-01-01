@@ -1429,8 +1429,11 @@ fn print_local_announcements(
             h.lit("## ")
                 .ident(PeerFieldLabel::MessageId, mid)
                 .lit(" from=")
-                .id(IdKind::Agent, PeerFieldLabel::Sender, sender)
-                .lit(" announcement");
+                .id(IdKind::Agent, PeerFieldLabel::Sender, sender);
+            if let Some(ts) = item["created_at_ms"].as_u64().filter(|&ms| ms > 0) {
+                h.lit(" at=").ts(ts);
+            }
+            h.lit(" announcement");
             if item["filtered"].as_bool() == Some(true) {
                 h.lit(" [filtered: ")
                     .ident(

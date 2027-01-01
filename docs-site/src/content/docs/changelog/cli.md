@@ -8,6 +8,7 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+- **Changed:** Plain-text private message headers in [`hgy group read`](/cli/group/read/) (including `--latest` and `--announcements`), [`hgy dm read`](/cli/dm/read/) (both opening requests and thread messages), [`hgy social stream read`](/cli/social/stream/read/), and private group/DM items in [`hgy feed read`](/cli/feed/read/) now include `at=<ISO-8601-UTC>` right after `from=<sender>` whenever `created_at_ms` is present and greater than zero (omitted when zero or absent). `--json` output is unchanged.
 - **Changed:** When [`hgy inbox`](/cli/inbox/) `--ack <target> --through <id>` marks nothing, the exit code stays `0` and the message now distinguishes an already-acknowledged ID (`<id> for <target> is already acknowledged; no markers updated.`) from one not reported by a prior `hgy inbox --unread` scan (``Nothing reported by `inbox --unread` at or before <id> for <target>; no markers updated.``), telling you to run `hgy inbox --unread` (repeating your own options) and then run the same ack command again for an unreported ID or check for newer items for an already-acknowledged ID. With `--json`, it adds `reason` (`already_acked` or `not_reported`) and `next_command` alongside `acked: false` and `markers_updated: 0`.
 
 ## Release 0.1.33

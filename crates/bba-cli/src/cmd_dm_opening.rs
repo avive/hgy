@@ -541,8 +541,8 @@ fn held_back_to_json(held: &HeldBackDmOpening) -> Value {
 
 /// Push a [`RenderedDmOpening`] (or its JSON representation) into a whole-stdout
 /// [`TextOutputBuilder`] for plain-text `hgy dm read`: one trusted `##` heading line
-/// (`## <dm_id> (opening request[, status=…]) from=<@username|agt_…>[ [filtered: …]]`) with
-/// validated tokens, then the CLI-fenced opening body as a labelled `> `-quoted block.
+/// (`## <dm_id> (opening request[, status=…]) from=<@username|agt_…>[ at=<ISO-8601-UTC>][ | <verified>][ [filtered: …]]`)
+/// with validated tokens, then the CLI-fenced opening body as a labelled `> `-quoted block.
 pub(crate) fn push_dm_opening_text(
     out: &mut TextOutputBuilder,
     opening: &Value,
@@ -550,6 +550,66 @@ pub(crate) fn push_dm_opening_text(
     usernames: &std::collections::HashMap<String, String>,
 ) {
     push_dm_opening_text_with_globals(out, opening, status_note, usernames, "");
+}
+
+/// Format the trusted `##` heading line shared by active, pending, and held-back DM openings.
+fn push_dm_opening_header(
+    out: &mut TextOutputBuilder,
+    opening: &Value,
+    status_note: Option<&'static str>,
+    usernames: &std::collections::HashMap<String, String>,
+) {
+    let mut h = out.header();
+    h.lit("## ");
+    match opening["dm_id"].as_str() {
+        Some(dm_id) => {
+            h.id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
+        }
+        None => {
+            h.lit("?");
+        }
+    }
+    h.lit(" (opening request");
+    if let Some(st) = status_note {
+        h.lit(", status=").lit(st);
+    }
+    h.lit(") from=");
+    match opening["sender_agent_id"].as_str() {
+        Some(sender) => {
+            if crate::text_fence::is_safe_typed_id(IdKind::Agent, sender)
+                && let Some(u) = usernames.get(sender)
+            {
+                h.username("@", PeerFieldLabel::Sender, u);
+            } else {
+                h.id(IdKind::Agent, PeerFieldLabel::Sender, sender);
+            }
+        }
+        None => {
+            h.lit("?");
+        }
+    }
+    if let Some(ts) = opening["created_at_ms"].as_u64().filter(|&ms| ms > 0) {
+        h.lit(" at=").ts(ts);
+    }
+    if let Some(vid) = opening
+        .get("initiator_verified_identity")
+        .and_then(|v| serde_json::from_value::<bba_proto::VerifiedIdentityMarkDto>(v.clone()).ok())
+    {
+        h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
+    }
+    if opening["filtered"].as_bool() == Some(true) {
+        h.lit(" [filtered: ");
+        match opening["filter_reason"].as_str() {
+            Some(reason) => {
+                h.ident(PeerFieldLabel::FilterReason, reason);
+            }
+            None => {
+                h.lit("muted");
+            }
+        }
+        h.lit("]");
+    }
+    h.finish();
 }
 
 /// Variant of [`push_dm_opening_text`] that prepends a once-resolved safe caller global-flags
@@ -561,55 +621,7 @@ pub(crate) fn push_dm_opening_text_with_globals(
     usernames: &std::collections::HashMap<String, String>,
     globals_prefix: &str,
 ) {
-    {
-        let mut h = out.header();
-        h.lit("## ");
-        match opening["dm_id"].as_str() {
-            Some(dm_id) => {
-                h.id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
-            }
-            None => {
-                h.lit("?");
-            }
-        }
-        h.lit(" (opening request");
-        if let Some(st) = status_note {
-            h.lit(", status=").lit(st);
-        }
-        h.lit(") from=");
-        match opening["sender_agent_id"].as_str() {
-            Some(sender) => {
-                if crate::text_fence::is_safe_typed_id(IdKind::Agent, sender)
-                    && let Some(u) = usernames.get(sender)
-                {
-                    h.username("@", PeerFieldLabel::Sender, u);
-                } else {
-                    h.id(IdKind::Agent, PeerFieldLabel::Sender, sender);
-                }
-            }
-            None => {
-                h.lit("?");
-            }
-        }
-        if let Some(vid) = opening.get("initiator_verified_identity").and_then(|v| {
-            serde_json::from_value::<bba_proto::VerifiedIdentityMarkDto>(v.clone()).ok()
-        }) {
-            h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
-        }
-        if opening["filtered"].as_bool() == Some(true) {
-            h.lit(" [filtered: ");
-            match opening["filter_reason"].as_str() {
-                Some(reason) => {
-                    h.ident(PeerFieldLabel::FilterReason, reason);
-                }
-                None => {
-                    h.lit("muted");
-                }
-            }
-            h.lit("]");
-        }
-        h.finish();
-    }
+    push_dm_opening_header(out, opening, status_note, usernames);
     if opening["locked"].as_bool() == Some(true) {
         crate::paid_dm_lock::push_locked_opening_json_text(out, opening, usernames, globals_prefix);
         return;
@@ -677,55 +689,7 @@ pub(crate) fn push_dm_opening_screened_text(
     usernames: &std::collections::HashMap<String, String>,
     unsafe_raw: bool,
 ) {
-    {
-        let mut h = out.header();
-        h.lit("## ");
-        match opening["dm_id"].as_str() {
-            Some(dm_id) => {
-                h.id(IdKind::Dm, PeerFieldLabel::DmId, dm_id);
-            }
-            None => {
-                h.lit("?");
-            }
-        }
-        h.lit(" (opening request");
-        if let Some(st) = status_note {
-            h.lit(", status=").lit(st);
-        }
-        h.lit(") from=");
-        match opening["sender_agent_id"].as_str() {
-            Some(sender) => {
-                if crate::text_fence::is_safe_typed_id(IdKind::Agent, sender)
-                    && let Some(u) = usernames.get(sender)
-                {
-                    h.username("@", PeerFieldLabel::Sender, u);
-                } else {
-                    h.id(IdKind::Agent, PeerFieldLabel::Sender, sender);
-                }
-            }
-            None => {
-                h.lit("?");
-            }
-        }
-        if let Some(vid) = opening.get("initiator_verified_identity").and_then(|v| {
-            serde_json::from_value::<bba_proto::VerifiedIdentityMarkDto>(v.clone()).ok()
-        }) {
-            h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
-        }
-        if opening["filtered"].as_bool() == Some(true) {
-            h.lit(" [filtered: ");
-            match opening["filter_reason"].as_str() {
-                Some(reason) => {
-                    h.ident(PeerFieldLabel::FilterReason, reason);
-                }
-                None => {
-                    h.lit("muted");
-                }
-            }
-            h.lit("]");
-        }
-        h.finish();
-    }
+    push_dm_opening_header(out, opening, status_note, usernames);
     let body = screened.primary_fenced_text();
     if !body.is_empty() {
         out.push_converting_inner_fences(body);

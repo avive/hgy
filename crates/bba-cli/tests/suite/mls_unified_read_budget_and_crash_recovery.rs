@@ -1725,9 +1725,11 @@ async fn unified_mls_read_covers_no_space_set_aside_malformed_quarantine_broken_
         (1, 1),
         "text group read with replies and quotes must emit exact 1 outer fence:\n{txt}"
     );
+    let iso_81 = crate::common::iso8601_utc_ms(now_i + 1);
+    let iso_82 = crate::common::iso8601_utc_ms(now_i + 2);
     assert!(
         txt.contains(&format!(
-            "## {evt_81} from={alice_aid_str} reply_to={evt_80} (verified) quote=public_post:{cited_post_id} claimed_author={alice_aid_str}"
+            "## {evt_81} from={alice_aid_str} at={iso_81} reply_to={evt_80} (verified) quote=public_post:{cited_post_id} claimed_author={alice_aid_str}"
         )) && !txt.contains("(epoch="),
         "evt_81 header missing verified reply_to or quote metadata:\n{txt}"
     );
@@ -1738,7 +1740,7 @@ async fn unified_mls_read_covers_no_space_set_aside_malformed_quarantine_broken_
     );
     assert!(
         txt.contains(&format!(
-            "## {evt_82} from={alice_aid_str} reply_to={evt_80} (unverified-mismatch) forward=external_excerpt"
+            "## {evt_82} from={alice_aid_str} at={iso_82} reply_to={evt_80} (unverified-mismatch) forward=external_excerpt"
         )),
         "evt_82 header missing unverified-mismatch reply_to or forward metadata:\n{txt}"
     );
@@ -1818,9 +1820,10 @@ async fn unified_mls_read_covers_no_space_set_aside_malformed_quarantine_broken_
             && !qt_txt.contains("QUARANTINE-QUOTE-SECRET-83"),
         "quarantined text read must never leak body/excerpt/quote:\n{qt_txt}"
     );
+    let iso_83 = crate::common::iso8601_utc_ms(now_i + 3);
     assert!(
         qt_txt.contains(&format!(
-            "## {evt_83} from={alice_aid_str} reply_to={evt_80} quote=external_excerpt"
+            "## {evt_83} from={alice_aid_str} at={iso_83} reply_to={evt_80} quote=external_excerpt"
         )) && !qt_txt.contains("(epoch=")
             && qt_txt.contains("Reply excerpt: [quarantined by post_decrypt hook]")
             && qt_txt.contains("Quoted text: [quarantined by post_decrypt hook]"),
@@ -1867,15 +1870,54 @@ async fn unified_mls_read_covers_no_space_set_aside_malformed_quarantine_broken_
         (1, 1),
         "text dm read with reply/quote must emit exact 1 outer fence:\n{dm_txt}"
     );
+    let iso_84 = crate::common::iso8601_utc_ms(now_i + 4);
     assert!(
         dm_txt.contains(&format!("source=\"dm:{dm_id}\""))
             && dm_txt.contains(&format!(
-                "## {evt_84} from={alice_aid_str} reply_to={evt_80} (verified) quote=public_reply:{cited_reply_id}"
+                "## {evt_84} from={alice_aid_str} at={iso_84} reply_to={evt_80} (verified) quote=public_reply:{cited_reply_id}"
             ))
             && !dm_txt.contains("(epoch=")
             && dm_txt.contains("## Reply excerpt\n\nOriginal milestone plan")
             && dm_txt.contains("## Quoted text\n\nQuoted public reply body."),
         "text dm read must render reply_to.excerpt and quote.quoted_text:\n{dm_txt}"
+    );
+
+    // Zero `created_at_ms` must omit `at=` cleanly instead of printing 1970-01-01T00:00:00Z.
+    let ct_85 = alice_mls.encrypt_mls_app_payload_v2(
+        &mut alice_group,
+        &MlsAppPayloadV2::Message {
+            body: "Zero timestamp message.".into(),
+            reply_to: None,
+            quote: None,
+        },
+    )?;
+    let mut wire_85 = make_wire_msg(85, &alice_aid_str, 2, &ct_85, now_i + 5, None);
+    wire_85.created_at_ms = 0;
+    let evt_85 = format_typed_id(IdKind::Event, 85);
+    update_mock(&mock_tx, move |g| {
+        g.consume_messages_once = true;
+        g.messages_to_serve = vec![wire_85];
+    })
+    .await;
+    let out_zero = run_hgy(&["dm", "read", &dm_id], None).output().await?;
+    assert!(
+        out_zero.status.success(),
+        "zero-timestamp dm read failed: {}",
+        String::from_utf8_lossy(&out_zero.stderr)
+    );
+    let zero_txt = String::from_utf8_lossy(&out_zero.stdout);
+    let zero_header = zero_txt
+        .lines()
+        .find(|l| l.starts_with(&format!("## {evt_85} ")))
+        .unwrap_or_else(|| panic!("missing zero-timestamp header in:\n{zero_txt}"));
+    assert_eq!(
+        zero_header,
+        format!("## {evt_85} from={alice_aid_str}"),
+        "zero created_at_ms must omit `at=`:\n{zero_txt}"
+    );
+    assert!(
+        !zero_txt.contains("1970-01-01T00:00:00Z"),
+        "zero created_at_ms must never print epoch 0:\n{zero_txt}"
     );
 
     let _ = shutdown_tx.send(());

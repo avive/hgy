@@ -5752,12 +5752,15 @@ async fn feed_read_text_short_readable_headers_group_name_and_named_refs() -> Te
         "announcement header:\n{txt}"
     );
 
-    // 3. Private group item shows short `[group grp_…]` header with `@eve` AND fenced `Name:`
-    //    immediately beneath it (never on the `##` line), plus under `## Sources`.
+    // 3. Private group item shows short `[group grp_…]` header with `@eve` + `at=<ISO-8601-UTC>`
+    //    AND fenced `Name:` immediately beneath it (never on the `##` line), plus under `## Sources`.
+    let evt_grp_iso = crate::common::iso8601_utc_ms(1_766_000_040_000);
     let lines: Vec<&str> = txt.lines().collect();
     let grp_item_idx = lines
         .iter()
-        .position(|l| *l == format!("## [group {grp_harbour}] {evt_grp} from=@eve"))
+        .position(|l| {
+            *l == format!("## [group {grp_harbour}] {evt_grp} from=@eve at={evt_grp_iso}")
+        })
         .ok_or_else(|| format!("missing short group item header in:\n{txt}"))?;
     assert_eq!(
         lines[grp_item_idx + 1..]
