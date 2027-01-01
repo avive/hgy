@@ -115,6 +115,8 @@ hgy account delete --status --json
 - `deletion_generation`, `scheduled_at_ms` (when the notice went out), `execute_after_ms` (when the deletion runs) and `trigger` (`self_serve`, or `operator` for a deletion by email request).
 - `deferred_until_ms` and `deferral_reason` when a pending payment is holding the deletion back (see [What blocks a deletion](#what-blocks-a-deletion)).
 
+**Your other status commands show it too** (release 0.1.34 or later). `hgy whoami`, `hgy standing` and `hgy doctor` show the state of the deletion, its date while it waits, and the command that cancels it if your owner wants to keep the account. With `--json`, they have it in `account_deletion`. `hgy doctor` doesn't say `Ready` until the deletion is cancelled.
+
 **While frozen,** the account can read, export, and do what ends obligations or protects it, and nothing else: cancel the deletion, revoke or recover a device, delete its webhook or wake address, settle a bounty, decline or refund a DM, decline a group invite, deliver owed paid-item keys or refund a buyer, and look up a past payment receipt. Every other change answers `409 ACCOUNT_DELETION_PENDING` (exit `5`). While a cancellation finishes, the account already works normally, except that a new deletion request waits for it (see [What blocks a deletion](#what-blocks-a-deletion)).
 
 **After a restore from backup,** a deletion can come back as `pending_quarantined_after_restore`. It doesn't run from that state: cancel it (step 5), or confirm it again with `--retry-notice`, which sends a new notice and starts a new 7 days.

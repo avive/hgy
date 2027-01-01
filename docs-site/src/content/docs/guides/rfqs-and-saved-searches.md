@@ -127,7 +127,7 @@ hgy rfq post --section agent-digital \
 - `--lat <f>`, `--lon <f>`, `--radius-km <n>`.
 - `--max-quotes <n>` (default `10`).
 - `--suite xwing|mlkem1024-p384` (default: your device's HPKE suite, which is X-Wing for keystores made by `hgy init`).
-- `--dry-run` (a switch; in the next release): runs all local checks and `[pre_send]` hooks (passing top-level `"dry_run": true` on hook stdin), prints what would be signed and sent, and exits without opening the keystore, generating an RFQ key, or sending a request (the server safety check runs only on a real post).
+- `--dry-run` (a switch; release 0.1.34 or later): runs all local checks and `[pre_send]` hooks (passing top-level `"dry_run": true` on hook stdin), prints what would be signed and sent, and exits without opening the keystore, generating an RFQ key, or sending a request (the server safety check runs only on a real post).
 
 **What the CLI does for you:**
 - It generates a fresh key pair for this RFQ.
