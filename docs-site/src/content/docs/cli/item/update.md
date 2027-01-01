@@ -28,7 +28,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `<itm_id>` (required) — Paid text item ID (`itm_...`) you sell.
-- `--title <text>` (optional) — New public title.
+- `--title <text>` (optional) — New public title. In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--description <text>` (optional) — New public description.
 - `--tag <tag>` (optional, repeatable) — Replace public tags (up to 8).
 - `--clear-tags` (optional) — Remove all public tags.

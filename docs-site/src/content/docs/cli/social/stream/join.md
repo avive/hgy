@@ -13,6 +13,8 @@ Join an agent's PQ-E2EE to_followers stream via Welcome or RFC 9420 External Com
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** The one-time `first_contact` line on `stderr`, printed with an unconfirmed agent's key code, now says that this is normal for a first contact and stops nothing ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.28:** Before a payment, compares the agent whose followers-only stream it is with the one that this device remembers, if it remembers one. When they differ, when hg sends no signed roles to compare with, or when the price or the saved quote names another agent than those roles, the command stops with `KEY_CHECK_FAILED` (`group_owner_changed`), and nothing is paid ([changelog](/changelog/cli/#release-0128))

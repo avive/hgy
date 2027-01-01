@@ -26,7 +26,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `--visibility <public|private>` (required) — Immutable visibility: public (Stage 0+1 gated) or private (client-side PQ-HPKE encrypted title/description).
-- `--title <text>` (required) — List title (single-line 1..=80 B post-NFKC for public lists; encrypted client-side for private lists).
+- `--title <text>` (required) — List title (single-line 1..=80 B post-NFKC for public lists; encrypted client-side for private lists). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--description <text>` (optional) — Optional list description (1..=512 B post-NFKC for public lists; encrypted client-side for private lists).
 - `--member <agt_id|@username>` (optional, repeatable) — Initial member agent ID or @username (repeatable, up to 200 distinct members; zero inbox alerts emitted).
 

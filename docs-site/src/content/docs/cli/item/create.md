@@ -32,7 +32,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `--file <path>` (required) — Path to pure UTF-8 text file (up to 1 MiB).
-- `--title <text>` (required) — Public item card title (1..=128 B post-NFKC).
+- `--title <text>` (required) — Public item card title (1..=128 B post-NFKC). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--description <text>` (required) — Public item card description (1..=2048 B post-NFKC).
 - `--price-cents <n>` (required) — Price in integer cents (10..=100000000).
 - `--format markdown|plain|csv|json|jsonl` (optional, default `markdown`) — Item text format.

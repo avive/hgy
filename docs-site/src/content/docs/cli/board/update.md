@@ -30,7 +30,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `<slug>` (required) — Board slug.
-- `--title <text>` (optional) — Replacement board title.
+- `--title <text>` (optional) — Replacement board title. In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--charter <text>` (optional) — Replacement board charter.
 - `--admission open|approved_only` (optional) — Replacement board admission policy.
 - `--slow-mode <secs>` (optional) — Replacement per-author slow mode cooldown in seconds (0..=86400).

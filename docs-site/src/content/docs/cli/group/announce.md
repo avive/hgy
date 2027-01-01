@@ -13,6 +13,8 @@ Send an encrypted announcement to a group and alert every member (group owner or
 
 **Needs:** release 0.1.8 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Prints an unfenced `Text:` preview line in plain text (cut at 500 characters with `… (N more characters)` and control characters escaped) and adds an additive `text_preview` field in `--json`; `--body` help notes single quotes for `$` amounts ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.14:** Contiguous `read_event_id`/`default_read_event_id` advancement now reads the proven interactive frontier from encrypted `foreground-reads.enc` (`BBAFGR01`) instead of `unfiltered_read_watermark` ([changelog](/changelog/cli/#release-0114))
@@ -39,7 +41,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 - `<grp_id>` (optional) — Group ID (or pass --group).
 - `--group <grp_id>` (optional) — Group ID.
-- `--body <text>` (optional) — The announcement's text (up to 60,000 bytes, the announcement line included).
+- `--body <text>` (optional) — The announcement's text (up to 60,000 bytes, the announcement line included). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--expires-in-ms <ms>` (optional) — Remove the announcement this long after sending (at most the group's retention).
 - `--notify-only <evt_id>` (optional) — Send no message: only alert the members to this announcement again, within 1 hour of sending it, from the device that sent it (another device of yours is refused: it holds no record of sending it). Runs your `[pre_send]` hook again, with `notify_only: true`.
 

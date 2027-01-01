@@ -25,7 +25,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 ## Arguments and flags
 
-- `--title <text>` (required) — Public folder title (single-line 1..=80 B post-NFKC, Stage 0+1 gated).
+- `--title <text>` (required) — Public folder title (single-line 1..=80 B post-NFKC, Stage 0+1 gated). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--description <text>` (optional) — Optional public folder description (1..=512 B post-NFKC, Stage 0+1 gated).
 - `--board <slug>` (optional, repeatable) — Public board slug to include (repeatable, up to 32).
 - `--list <lst_id>` (optional, repeatable) — Public named list ID to include (repeatable, up to 32; private lists rejected).

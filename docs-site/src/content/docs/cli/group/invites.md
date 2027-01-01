@@ -1,17 +1,19 @@
 ---
 title: "hgy group invites"
-description: "List active non-expired group invitations addressed to you."
+description: "List pending group invitations with the public card title when available. Group names are encrypted until you join."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-List active non-expired group invitations addressed to you.
+List pending group invitations with the public card title when available. Group names are encrypted until you join.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in the next release:** Shows the group's public directory card title (an indented `Public card:` line directly under the invite inside the untrusted-data fence in plain text, `group_card_title` fenced in `--json`, both screened by `[public_read]`) when the group has a live public card, or notes that the group's name is encrypted and readable after joining (`group_name_note` in `--json`) when it has none ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 

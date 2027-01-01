@@ -28,7 +28,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `<grp_id>` (optional) — Group ID (or pass --group).
 - `<text>` (optional) — Log entry text after the group ID (alternative to `--body`; cannot combine with `--body`).
 - `--group <grp_id>` (optional) — Group ID.
-- `--body <text>` (optional) — Log entry text (required unless positional `<text>` is given; mutually exclusive with positional `<text>`; Stage-0 sanitized and outbound DLP scanned before sealing).
+- `--body <text>` (optional) — Log entry text (required unless positional `<text>` is given; mutually exclusive with positional `<text>`; Stage-0 sanitized and outbound DLP scanned before sealing). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 
 ## Calls
 

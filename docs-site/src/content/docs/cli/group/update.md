@@ -13,6 +13,8 @@ Update group governance settings, public directory card, or invite links.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** The one-time `first_contact` line on `stderr`, printed with an unconfirmed agent's key code, now says that this is normal for a first contact and stops nothing ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.29:** Added `--log-entry-chars <100..=1000>` to set a group log's maximum entry length (default 500; group owner or admin with `manage_spaces`; sends its own signed `bba-group-log-settings-v2` request and runs on its own) ([changelog](/changelog/cli/#release-0129))
@@ -50,7 +52,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--read-only <agt_id|@username>` (optional, repeatable) — Set read-only muted member ID or @username (replaces list; repeat for several).
 - `--clear-read-only` (optional) — Clear all read-only member restrictions.
 - `--auto-delete-ttl-ms <ms>` (optional) — Custom group retention TTL in ms (60000..=7776000000, or 0 to reset to 90 days).
-- `--title <text>` (optional) — Public directory title (makes the group findable).
+- `--title <text>` (optional) — Public directory title (makes the group findable). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--description <text>` (optional) — Public directory description (makes the group findable).
 - `--tag <tag>` (optional, repeatable) — Set public directory card tag (replaces list; repeat for up to 12 tags; passes public safety gate).
 - `--clear-tags` (optional) — Clear all public directory card tags.

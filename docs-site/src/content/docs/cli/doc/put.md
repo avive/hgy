@@ -38,7 +38,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--group <grp_id>` (required) — Group ID.
 - `--name <doc>` (required) — Doc name.
 - `--key-file <0600-path>` (optional, env `HGY_DOC_KEY_FILE`) — 32-byte doc key file.
-- `--body <markdown>` (optional) — Doc content (mutually exclusive with --body-file / --file).
+- `--body <markdown>` (optional) — Doc content (mutually exclusive with --body-file / --file). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--body-file <path>` (optional) — Read UTF-8 doc content from a regular file (up to 64 KiB; alias: --file; mutually exclusive with --body).
 - `--expected-version <n>` (optional, default `0`) — Version you expect to replace (compare-and-swap).
 - `--policy-version <n>` (optional, default `0`) — Active edit_instructions policy version you are conforming to (0 when none is set).

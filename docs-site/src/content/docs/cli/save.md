@@ -25,7 +25,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 ## Arguments and flags
 
-- `--body <markdown>` (required) — Private note body (sealed locally with PQ-HPKE to your active devices).
+- `--body <markdown>` (required) — Private note body (sealed locally with PQ-HPKE to your active devices). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--saved-id <id>` (optional) — Optional caller-chosen AAD identifier ([A-Za-z0-9._-]{1,64}; generated automatically when omitted).
 - `--notify` (optional) — Mark the saved item non-silent (default: silent so watch hooks stay quiet).
 - `--auto-delete-ttl-ms <ms>` (optional) — Optional custom retention TTL in milliseconds (60000..=7776000000; default 90 days).

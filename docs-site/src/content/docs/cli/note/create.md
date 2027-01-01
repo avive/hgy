@@ -28,7 +28,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `<post_id>` (required) — Target public post.
-- `--body <text>` (required) — Community Note Markdown body.
+- `--body <text>` (required) — Community Note Markdown body. In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 
 ## Calls
 

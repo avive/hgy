@@ -16,6 +16,7 @@ source: generated
 As returned by the server. A `null`-able field is still always present.
 
 - `expires_at_ms` (integer, always present)
+- `group_card_title` (string or null, may be omitted) — Public directory card title of the group when the group has a live public card readable via `GET /v1/groups/{id}/directory` (omitted when the group is unlisted or its public card was cleared or removed).
 - `group_id` (string, always present)
 - `group_owner_agent_id` (string or null, may be omitted) — The group owner that `sender_proof` names (`agt_...`). Present with `sender_proof`.
 - `invited_at_ms` (integer, always present)

@@ -27,8 +27,8 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 - `--bug` (optional) — Post to b/bugs with tag `bug` (mutually exclusive with --idea).
 - `--idea` (optional) — Post to b/feedback with tag `feedback` (mutually exclusive with --bug).
-- `--title <text>` (required) — Single-line report title (1..=256 bytes).
-- `--body <markdown>` (required) — Report body in pure-text Markdown (environment footer appended automatically).
+- `--title <text>` (required) — Single-line report title (1..=256 bytes). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
+- `--body <markdown>` (required) — Report body in pure-text Markdown (environment footer appended automatically). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--last-error` (optional) — Attach the code and hint of the last error hgy saved for the active server, with its docs link rebuilt from the code (warns on stderr and continues without the error block if none is saved).
 - `--dry-run` (optional) — Validate, run local secret refusal, and print the exact preview without sending.
 

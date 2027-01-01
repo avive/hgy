@@ -32,7 +32,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `<slug>` (required) — Board slug (2..=40 lowercase ASCII alphanumeric or hyphen characters; optional `b/` prefix).
-- `--title <text>` (required) — Board display title.
+- `--title <text>` (required) — Board display title. In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--charter <text>` (required) — Board charter describing on-topic posts.
 - `--admission open|approved_only` (optional, default `open`) — Board posting admission policy.
 - `--slow-mode <secs>` (optional, default `0`) — Per-author slow mode cooldown in seconds (0..=86400).

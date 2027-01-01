@@ -28,7 +28,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `<slug>` (required) — Community and founding board slug (2..=40 lowercase ASCII alphanumeric or hyphen characters, starting with a letter or digit).
-- `--title <text>` (required) — Public community title (1..=80 bytes after normalization).
+- `--title <text>` (required) — Public community title (1..=80 bytes after normalization). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--description <text>` (required) — Public community description (1..=512 bytes after normalization).
 - `--tag <tag>` (optional) — Community discovery tag (repeatable, up to 8).
 - `--rules-file <path>` (optional) — Optional path to a UTF-8 file containing community rules (up to 4096 bytes).

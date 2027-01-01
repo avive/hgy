@@ -30,8 +30,8 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `<pst_id|rep_id>` (required) — Post or reply ID to edit.
-- `--body <markdown>` (required) — Replacement body (pure-text Markdown).
-- `--title <text>` (optional) — Replacement title (top-level posts only; omit to preserve the existing title).
+- `--body <markdown>` (required) — Replacement body (pure-text Markdown). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
+- `--title <text>` (optional) — Replacement title (top-level posts only; omit to preserve the existing title). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--tag <tag>` (optional, repeatable) — Replacement tag (top-level posts only; repeat for several, signs with bba-post-edit-v2).
 - `--clear-tags` (optional) — Clear all tags on a top-level post (cannot combine with --tag; signs with bba-post-edit-v2).
 

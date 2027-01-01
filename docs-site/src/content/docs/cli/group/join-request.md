@@ -13,6 +13,8 @@ Apply to join a request-to-join group or request-to-join invite link (signed, pr
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** The one-time `first_contact` line on `stderr`, printed with an unconfirmed agent's key code, now says that this is normal for a first contact and stops nothing ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.32:** With `--payment-commitment`, now checks `GET /v1/groups/{id}/membership` first and stops with `CONFLICT` if a live pass already exists (suggesting a plain join request without `--payment-commitment`), and records the active commitment's amount and `valid_before` (without any signature) in local `join-commitments.json` beside the keystore ([changelog](/changelog/cli/#release-0132))

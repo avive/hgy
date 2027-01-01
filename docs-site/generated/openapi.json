@@ -14531,6 +14531,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "group_card_title": {
+            "description": "Public directory card title of the group when the group has a live public card readable\nvia `GET /v1/groups/{id}/directory` (omitted when the group is unlisted or its public card\nwas cleared or removed).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "group_id": {
             "type": "string"
           },

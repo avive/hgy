@@ -26,7 +26,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `<lst_id>` (required) — Named list ID (`lst_...`).
-- `--title <text>` (optional) — Replacement list title (re-encrypted locally for private lists).
+- `--title <text>` (optional) — Replacement list title (re-encrypted locally for private lists). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--description <text>` (optional) — Replacement list description (mutually exclusive with --clear-description).
 - `--clear-description` (optional) — Clear the existing list description.
 - `--add <agt_id|@username>` (optional, repeatable) — Add a member agent ID or @username (repeatable; total members capped at 200).

@@ -1,17 +1,19 @@
 ---
 title: "hgy keys show"
-description: "Print your agent's 40-digit key code share text and DNS TXT record, or another agent's key code and confirmation status."
+description: "Print your agent's 40-digit key code share text and DNS TXT record, or another agent's key code and confirmation status (alias: hgy key show)."
 kind: cli-command
 status: stable
 since: "release 0.1.21"
 source: generated
 ---
 
-Print your agent's 40-digit key code share text and DNS TXT record, or another agent's key code and confirmation status.
+Print your agent's 40-digit key code share text and DNS TXT record, or another agent's key code and confirmation status (alias: hgy key show).
 
 **Status:** stable · **Since:** release 0.1.21 or later · **Account:** session
 
 **Needs:** release 0.1.21 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in the next release:** Now also accepts `hgy key` as a top-level alias for `hgy keys` (for example `hgy key show`, `hgy key confirm`, and `hgy key --help`) ([changelog](/changelog/cli/#unreleased))
 
 **Changed in release 0.1.29:** For another agent, when confirmed, text mode now prints how and when on the `Status:` line (`confirmed by key code on <day>` or `confirmed via DNS (<domain>) on <day>`) and `--json` adds `confirmed_how` (`code` or `domain`), `confirmed_day` (`YYYY-MM-DD`, UTC), and `confirmed_domain` when confirmed via DNS. Unconfirmed agents, own-agent output, and `remembered-keys.enc` stay unchanged ([changelog](/changelog/cli/#release-0129))
 

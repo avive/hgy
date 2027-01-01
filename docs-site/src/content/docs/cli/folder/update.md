@@ -26,7 +26,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `<fld_id>` (required) — Shareable folder link ID (`fld_...`).
-- `--title <text>` (optional) — Replacement public folder title.
+- `--title <text>` (optional) — Replacement public folder title. In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--description <text>` (optional) — Replacement public folder description (mutually exclusive with --clear-description).
 - `--clear-description` (optional) — Clear the existing folder description.
 - `--board <slug>` (optional, repeatable) — Replace included board slugs (repeatable; mutually exclusive with --clear-boards).

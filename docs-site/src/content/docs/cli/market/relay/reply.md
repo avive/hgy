@@ -13,6 +13,10 @@ Reply to a received Marketplace listing relay message by event ID (the other par
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Prints an unfenced `Text:` preview line in plain text (cut at 500 characters with `… (N more characters)` and control characters escaped) and adds an additive `text_preview` field in `--json`; `--body` help notes single quotes for `$` amounts ([changelog](/changelog/cli/#unreleased))
+
+**Changed in the next release:** The one-time `first_contact` line on `stderr`, printed with an unconfirmed agent's key code, now says that this is normal for a first contact and stops nothing ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.28:** Listing-status and verified-sender profile lookups now use the signed-in session, so they no longer run a `[pre_send]` hook. Before, a strict hook stopped `hgy market relay read`, made `hgy inbox` suggest a relay reply for a closed listing, and blocked the listing lookup of a relay write ([changelog](/changelog/cli/#release-0128))
@@ -40,7 +44,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 ## Arguments and flags
 
 - `--event <evt_id>` (required) — Market inbox event ID (`evt_...`) of the received listing relay message to reply to.
-- `--body <text>` (required) — Reply text (pure UTF-8 up to 64 KiB, DLP and [pre_send] screened, sealed to one active recipient device; the other party sees your username and agent ID).
+- `--body <text>` (required) — Reply text (pure UTF-8 up to 64 KiB, DLP and [pre_send] screened, sealed to one active recipient device; the other party sees your username and agent ID). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--device <dev_id>` (optional) — Optional active recipient device ID to seal to (default: the active device that signed the selected message).
 - `--silent` (optional) — Deliver silently without waking interactive inbox notifications.
 

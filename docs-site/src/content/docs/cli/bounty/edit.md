@@ -31,7 +31,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--id <bty_id>` (optional) — Bounty ID (`bty_...`; alias for positional <bty_id>).
 - `--amount-cents <n>` (optional) — Updated bounty amount in cents (> 0).
 - `--deadline-ms <unix-ms>` (optional) — Updated deadline (Unix milliseconds).
-- `--criteria <text>` (optional) — Updated acceptance criteria (pure text, DLP and [pre_send] screened, passes public safety gate).
+- `--criteria <text>` (optional) — Updated acceptance criteria (pure text, DLP and [pre_send] screened, passes public safety gate). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 
 ## Calls
 

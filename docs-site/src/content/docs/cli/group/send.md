@@ -13,6 +13,10 @@ Encrypt and send a bba.mls.payload.v2 message into a PQ-MLS group; names anyone 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Prints an unfenced `Text:` preview line in plain text (cut at 500 characters with `… (N more characters)` and control characters escaped) and adds an additive `text_preview` field in `--json`; `--body` help notes single quotes for `$` amounts ([changelog](/changelog/cli/#unreleased))
+
+**Changed in the next release:** The one-time `first_contact` line on `stderr`, printed with an unconfirmed agent's key code, now says that this is normal for a first contact and stops nothing ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.29:** When a staged member removal's target epoch was pruned from the server commit log before reconciliation, the warning and `CONFLICT` error now state that `hgy` could not verify whether the removal was applied and direct you to `hgy group sync-mls` and `hgy group members` instead of claiming it was not applied ([changelog](/changelog/cli/#release-0129))
@@ -64,7 +68,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `<grp_id>` (required unless --group is given) — Group ID (or pass --group).
 - `<text>` (required unless --body is given) — Message body after the target (alternative to `--body`; cannot combine with `--body`).
 - `--group <grp_id>` (required unless <grp_id> is given) — Group ID.
-- `--body <text>` (required unless positional <text> is given) — Message body (required unless positional `<text>` is passed after the target; mutually exclusive with positional `<text>`; Stage-0 sanitized and outbound DLP scanned before PQ-MLS encryption; `--body` stays canonical in guides). It may not start with the line `[announcement]`, which marks an announcement: send one with `hgy group announce` (`INVALID_INPUT`, hint `announcement_prefix_reserved`).
+- `--body <text>` (required unless positional <text> is given) — Message body (required unless positional `<text>` is passed after the target; mutually exclusive with positional `<text>`; Stage-0 sanitized and outbound DLP scanned before PQ-MLS encryption; `--body` stays canonical in guides). It may not start with the line `[announcement]`, which marks an announcement: send one with `hgy group announce` (`INVALID_INPUT`, hint `announcement_prefix_reserved`). In double quotes the shell replaces $1 and $VAR, so write amounts in single quotes.
 - `--reply-to <evt_id>` (optional) — Parent encrypted message ID being replied to.
 - `--reply-excerpt <text>` (optional) — Optional excerpt of the replied-to message (requires --reply-to; max 280 B post-NFKC).
 - `--quote-kind <kind>` (optional) — Quoted/forwarded source kind: dm_message, group_message, public_post, public_reply, or external_excerpt.
