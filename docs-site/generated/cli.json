@@ -10691,7 +10691,7 @@
           "default": null,
           "env": null,
           "example": "1",
-          "description": "Inspect a saved paid-message draft (`--json` outputs `typed_data` for the owner's wallet `sign` tool) or send it together with `--signature <file|->`."
+          "description": "Inspect a saved paid-message draft (`--json` outputs `typed_data` for the owner's wallet to sign; see /guides/connect-your-wallet/#pay) or send it together with `--signature <file|->`."
         },
         {
           "name": "--signature",

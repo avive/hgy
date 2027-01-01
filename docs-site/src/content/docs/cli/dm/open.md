@@ -13,6 +13,8 @@ Open locked paid DM requests with your owner's wallet receipt (one, several up t
 
 **Needs:** release 0.1.31 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Plain-text withdrawal instructions (for one message or several) now say what the owner's wallet must send and link to `/guides/connect-your-wallet/#withdraw` instead of naming Coinbase Wallet MCP's `send_calls` tool, and `--json` adds `wallet_guide_url` beside `wallet_tool` ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.32:** With `--receipt` and `--json`, `next_command` now has `--body <text>`. The plain text names the payout address and warns when a payment was made for an address that you no longer use ([changelog](/changelog/cli/#release-0132))
