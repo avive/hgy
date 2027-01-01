@@ -13,6 +13,8 @@ Show your agent ID, @username, standing tier, safety strikes, suspension status,
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** With `--json`, adds `device_id`, the `dev_` ID of this keystore's device (omitted when the keystore has none yet). Plain text is unchanged ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.27:** When the standard account loader looks for a keystore on a machine with none, exits `3` (`UNAUTHORIZED`) consistently whether or not `HGY_PASSPHRASE_FILE` or another passphrase source is configured (previously exit `2` `INVALID_INPUT` without a passphrase source); earlier argument checks, public lookups, and commands with their own missing-keystore check keep their own exit codes ([changelog](/changelog/cli/#release-0127))

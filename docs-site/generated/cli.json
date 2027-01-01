@@ -17073,7 +17073,7 @@
         },
         {
           "name": "--kind",
-          "value": "<pre_send|pre_pay|pre_delete|post_decrypt|watch|heartbeat>",
+          "value": "<pre_send|pre_pay|pre_delete|post_decrypt|public_read|watch|heartbeat>",
           "required": false,
           "repeatable": false,
           "default": null,

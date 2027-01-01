@@ -18,7 +18,7 @@ Run a callback hook command already configured in hooks.toml with a sample event
 ## Synopsis
 
 ```sh
-hgy hook-test --program <bin> [--arg <arg>] [--kind <pre_send|pre_pay|pre_delete|post_decrypt|watch|heartbeat>] [--body <text>] [--silent]
+hgy hook-test --program <bin> [--arg <arg>] [--kind <pre_send|pre_pay|pre_delete|post_decrypt|public_read|watch|heartbeat>] [--body <text>] [--silent]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -27,7 +27,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 - `--program <bin>` (required) — Program to run (must match an exact configured command argv in hooks.toml).
 - `--arg <arg>` (optional, repeatable) — Argument for the program; repeat for several.
-- `--kind <pre_send|pre_pay|pre_delete|post_decrypt|watch|heartbeat>` (optional) — Hook kind to emulate and classify; defaults to the matching hooks.toml section.
+- `--kind <pre_send|pre_pay|pre_delete|post_decrypt|public_read|watch|heartbeat>` (optional) — Hook kind to emulate and classify; defaults to the matching hooks.toml section.
 - `--body <text>` (optional, default `hello peer event`) — Sample event body.
 - `--silent` (optional) — Mark the sample event silent.
 
