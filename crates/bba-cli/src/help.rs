@@ -1138,7 +1138,7 @@ pub(crate) fn unknown_command_error(
     err.body = err
         .body
         .with_hint(with_installed_release_upgrade_hint(hint));
-    err
+    err.mark_unknown_command()
 }
 
 /// Construct an `INVALID_INPUT` error for an unrecognized subcommand under command group

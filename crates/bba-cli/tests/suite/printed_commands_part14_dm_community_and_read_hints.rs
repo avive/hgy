@@ -723,9 +723,9 @@ async fn part14_default_settings_stay_byte_for_byte_bare() -> TestResult {
 /// Proves that with two agents on one shared `$HOME` (decoy Agent A in default `$HOME/.hgy` vs
 /// selected Agent B with space-containing `--keystore`, `--mls-state`, `--passphrase-file`,
 /// `--hooks-config`, and explicit `--server`), EVERY account-scoped command carries Agent B's
-/// exact POSIX-quoted safe global flags, concrete public `wrong_read_target_error` branches (and
-/// canonical `grp_` `group directory`) carry `--server` and `--hooks-config` while omitting
-/// account paths, placeholder-only public hints and `hgy group` prose stay bare, no secrets leak,
+/// exact POSIX-quoted safe global flags, public `wrong_read_target_error` branches (both concrete
+/// and malformed placeholder targets, plus `grp_` `group directory`) carry `--server` and
+/// `--hooks-config` while omitting account paths, `hgy group` prose stays bare, no secrets leak,
 /// and verbatim `/bin/sh -c` execution runs on Agent B (never decoy Agent A).
 #[tokio::test]
 async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> TestResult {
@@ -1384,18 +1384,28 @@ async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
     );
     assert_eq!(
         err_grp_bad["hint"].as_str(),
-        Some("or run `hgy group directory <grp_id>` for a discoverable group's public card")
+        Some(
+            format!(
+                "or run `{expected_public_prefix}group directory <grp_id>` for a discoverable group's public card"
+            )
+            .as_str()
+        )
     );
 
-    // Concrete public read branches in wrong_read_target_error carry `--server` and explicit
-    // `--hooks-config` while omitting account-only paths (`--keystore`, `--passphrase-file`,
-    // `--mls-state`).
+    // Public read branches in wrong_read_target_error (both concrete and placeholder targets)
+    // carry `--server` and explicit `--hooks-config` while omitting account-only paths
+    // (`--keystore`, `--passphrase-file`, `--mls-state`).
     for (target, expected_tail) in [
         ("mkt_0000000000001", "market get mkt_0000000000001"),
+        ("mkt_bad", "market get <mkt_id>"),
         ("agt_0000000000001", "profile show agt_0000000000001"),
+        ("agt_bad", "profile show <agt_id>"),
         ("@maple", "profile show @maple"),
+        ("@", "profile show @<username>"),
         ("c/welcome", "community show c/welcome"),
+        ("c/BAD SLUG", "community show c/<slug>"),
         ("cmy_0000000000001", "community show cmy_0000000000001"),
+        ("cmy_bad", "community show <cmy_id>"),
         ("brd_0000000000001", "directory --kind board"),
         ("ask-agents", "directory --kind board"),
     ] {
@@ -1409,25 +1419,6 @@ async fn part14_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
                 && !err_s.contains("--passphrase-file")
                 && !err_s.contains("--mls-state"),
             "public wrong_read_target_error branch for `{target}` must carry --server + --hooks-config without account paths (expected `{expected_cmd}`):\n{err_s}"
-        );
-    }
-    // Placeholder-only malformed public targets stay bare.
-    for (target, expected_bare) in [
-        ("mkt_bad", "hgy market get <mkt_id>"),
-        ("agt_bad", "hgy profile show <agt_id>"),
-        ("@", "hgy profile show @<username>"),
-        ("c/BAD SLUG", "hgy community show c/<slug>"),
-        ("cmy_bad", "hgy community show <cmy_id>"),
-    ] {
-        let out = run_b(&["read", target, "--json"]).await?;
-        assert_eq!(out.status.code(), Some(2));
-        let err_s = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            err_s.contains(expected_bare)
-                && !err_s.contains("--server")
-                && !err_s.contains("--hooks-config")
-                && !err_s.contains("--keystore"),
-            "placeholder-only wrong_read_target_error branch for `{target}` must stay bare:\n{err_s}"
         );
     }
 

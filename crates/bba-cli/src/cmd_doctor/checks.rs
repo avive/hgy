@@ -16,8 +16,9 @@ use crate::keychain::{
     KeychainError, OsKeychainBackend, PassphraseSource, resolve_passphrase_with,
 };
 use crate::keystore::{
-    KeystoreOpenError, KeystoreRootKeyStatus, LocalKeystoreState, normalize_server_origin,
-    open_keystore_read_only_typed, read_passphrase_fd, read_passphrase_file,
+    KeystoreOpenError, KeystoreRootKeyStatus, LocalKeystoreState, format_pre_0121_message,
+    normalize_server_origin, open_keystore_read_only_typed, read_passphrase_fd,
+    read_passphrase_file,
 };
 use crate::{GlobalOpts, bad_input, derive_pubkey_and_sign_request_in_worker};
 use bba_crypto::ChallengeContext;
@@ -748,12 +749,40 @@ impl LocalCheckSnapshot {
 
         let globals = self.resolve_globals(Some(source));
 
+        let include_keystore = self.has_explicit_keystore_arg
+            || self.keystore_path
+                != crate::hooks_config::default_bba_state_path_ignoring_hgy_home("keystore.json");
+        let include_mls_state = self.mls_state_path.is_some();
+
         let ks = match open_keystore_read_only_typed(&self.keystore_path, secret.as_bytes()) {
             Ok(ks) => ks,
             Err(KeystoreOpenError::WrongPassphrase) => {
                 return (LocalCheckOutcome::PassphraseWrong { source }, globals);
             }
-            Err(KeystoreOpenError::Pre0121(msg)) | Err(KeystoreOpenError::Other(msg)) => {
+            Err(KeystoreOpenError::Pre0121 { account, moved_dir }) => {
+                let init_cmd = globals
+                    .format_command(
+                        None,
+                        include_keystore,
+                        include_mls_state,
+                        None,
+                        true,
+                        "init",
+                    )
+                    .or_else(|| {
+                        globals.format_command(None, false, include_mls_state, None, true, "init")
+                    })
+                    .unwrap_or_else(|| "hgy init".to_string());
+                let msg = format_pre_0121_message(&account, &moved_dir, &init_cmd);
+                return (
+                    LocalCheckOutcome::KeystoreError {
+                        source: Some(source),
+                        err: CliError::local(ErrorCode::Unauthorized, msg),
+                    },
+                    globals,
+                );
+            }
+            Err(KeystoreOpenError::Other(msg)) => {
                 return (
                     LocalCheckOutcome::KeystoreError {
                         source: Some(source),
@@ -807,13 +836,30 @@ impl LocalCheckSnapshot {
         let username = ks.username.clone();
 
         let Some(bound) = trusted_origin else {
-            let err = match ks.ensure_trusted_origin(&self.canonical_origin) {
-                Err(msg) => CliError::local(ErrorCode::Unauthorized, msg),
-                Ok(()) => CliError::local(
-                    ErrorCode::Unauthorized,
-                    "keystore has no bound server origin; run `hgy trust-origin --server <url>` to bind it explicitly",
-                ),
+            let trust_tail = if globals.server_flag.is_some() {
+                "trust-origin"
+            } else {
+                "trust-origin --server <url>"
             };
+            let trust_cmd = globals
+                .format_command(
+                    None,
+                    include_keystore,
+                    include_mls_state,
+                    None,
+                    true,
+                    trust_tail,
+                )
+                .or_else(|| {
+                    globals.format_command(None, false, include_mls_state, None, true, trust_tail)
+                })
+                .unwrap_or_else(|| "hgy trust-origin --server <url>".to_string());
+            let err = CliError::local(
+                ErrorCode::Unauthorized,
+                format!(
+                    "keystore has no bound server origin; run `{trust_cmd}` to bind it explicitly"
+                ),
+            );
             return (
                 LocalCheckOutcome::OriginUnbound {
                     source,

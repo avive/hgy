@@ -2866,7 +2866,8 @@ pub async fn cmd_bounty(
         other @ ("list" | "ls" | "browse" | "search") => {
             let hint = bounty_discovery_hint(opts).await?;
             Err(bad_input(format!("unknown bounty action `{other}`"))
-                .with_hint(crate::help::with_installed_release_upgrade_hint(&hint)))
+                .with_hint(crate::help::with_installed_release_upgrade_hint(&hint))
+                .mark_unknown_command())
         }
         other => Err(crate::help::unknown_command_error(
             &["bounty", other],

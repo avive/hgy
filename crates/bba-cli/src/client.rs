@@ -424,6 +424,9 @@ pub struct CliErrorExtra {
     /// `true` when the command got no keystore passphrase and no source for one was named. Internal:
     /// it is never part of the printed error.
     pub no_passphrase_source: bool,
+    /// `true` when this error came from an unrecognized command or subcommand path
+    /// ([`crate::help::unknown_command_error`]). Internal: never serialized on its own.
+    pub unknown_command: bool,
     /// Typed CLI-local network/transport classification shared across HTTP requests, SSE streams,
     /// version probes, signup, and continuous watch reconnect loops.
     pub network_error: Option<NetworkErrorKind>,
@@ -721,6 +724,21 @@ impl CliError {
         self.extra
             .as_deref()
             .is_some_and(|e| e.no_passphrase_source)
+    }
+
+    /// Mark this error as an unrecognized command or subcommand path so the CLI exit can remind
+    /// the caller to keep any account or server option that appeared on the command line.
+    pub(crate) fn mark_unknown_command(mut self) -> Self {
+        self.extra
+            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
+            .unknown_command = true;
+        self
+    }
+
+    /// `true` when this error came from [`crate::help::unknown_command_error`].
+    #[must_use]
+    pub(crate) fn is_unknown_command(&self) -> bool {
+        self.extra.as_deref().is_some_and(|e| e.unknown_command)
     }
 
     /// Typed CLI-local network/transport classification, when this error was classified by the

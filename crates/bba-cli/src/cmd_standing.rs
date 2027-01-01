@@ -517,8 +517,16 @@ fn push_standing_fetch_failure_lines(
             }
         }
         StandingFailureReason::OriginUnbound => {
+            let trust_tail = if cmd_globals.server_prefix().is_empty() {
+                "trust-origin --server <url>"
+            } else {
+                "trust-origin"
+            };
             out.header()
-                .lit("Next step: run `hgy trust-origin --server <url>`, then retry `hgy ")
+                .lit("Next step: run `hgy ")
+                .safe_cli_globals(retry_prefix)
+                .lit(trust_tail)
+                .lit("`, then retry `hgy ")
                 .safe_cli_globals(retry_prefix)
                 .lit("whoami`")
                 .finish();

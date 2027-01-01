@@ -33,40 +33,83 @@ async fn unknown_command_or_option_names_installed_release_and_upgrade_without_s
         "Installed: hgy {expected_version}. If this command or option is from a newer release, run `hgy upgrade`."
     );
 
-    let cases: &[(&str, &[&str])] = &[
-        ("top-level unknown command", &["future-command"]),
-        ("unknown profile action", &["profile", "future-action"]),
+    let cases: &[(&str, &[&str], bool, bool)] = &[
+        ("top-level unknown command", &["future-command"], true, true),
+        (
+            "unknown profile action",
+            &["profile", "future-action"],
+            true,
+            true,
+        ),
         (
             "unknown profile action with --help",
             &["profile", "future-action", "--help"],
+            true,
+            true,
         ),
-        ("unknown group action", &["group", "future-action"]),
-        ("unknown bounty action", &["bounty", "future-action"]),
-        ("unknown bounty list alias", &["bounty", "list"]),
-        ("help on unknown command", &["help", "xyzzy"]),
-        ("help on empty command", &["help", ""]),
-        ("top-level unknown long option", &["--future-global-flag"]),
-        ("top-level unknown short option", &["-Z"]),
+        (
+            "unknown group action",
+            &["group", "future-action"],
+            true,
+            true,
+        ),
+        (
+            "unknown bounty action",
+            &["bounty", "future-action"],
+            true,
+            true,
+        ),
+        // `bounty list` qualifies its discovery commands when `--server` precedes the action, AND
+        // also appends the keep-options reminder so trailing options are never lost.
+        (
+            "unknown bounty list alias",
+            &["bounty", "list"],
+            true,
+            false,
+        ),
+        ("help on unknown command", &["help", "xyzzy"], true, true),
+        ("help on empty command", &["help", ""], true, true),
+        (
+            "top-level unknown long option",
+            &["--future-global-flag"],
+            false,
+            true,
+        ),
+        ("top-level unknown short option", &["-Z"], false, true),
         (
             "subcommand unknown long option",
             &["profile", "show", "--future-flag"],
+            false,
+            true,
         ),
-        ("subcommand unknown short option", &["group", "list", "-Z"]),
+        (
+            "subcommand unknown short option",
+            &["group", "list", "-Z"],
+            false,
+            true,
+        ),
         (
             "dm read unexpected peer option",
             &["dm", "read", "--peer", "@alice"],
+            false,
+            true,
         ),
         (
             "doc writers unexpected add option",
             &["doc", "writers", "--add", "@alice"],
+            false,
+            true,
         ),
         (
             "doc writers unexpected attached add option",
             &["doc", "writers", "--add=@alice"],
+            false,
+            true,
         ),
     ];
 
-    for &(label, args) in cases {
+    let expected_keep_server = "Keep the options you gave, such as --server.";
+    for &(label, args, is_unknown_cmd, forbid_server_in_hint) in cases {
         for json_mode in [false, true] {
             let mut full_args: Vec<&str> = Vec::with_capacity(args.len() + 1);
             if json_mode {
@@ -111,11 +154,136 @@ async fn unknown_command_or_option_names_installed_release_and_upgrade_without_s
                 .as_str()
                 .ok_or_else(|| format!("{label} (json={json_mode}) missing hint: {err}"))?;
             let hint_lines: Vec<&str> = hint.lines().collect();
-            assert!(
-                hint_lines.len() >= 2 && hint_lines.last() == Some(&expected_line.as_str()),
-                "{label} (json={json_mode}) hint must end with installed release + upgrade line; got: {hint:?}"
-            );
+            if is_unknown_cmd {
+                assert!(
+                    hint_lines.len() >= 3
+                        && hint_lines[hint_lines.len() - 2] == expected_line.as_str()
+                        && hint_lines.last() == Some(&expected_keep_server)
+                        && (!forbid_server_in_hint || !hint.contains(&server_url)),
+                    "{label} (json={json_mode}) with --server must keep upgrade line, end with keep-options sentence, and never echo option values; got: {hint:?}"
+                );
+            } else {
+                assert!(
+                    hint_lines.len() >= 2
+                        && hint_lines.last() == Some(&expected_line.as_str())
+                        && !hint.contains("Keep the options you gave"),
+                    "{label} (json={json_mode}) hint must end with installed release + upgrade line; got: {hint:?}"
+                );
+            }
         }
+    }
+
+    // Without any account/server CLI option (even when HGY_SERVER is set in env or `--keystore`
+    // appears after `--`), the hint stays byte-for-byte as before (no keep-options sentence).
+    for (label, args, env_server) in [
+        ("bare status", &["status"][..], false),
+        ("json status", &["--json", "status"][..], false),
+        ("env HGY_SERVER only", &["status"][..], true),
+        (
+            "option after --",
+            &["status", "--", "--keystore", "/tmp/ignored.json"][..],
+            false,
+        ),
+    ] {
+        let mut runner = HgyRun::new(&home).no_connect_retries();
+        if env_server {
+            runner = runner.server_env(&server_url);
+        }
+        let out = runner.output(args).await?;
+        assert_eq!(out.status.code(), Some(2), "{label}");
+        let err: Value = serde_json::from_slice(&out.stderr)?;
+        let hint = err["hint"].as_str().unwrap_or("");
+        let lines: Vec<&str> = hint.lines().collect();
+        assert!(
+            lines.len() == 2
+                && lines[0]
+                    == "there is no `hgy status`; run `hgy whoami` (your identity, standing, strikes, and appeals)"
+                && lines[1] == expected_line
+                && !hint.contains("Keep the options you gave"),
+            "{label} without account/server CLI option must stay byte-for-byte unchanged; got: {hint:?}"
+        );
+    }
+
+    // Every supported account/server option — before or after the mistyped command, separate or
+    // `=value` — ends the hint with `"Keep the options you gave, such as <flag>."` and never
+    // prints the option's value.
+    for (label, args, expected_flag, forbidden_value) in [
+        (
+            "leading --keystore",
+            &["--keystore", "/tmp/secret-ks.json", "status"][..],
+            "--keystore",
+            "/tmp/secret-ks.json",
+        ),
+        (
+            "trailing --keystore",
+            &["status", "--keystore", "/tmp/secret-ks.json"][..],
+            "--keystore",
+            "/tmp/secret-ks.json",
+        ),
+        (
+            "trailing --keystore=value on subcommand",
+            &["group", "info", "--keystore=/tmp/secret-ks.json"][..],
+            "--keystore",
+            "/tmp/secret-ks.json",
+        ),
+        (
+            "trailing --server",
+            &["group", "info", "--server", "https://private.example"][..],
+            "--server",
+            "https://private.example",
+        ),
+        (
+            "trailing --mls-state",
+            &["status", "--mls-state", "/tmp/secret-mls.enc"][..],
+            "--mls-state",
+            "/tmp/secret-mls.enc",
+        ),
+        (
+            "trailing --passphrase-file",
+            &["status", "--passphrase-file", "/tmp/secret-pass.txt"][..],
+            "--passphrase-file",
+            "/tmp/secret-pass.txt",
+        ),
+        (
+            "trailing --passphrase-fd",
+            &["status", "--passphrase-fd", "42"][..],
+            "--passphrase-fd",
+            "42",
+        ),
+        (
+            "trailing --keychain",
+            &["status", "--keychain"][..],
+            "--keychain",
+            "NEVER_MATCH",
+        ),
+        (
+            "leading --hooks-config=",
+            &["--hooks-config=/tmp/secret-hooks.toml", "status"][..],
+            "--hooks-config",
+            "/tmp/secret-hooks.toml",
+        ),
+        (
+            "trailing --hooks-config on bounty list",
+            &["bounty", "list", "--hooks-config", "/work/owner hooks.toml"][..],
+            "--hooks-config",
+            "/work/owner hooks.toml",
+        ),
+        (
+            "trailing --server on bounty ls",
+            &["bounty", "ls", "--server", "https://private.example"][..],
+            "--server",
+            "https://private.example",
+        ),
+    ] {
+        let out = HgyRun::new(&home).no_connect_retries().output(args).await?;
+        assert_eq!(out.status.code(), Some(2), "{label}");
+        let err: Value = serde_json::from_slice(&out.stderr)?;
+        let hint = err["hint"].as_str().unwrap_or("");
+        let expected_note = format!("Keep the options you gave, such as {expected_flag}.");
+        assert!(
+            hint.lines().last() == Some(expected_note.as_str()) && !hint.contains(forbidden_value),
+            "{label} must end with `{expected_note}` and never echo `{forbidden_value}`; got: {hint:?}"
+        );
     }
 
     // Negative control: an unexpected positional argument (not an unknown command or option) keeps

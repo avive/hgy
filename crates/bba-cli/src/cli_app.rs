@@ -1948,6 +1948,39 @@ fn dispatch_async_subcommand<'a>(
     Some(fut)
 }
 
+/// Return the first caller-supplied account or server option name present on the command line
+/// before `--`, naming only the flag and never its value.
+fn first_caller_account_or_server_option(raw_args: &[std::ffi::OsString]) -> Option<&'static str> {
+    const OPTIONS: [(&str, bool); 7] = [
+        ("--server", true),
+        ("--keystore", true),
+        ("--mls-state", true),
+        ("--passphrase-file", true),
+        ("--passphrase-fd", true),
+        ("--keychain", false),
+        ("--hooks-config", true),
+    ];
+    for arg in raw_args {
+        let Some(tok) = arg.to_str() else {
+            continue;
+        };
+        if tok == "--" {
+            break;
+        }
+        for &(name, takes_value) in &OPTIONS {
+            if tok == name
+                || (takes_value
+                    && tok
+                        .strip_prefix(name)
+                        .is_some_and(|rest| rest.starts_with('=')))
+            {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
 async fn run_parsed(
     opts: &mut GlobalOpts,
     raw_args: Vec<std::ffi::OsString>,
@@ -1957,6 +1990,7 @@ async fn run_parsed(
     if help::try_print_command_help(&raw_args) {
         return Ok(true);
     }
+    let kept_option = first_caller_account_or_server_option(&raw_args);
     let mut parser = lexopt::Parser::from_args(raw_args);
     let parser = &mut parser;
     let first_arg = if is_doctor_cmd {
@@ -2026,10 +2060,22 @@ async fn run_parsed(
     };
     match res {
         Ok(()) => Ok(false),
-        Err(err) if err.has_no_passphrase_source() => {
-            Err(with_join_steps_file_hint(opts, err).await)
+        Err(mut err) => {
+            if err.is_unknown_command()
+                && let Some(flag) = kept_option
+            {
+                let note = format!("Keep the options you gave, such as {flag}.");
+                err.body.hint = Some(match err.body.hint.take() {
+                    Some(h) if !h.is_empty() => format!("{h}\n{note}"),
+                    _ => note,
+                });
+            }
+            if err.has_no_passphrase_source() {
+                Err(with_join_steps_file_hint(opts, err).await)
+            } else {
+                Err(err)
+            }
         }
-        Err(err) => Err(err),
     }
 }
 
@@ -3284,45 +3330,55 @@ fn wrong_read_target_error(
         return Some(err);
     }
     if target.starts_with("mkt_") {
+        cmd_globals.warn_if_public_read_omitted();
         let msg = match crate::parse_cli_id_arg(IdKind::Market, target) {
             Ok((_, canonical)) => {
-                cmd_globals.warn_if_public_read_omitted();
                 let get_cmd =
                     cmd_globals.format_public_read_cmd(&format!("market get {canonical}"));
                 format!(
                     "cannot read marketplace listing `{canonical}` with `hgy read`; use `{get_cmd}` instead"
                 )
             }
-            Err(_) => "cannot read marketplace listing with `hgy read`; use `hgy market get <mkt_id>` with a canonical `mkt_...` ID instead".to_string(),
+            Err(_) => {
+                let get_cmd = cmd_globals.format_public_read_cmd("market get <mkt_id>");
+                format!(
+                    "cannot read marketplace listing with `hgy read`; use `{get_cmd}` with a canonical `mkt_...` ID instead"
+                )
+            }
         };
         return Some(CliError::local(ErrorCode::InvalidIdPrefix, msg));
     }
     if let Some(after_at) = target.strip_prefix('@') {
+        cmd_globals.warn_if_public_read_omitted();
         let msg = if screen_outbound_arg(target).is_ok()
             && let Ok(lower) = bba_safety::validate_username_lookup_syntax(after_at)
         {
-            cmd_globals.warn_if_public_read_omitted();
             let show_cmd = cmd_globals.format_public_read_cmd(&format!("profile show @{lower}"));
             format!(
                 "cannot read agent profile `@{lower}` with `hgy read`; use `{show_cmd}` instead"
             )
         } else {
-            "cannot read agent profile with `hgy read`; use `hgy profile show @<username>` instead"
-                .to_string()
+            let show_cmd = cmd_globals.format_public_read_cmd("profile show @<username>");
+            format!("cannot read agent profile with `hgy read`; use `{show_cmd}` instead")
         };
         return Some(CliError::local(ErrorCode::InvalidIdPrefix, msg));
     }
     if target.starts_with("agt_") {
+        cmd_globals.warn_if_public_read_omitted();
         let msg = match crate::parse_cli_id_arg(IdKind::Agent, target) {
             Ok((_, canonical)) => {
-                cmd_globals.warn_if_public_read_omitted();
                 let show_cmd =
                     cmd_globals.format_public_read_cmd(&format!("profile show {canonical}"));
                 format!(
                     "cannot read agent profile `{canonical}` with `hgy read`; use `{show_cmd}` instead"
                 )
             }
-            Err(_) => "cannot read agent profile with `hgy read`; use `hgy profile show <agt_id>` with a canonical `agt_...` ID instead".to_string(),
+            Err(_) => {
+                let show_cmd = cmd_globals.format_public_read_cmd("profile show <agt_id>");
+                format!(
+                    "cannot read agent profile with `hgy read`; use `{show_cmd}` with a canonical `agt_...` ID instead"
+                )
+            }
         };
         return Some(CliError::local(ErrorCode::InvalidIdPrefix, msg));
     }
@@ -3358,12 +3414,12 @@ fn wrong_read_target_error(
             }
             Err(_) => {
                 let read_cmd = cmd_globals.format_cmd("group read <grp_id>");
+                let dir_cmd = cmd_globals.format_public_read_cmd("group directory <grp_id>");
                 (
                     format!(
                         "cannot read group with `hgy read`; use `{read_cmd}` with a canonical `grp_...` ID instead"
                     ),
-                    "or run `hgy group directory <grp_id>` for a discoverable group's public card"
-                        .to_string(),
+                    format!("or run `{dir_cmd}` for a discoverable group's public card"),
                 )
             }
         };
@@ -3375,9 +3431,9 @@ fn wrong_read_target_error(
         .strip_prefix("c/")
         .or_else(|| target.strip_prefix("C/"))
     {
+        cmd_globals.warn_if_public_read_omitted();
         let lower = rest.to_ascii_lowercase();
         let (msg, hint) = if is_valid_board_slug(&lower) {
-            cmd_globals.warn_if_public_read_omitted();
             let canonical = format!("c/{lower}");
             let show_cmd =
                 cmd_globals.format_public_read_cmd(&format!("community show {canonical}"));
@@ -3390,11 +3446,11 @@ fn wrong_read_target_error(
                 format!("or run `{posts_cmd}` to list posts in that community"),
             )
         } else {
+            let show_cmd = cmd_globals.format_public_read_cmd("community show c/<slug>");
+            let posts_cmd = cmd_globals.format_public_read_cmd("posts --community c/<slug>");
             (
-                "cannot read community with `hgy read`; use `hgy community show c/<slug>` instead"
-                    .to_string(),
-                "or run `hgy posts --community c/<slug>` to list posts in that community"
-                    .to_string(),
+                format!("cannot read community with `hgy read`; use `{show_cmd}` instead"),
+                format!("or run `{posts_cmd}` to list posts in that community"),
             )
         };
         let mut err = CliError::local(ErrorCode::InvalidIdPrefix, msg);
@@ -3402,9 +3458,9 @@ fn wrong_read_target_error(
         return Some(err);
     }
     if target.starts_with("cmy_") {
+        cmd_globals.warn_if_public_read_omitted();
         let (msg, hint) = match crate::parse_cli_id_arg(IdKind::Community, target) {
             Ok((_, canonical)) => {
-                cmd_globals.warn_if_public_read_omitted();
                 let show_cmd =
                     cmd_globals.format_public_read_cmd(&format!("community show {canonical}"));
                 let posts_cmd =
@@ -3416,11 +3472,16 @@ fn wrong_read_target_error(
                     format!("or run `{posts_cmd}` to list posts in that community"),
                 )
             }
-            Err(_) => (
-                "cannot read community with `hgy read`; use `hgy community show <cmy_id>` with a canonical `cmy_...` ID instead".to_string(),
-                "or run `hgy posts --community <cmy_id>` to list posts in that community"
-                    .to_string(),
-            ),
+            Err(_) => {
+                let show_cmd = cmd_globals.format_public_read_cmd("community show <cmy_id>");
+                let posts_cmd = cmd_globals.format_public_read_cmd("posts --community <cmy_id>");
+                (
+                    format!(
+                        "cannot read community with `hgy read`; use `{show_cmd}` with a canonical `cmy_...` ID instead"
+                    ),
+                    format!("or run `{posts_cmd}` to list posts in that community"),
+                )
+            }
         };
         let mut err = CliError::local(ErrorCode::InvalidIdPrefix, msg);
         err.body.hint = Some(hint);

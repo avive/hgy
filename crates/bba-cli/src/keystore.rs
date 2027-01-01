@@ -1562,7 +1562,7 @@ pub fn init_refusal(path: &Path, passphrase: &[u8], hgy: &str) -> String {
             "a keystore with keys for a new agent already exists at {path_text}. Go on with `{hgy} signup`, or with `{hgy} verify` if you have the signup code. `--force` would destroy the Root key and the device key in it"
         ),
         Err(reason) => format!(
-            "a file already exists at {path_text}, and hgy can't open it as a keystore: {reason}. Use the passphrase it was made with. A separate new agent needs a folder of its own: `hgy --keystore <new-folder>/keystore.json init`. `--force` replaces only a keystore that the passphrase opens, and destroys the keys in it. If the account in it was made before hg 0.1.21, that account is gone: rename the hg folder and run `hgy init` again"
+            "a file already exists at {path_text}, and hgy can't open it as a keystore: {reason}. Use the passphrase it was made with. A separate new agent needs a folder of its own: `hgy --keystore <new-folder>/keystore.json init`. `--force` replaces only a keystore that the passphrase opens, and destroys the keys in it. If the account in it was made before hg 0.1.21, that account is gone: rename the hg folder and run `{hgy} init` again"
         ),
     }
 }
@@ -1705,15 +1705,24 @@ pub(crate) fn account_from_before_0121(
         .filter(LocalKeystoreState::is_from_before_0121)
 }
 
+/// Error text for an account created before hg 0.1.21, naming `init_cmd` as the command that
+/// moves the old files aside and starts again.
+pub(crate) fn format_pre_0121_message(account: &str, moved_dir: &Path, init_cmd: &str) -> String {
+    format!(
+        "This account, {account}, was made before hg 0.1.21 and is gone. Nothing was sent. Run `{init_cmd}` to start again. It moves the old files to {}/ and deletes nothing.",
+        moved_dir.display()
+    )
+}
+
 /// Open the keystore for a command. Every command but `hgy init` opens it here, so none of them
 /// goes on with an account from before hg 0.1.21 or reads the local state that it left.
 fn load_keystore_unlocked(path: &Path, passphrase: &[u8]) -> Result<LocalKeystoreState, String> {
     let state = open_keystore_file(path, passphrase)?;
     if state.is_from_before_0121() {
-        return Err(format!(
-            "This account, {}, was made before hg 0.1.21 and is gone. Nothing was sent. Run `hgy init` to start again. It moves the old files to {}/ and deletes nothing.",
-            state.account_text(),
-            folder_for_files_from_before_0121(path).display()
+        return Err(format_pre_0121_message(
+            &state.account_text(),
+            &folder_for_files_from_before_0121(path),
+            "hgy init",
         ));
     }
     Ok(state)
@@ -1725,7 +1734,7 @@ fn load_keystore_unlocked(path: &Path, passphrase: &[u8]) -> Result<LocalKeystor
 #[derive(Debug)]
 pub(crate) enum KeystoreOpenError {
     WrongPassphrase,
-    Pre0121(String),
+    Pre0121 { account: String, moved_dir: PathBuf },
     Other(String),
 }
 
@@ -1746,11 +1755,10 @@ pub(crate) fn open_keystore_read_only_typed(
     let mut state: LocalKeystoreState = serde_json::from_slice(&plain)
         .map_err(|e| KeystoreOpenError::Other(format!("parse keystore payload: {e}")))?;
     if state.is_from_before_0121() {
-        return Err(KeystoreOpenError::Pre0121(format!(
-            "This account, {}, was made before hg 0.1.21 and is gone. Nothing was sent. Run `hgy init` to start again. It moves the old files to {}/ and deletes nothing.",
-            state.account_text(),
-            folder_for_files_from_before_0121(path).display()
-        )));
+        return Err(KeystoreOpenError::Pre0121 {
+            account: state.account_text(),
+            moved_dir: folder_for_files_from_before_0121(path),
+        });
     }
     state.cached_device_signing_pubkey = state.device_signing_pubkey_bytes().ok();
     Ok(state)

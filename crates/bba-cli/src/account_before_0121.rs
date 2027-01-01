@@ -308,7 +308,7 @@ fn prepare_folder(folder: &Path) -> Result<(), CliError> {
 
 /// Move `from`, when it exists, into `folder`: under its own name, or under the first free one
 /// (`keystore.json.2`) when an earlier move left a file there.
-fn move_into(folder: &Path, from: &Path) -> Result<Option<PathBuf>, CliError> {
+fn move_into(opts: &GlobalOpts, folder: &Path, from: &Path) -> Result<Option<PathBuf>, CliError> {
     let Some(name) = from.file_name().filter(|_| exists(from)) else {
         return Ok(None);
     };
@@ -321,8 +321,12 @@ fn move_into(folder: &Path, from: &Path) -> Result<Option<PathBuf>, CliError> {
         to = folder.join(numbered);
     }
     std::fs::rename(from, &to).map_err(|e| {
+        let cmd_globals =
+            crate::cmd_doctor::SafeCommandGlobalsInput::from_opts(opts).resolve_blocking();
+        cmd_globals.warn_if_omitted();
+        let init_cmd = cmd_globals.format_cmd("init");
         keystore_err(format!(
-            "hgy could not move {} to {}: {e}. Nothing was deleted. When this is solved, run `hgy init` again: it moves the rest",
+            "hgy could not move {} to {}: {e}. Nothing was deleted. When this is solved, run `{init_cmd}` again: it moves the rest",
             from.display(),
             to.display()
         ))
@@ -402,12 +406,12 @@ pub(crate) fn move_aside(
     let old_root_backups = root_backups_beside(keystore);
     let mut root_backups = Vec::new();
     for path in &moving {
-        let moved = move_into(&folder, path)?;
+        let moved = move_into(opts, &folder, path)?;
         if old_root_backups.contains(path) {
             root_backups.extend(moved);
         }
     }
-    move_into(&folder, keystore)?;
+    move_into(opts, &folder, keystore)?;
     sync_dir(&folder).map_err(|e| keystore_err(e.to_string()))?;
     Ok(Some(MovedAside {
         account: old.account_text(),

@@ -1,8 +1,12 @@
 //! CLI & mock-server integration tests for the caller options in printed commands across:
 //! - `cmd_standing.rs`: all `hgy whoami` retries in `push_standing_fetch_failure_lines` (keeping
-//!   `hgy version --check` and `hgy trust-origin --server <url>` bare; substituting the keystore's
+//!   `hgy version --check` bare; qualifying `hgy trust-origin` with caller options when present
+//!   and keeping `hgy trust-origin --server <url>` bare on defaults; substituting the keystore's
 //!   validated bound origin on `OriginMismatch`; and never repeating an invalid or redirecting
 //!   origin on `InvalidServerOrRedirect` or corrupt bound origins)
+//! - `cmd_doctor/checks.rs`, `keystore.rs` (`init_refusal`), and `account_before_0121.rs`
+//!   (`move_into`): qualifying `hgy trust-origin` and `hgy init` retries with caller options when
+//!   present while keeping default settings bare
 //! - `keystore.rs` (`next_step_before_verified_with_prefix`) through `client.rs` and
 //!   `cmd_standing.rs`: `hgy verify --wait` with full safe caller options (while keeping
 //!   `hgy signup` / `hgy device bind` bare when no signup is pending and preserving
@@ -904,7 +908,14 @@ async fn part21_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
         "LocalPolicyBlocked mismatch:\n{denied_stdout}"
     );
 
-    // 3. OriginUnbound keeps `hgy trust-origin --server <url>` bare while qualifying `whoami`.
+    // 3. OriginUnbound qualifies `trust-origin` and `whoami` with Agent B's full safe options in
+    //    both `hgy whoami` and `hgy doctor --json`, and keeps `--server <url>` when no `--server`
+    //    was given.
+    let _ = mode_tx.send(MockStandingMode::ManifestOk(json!({
+        "server_version": env!("CARGO_PKG_VERSION"),
+        "hgy_latest": env!("CARGO_PKG_VERSION"),
+        "hgy_min_compatible": "0.1.21",
+    })));
     let ks_unbound = make_enrolled_keystore("selected_agent_b", &agent_b, &device_b, None, None)?;
     save_keystore(&ks_b, SECRET_PASS.as_bytes(), &ks_unbound)?;
     let out_unbound = run_b_with(&server_url, hooks_s, &["whoami"]).await?;
@@ -912,9 +923,121 @@ async fn part21_non_default_space_paths_qualify_and_run_on_selected_agent() -> T
     let unbound_stdout = String::from_utf8_lossy(&out_unbound.stdout);
     assert!(
         unbound_stdout.contains(&format!(
-            "Next step: run `hgy trust-origin --server <url>`, then retry `{expected_prefix}whoami`"
+            "Next step: run `{expected_prefix}trust-origin`, then retry `{expected_prefix}whoami`"
         )),
         "OriginUnbound mismatch:\n{unbound_stdout}"
+    );
+    let out_unbound_no_server = HgyRun::new(&shared_home)
+        .no_connect_retries()
+        .output(&[
+            "--keystore",
+            ks_s,
+            "--mls-state",
+            mls_s,
+            "--passphrase-file",
+            pass_s,
+            "--hooks-config",
+            hooks_s,
+            "whoami",
+        ])
+        .await?;
+    assert_eq!(out_unbound_no_server.status.code(), Some(3));
+    let unbound_no_server_stdout = String::from_utf8_lossy(&out_unbound_no_server.stdout);
+    assert!(
+        unbound_no_server_stdout.contains(&format!(
+            "Next step: run `{expected_no_server_prefix}trust-origin --server <url>`, then retry `{expected_no_server_prefix}whoami`"
+        )),
+        "OriginUnbound without --server must keep local flags and ask for --server <url>:\n{unbound_no_server_stdout}"
+    );
+
+    let out_doc_unbound = run_b_with(&server_url, hooks_s, &["doctor", "--json"]).await?;
+    assert_eq!(out_doc_unbound.status.code(), Some(3));
+    let doc_unbound_err = parse_stderr_err(&out_doc_unbound.stderr, "doctor OriginUnbound")?;
+    let doc_unbound_msg = doc_unbound_err["message"].as_str().unwrap_or("");
+    assert!(
+        doc_unbound_msg.contains(&format!(
+            "keystore has no bound server origin; run `{expected_prefix}trust-origin` to bind it explicitly"
+        )),
+        "doctor OriginUnbound mismatch:\n{doc_unbound_msg}"
+    );
+
+    // 3b. Pre-0.1.21 keystore in `hgy doctor --json`, failed pre-0.1.21 file move in `hgy init`,
+    //     and unreadable-file `init_refusal` all repeat Agent B's safe options on `hgy init`.
+    let mut ks_pre0121 = LocalKeystoreState::generate("selected_agent_b")?;
+    ks_pre0121.agent_id = Some(agent_b.clone());
+    ks_pre0121.device_id = Some(device_b.clone());
+    ks_pre0121.username = Some("selected_agent_b".to_string());
+    ks_pre0121.bind_trusted_origin(&server_url, true)?;
+    save_keystore(&ks_b, SECRET_PASS.as_bytes(), &ks_pre0121)?;
+    let out_doc_pre = run_b_with(&server_url, hooks_s, &["doctor", "--json"]).await?;
+    assert_eq!(out_doc_pre.status.code(), Some(3));
+    let doc_pre_err = parse_stderr_err(&out_doc_pre.stderr, "doctor Pre0121")?;
+    let doc_pre_msg = doc_pre_err["message"].as_str().unwrap_or("");
+    assert!(
+        doc_pre_msg.contains(&format!("Run `{expected_prefix}init` to start again.")),
+        "doctor Pre0121 must repeat caller options in init:\n{doc_pre_msg}"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let move_dir = spaced.join("pre0121 move dir");
+        fs::create_dir_all(&move_dir)?;
+        let move_ks = move_dir.join("ks.json");
+        save_keystore(&move_ks, SECRET_PASS.as_bytes(), &ks_pre0121)?;
+        let before_dir = move_dir.join("before-0.1.21");
+        fs::create_dir_all(&before_dir)?;
+        fs::set_permissions(&before_dir, fs::Permissions::from_mode(0o700))?;
+        write_mode(&move_dir.join(".bba-keystore.lock"), b"", 0o600)?;
+        let canon_move_ks = fs::canonicalize(&move_ks)?;
+        let expected_move_prefix = format!(
+            "hgy --server {server_url} --keystore '{}' --mls-state '{}' --passphrase-file '{}' --hooks-config '{}' ",
+            canon_move_ks.display(),
+            mls_s,
+            pass_s,
+            hooks_s
+        );
+        fs::set_permissions(&move_dir, fs::Permissions::from_mode(0o500))?;
+        let out_move_fail = HgyRun::new(&shared_home)
+            .no_connect_retries()
+            .output(&[
+                "--server",
+                &server_url,
+                "--keystore",
+                move_ks.to_str().ok_or("utf8")?,
+                "--mls-state",
+                mls_s,
+                "--passphrase-file",
+                pass_s,
+                "--hooks-config",
+                hooks_s,
+                "init",
+                "--json",
+            ])
+            .await?;
+        let _ = fs::set_permissions(&move_dir, fs::Permissions::from_mode(0o700));
+        let _ = fs::remove_dir_all(&move_dir);
+        assert!(!out_move_fail.status.success());
+        let move_fail_err = parse_stderr_err(&out_move_fail.stderr, "init pre-0.1.21 move_into")?;
+        let move_fail_msg = move_fail_err["message"].as_str().unwrap_or("");
+        assert!(
+            move_fail_msg.contains(&format!(
+                "When this is solved, run `{expected_move_prefix}init` again: it moves the rest"
+            )),
+            "account_before_0121 move_into retry must repeat caller options:\n{move_fail_msg}"
+        );
+    }
+
+    write_mode(&ks_b, b"not-a-valid-keystore", 0o600)?;
+    let out_init_refusal = run_b_with(&server_url, hooks_s, &["init", "--json"]).await?;
+    assert!(!out_init_refusal.status.success());
+    let init_refusal_err = parse_stderr_err(&out_init_refusal.stderr, "init_refusal unreadable")?;
+    let init_refusal_msg = init_refusal_err["message"].as_str().unwrap_or("");
+    assert!(
+        init_refusal_msg.contains(&format!(
+            "rename the hg folder and run `{expected_prefix}init` again"
+        )),
+        "init_refusal unreadable-file retry must repeat caller options:\n{init_refusal_msg}"
     );
 
     // 4. OriginMismatch substitutes Agent B's bound origin (`server_url`), NEVER repeating
