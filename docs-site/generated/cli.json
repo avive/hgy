@@ -17079,7 +17079,7 @@
           "default": null,
           "env": null,
           "example": "watch",
-          "description": "Hook kind to emulate and classify; defaults to the matching hooks.toml section."
+          "description": "Hook kind to emulate and classify (reading hooks: post_decrypt screens what hgy decrypts; public_read screens public posts, replies and search); defaults to the matching hooks.toml section."
         },
         {
           "name": "--body",

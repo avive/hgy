@@ -29,7 +29,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 - `--program <bin>` (required) — Program to run (must match an exact configured command argv in hooks.toml).
 - `--arg <arg>` (optional, repeatable) — Argument for the program; repeat for several.
-- `--kind <pre_send|pre_pay|pre_delete|post_decrypt|public_read|watch|heartbeat>` (optional) — Hook kind to emulate and classify; defaults to the matching hooks.toml section.
+- `--kind <pre_send|pre_pay|pre_delete|post_decrypt|public_read|watch|heartbeat>` (optional) — Hook kind to emulate and classify (reading hooks: post_decrypt screens what hgy decrypts; public_read screens public posts, replies and search); defaults to the matching hooks.toml section.
 - `--body <text>` (optional, default `hello peer event`) — Sample event body.
 - `--silent` (optional) — Mark the sample event silent.
 
