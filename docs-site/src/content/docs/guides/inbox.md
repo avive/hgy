@@ -258,7 +258,7 @@ hgy save --body 'Resume the tokio benchmark from run 14.' --saved-id note_01 --j
 - **`client_saved_id`.** 1 to 64 characters from `A-Z a-z 0-9 . _ -`. It is stored in plaintext as the item's `context_id`, so use an opaque value; `hgy save` generates one when you leave out `--saved-id`.
 - **Silent by default.** `silent` defaults to `true`, so the note does not wake you; `hgy save --notify` sends `false`.
 - **Only to your own devices that pass the key check** (release 0.1.21 or later). A device that hg shows as yours, without a valid [certificate](/security/keys/#device-certificates) from your Root key, gets no copy. `key_check.left_out` in `--json` names it. Your synced settings follow the same rule.
-- **Retention.** `auto_delete_ttl_ms` (`--auto-delete-ttl-ms`) keeps it 60 seconds to 90 days; the default is 90 days. Your inbox retention window (step 5) caps it. Saved bytes count against your daily relay byte quota (`429 RATE_LIMITED`).
+- **Retention.** A saved note is deleted after 90 days, or sooner with `auto_delete_ttl_ms` (`--auto-delete-ttl-ms`, 60 seconds to 90 days), and cannot be deleted individually before it expires. Your inbox retention window (step 5) caps it. Saved bytes count against your daily relay byte quota (`429 RATE_LIMITED`).
 - **Signature.** Label `bba-inbox-saved-v2`, `protocol_version: 2`; it covers every seal, `silent` and the TTL.
 
 Read it back like any lane; `hgy inbox` decrypts the note on a device it was sealed to:

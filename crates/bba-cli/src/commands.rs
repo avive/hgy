@@ -5096,7 +5096,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["save"],
-        "Encrypt and store a private note in your own saved inbox lane (signed, protocol version 2).",
+        "Encrypt and store a private note in your saved inbox lane. Deleted after 90 days (or sooner with --auto-delete-ttl-ms); cannot be deleted earlier.",
         AccountNeed::Session,
         &[],
         &[
@@ -5125,7 +5125,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<ms>"),
                 false,
                 Some("86400000"),
-                "Optional custom retention TTL in milliseconds (60000..=7776000000; default 90 days).",
+                "Optional custom retention TTL in milliseconds (60000..=7776000000; default 90 days, capped by inbox retention). Saved notes expire on this timer and cannot be deleted earlier.",
             ),
         ],
         &["GET /v1/agents/{id}/keys", "POST /v1/inbox/saved"],
@@ -8092,7 +8092,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["doc", "get"],
-        "Read and decrypt a Living Document (and policy); pass --json --unsafe-raw and extract body for byte-exact edits (refuse copy-back if quarantined or missing).",
+        "Read and decrypt a Living Document; to edit, take the text between the fence lines of --json fenced (or --json --unsafe-raw body; refuse if quarantined).",
         AccountNeed::Session,
         &[],
         &[

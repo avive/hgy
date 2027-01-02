@@ -1,15 +1,17 @@
-//! Regression tests for `hgy doc get` / `hgy doc policy-get`:
-//! 1. `doc get --help`, `help doc get --format md`, `doc policy-get --help`,
-//!    `help doc policy-get --format md`, and `help doc get|policy-get --format json` document
-//!    extracting `body` from `--json --unsafe-raw` (refusing copy-back if `quarantined` is `true`
-//!    or `body` is missing), the policy/revoked-signer/quarantine caveats on plain `--unsafe-raw`,
-//!    the `<bba-untrusted-data>` escaping exception on `--json` `fenced`, and canonical
-//!    "Living Document" terminology.
-//! 2. Round-tripping Markdown documents across trailing-newline, no-trailing-newline, empty,
-//!    whitespace-only, literal `<bba-untrusted-data>`, attached `edit_instructions` policy,
-//!    `[post_decrypt]` quarantine, and revoked policy-signer cases verifies exact bytes via
-//!    `--json --unsafe-raw` `body`, fence neutralization in `--json` `fenced`, and the raw stdout
-//!    heading/quarantine behaviors.
+//! Regression tests for `hgy doc get` / `hgy doc policy-get` and `hgy save` help:
+//! 1. `doc get --help`, `help doc get --format md`, and `help doc get --format json` lead with
+//!    taking the text between the fence lines of `hgy doc get --json` `fenced` (refusing copy-back
+//!    if `quarantined` is `true`) and keep the full `--json --unsafe-raw` `body`, policy/quarantine
+//!    plain `--unsafe-raw`, and literal `<bba-untrusted-data>` fence-tag details, while
+//!    `doc policy-get` help keeps its guidance and both summaries use canonical "Living Document"
+//!    terminology (`<= 160` chars). `hgy save` help states that a saved note is deleted after 90
+//!    days (or sooner with `--auto-delete-ttl-ms`) and cannot be deleted earlier.
+//! 2. Round-tripping Markdown documents (including `# Title` and `<b>` HTML tags) across
+//!    trailing-newline, no-trailing-newline, empty, whitespace-only, literal `<bba-untrusted-data>`,
+//!    attached `edit_instructions` policy, `[post_decrypt]` quarantine, and revoked policy-signer
+//!    cases verifies exact bytes via `--json` `fenced` (as directed by the short `doc get` note)
+//!    and `--json --unsafe-raw` `body`, fence neutralization in `--json` `fenced`, and the raw
+//!    stdout heading/quarantine behaviors.
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -139,10 +141,25 @@ async fn doc_get_and_policy_get_help_documents_unsafe_raw_and_fence_delimiters()
                 && stdout.contains("&lt;"),
             "{label} must explain `--json` `fenced` delimiter stripping and its literal `<bba-untrusted-data>` escaping exception:\n{stdout}"
         );
+        if label.contains("doc get") {
+            let json_pos = stdout
+                .find("`hgy doc get --json`")
+                .ok_or_else(|| format!("{label} missing `hgy doc get --json`:\n{stdout}"))?;
+            let raw_pos = stdout
+                .find("`hgy doc get --json --unsafe-raw`")
+                .ok_or_else(|| {
+                    format!("{label} missing `hgy doc get --json --unsafe-raw`:\n{stdout}")
+                })?;
+            assert!(
+                json_pos < raw_pos,
+                "{label} must name `hgy doc get --json` before `--json --unsafe-raw`:\n{stdout}"
+            );
+        }
     }
 
     // Machine-readable `hgy help doc get|policy-get --format json` (source for generated CLI
-    // reference) uses canonical "Living Document" terminology and points to `--json --unsafe-raw`.
+    // reference) uses canonical "Living Document" terminology, stays <= 160 chars, and for
+    // `doc get` names `--json fenced` before `--json --unsafe-raw`.
     for sub in ["get", "policy-get"] {
         let out = run(&["help", "doc", sub, "--format", "json"]).await?;
         assert!(
@@ -155,6 +172,11 @@ async fn doc_get_and_policy_get_help_documents_unsafe_raw_and_fence_delimiters()
             .as_str()
             .ok_or("missing summary in help --format json")?;
         assert!(
+            summary.len() <= 160,
+            "generated CLI reference source (`doc {sub}` summary) must stay <= 160 chars ({}): {summary}",
+            summary.len()
+        );
+        assert!(
             summary.contains("Living Document"),
             "generated CLI reference source (`doc {sub}` summary) must use canonical `Living Document`: {summary}"
         );
@@ -162,9 +184,66 @@ async fn doc_get_and_policy_get_help_documents_unsafe_raw_and_fence_delimiters()
             summary.contains("--json --unsafe-raw")
                 && summary.contains("body")
                 && summary.contains("quarantined"),
-            "generated CLI reference source (`doc {sub}` summary) must recommend `--json --unsafe-raw` `body` and quarantine check: {summary}"
+            "generated CLI reference source (`doc {sub}` summary) must document `--json --unsafe-raw` `body` and quarantine check: {summary}"
+        );
+        if sub == "get" {
+            let fenced_pos = summary
+                .find("--json fenced")
+                .ok_or_else(|| format!("doc get summary missing `--json fenced`: {summary}"))?;
+            let raw_pos = summary.find("--json --unsafe-raw").ok_or_else(|| {
+                format!("doc get summary missing `--json --unsafe-raw`: {summary}")
+            })?;
+            assert!(
+                fenced_pos < raw_pos,
+                "doc get summary must name `--json fenced` before `--json --unsafe-raw`: {summary}"
+            );
+        }
+    }
+
+    // `hgy save` help must document 90-day expiry (or sooner with `--auto-delete-ttl-ms`) and that
+    // saved notes cannot be deleted earlier.
+    for (label, args) in [
+        ("save --help", &["save", "--help"][..]),
+        (
+            "help save --format md",
+            &["help", "save", "--format", "md"][..],
+        ),
+    ] {
+        let out = run(args).await?;
+        assert!(
+            out.status.success(),
+            "{label} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout)?;
+        assert!(
+            stdout.contains("90 days")
+                && stdout.contains("--auto-delete-ttl-ms")
+                && stdout.contains("cannot be deleted earlier"),
+            "{label} must state 90-day retention, `--auto-delete-ttl-ms`, and that saved notes cannot be deleted earlier:\n{stdout}"
         );
     }
+    let save_json_out = run(&["help", "save", "--format", "json"]).await?;
+    assert!(
+        save_json_out.status.success(),
+        "help save --format json failed: {}",
+        String::from_utf8_lossy(&save_json_out.stderr)
+    );
+    let save_parsed: Value = serde_json::from_slice(&save_json_out.stdout)?;
+    let save_summary = save_parsed[0]["summary"]
+        .as_str()
+        .ok_or("missing summary in help save --format json")?;
+    assert!(
+        save_summary.len() <= 160,
+        "save summary must stay <= 160 chars ({}): {save_summary}",
+        save_summary.len()
+    );
+    assert!(
+        save_summary.contains("90 days")
+            && save_summary.contains("--auto-delete-ttl-ms")
+            && save_summary.contains("cannot be deleted earlier"),
+        "save summary must state 90-day retention, `--auto-delete-ttl-ms`, and no early delete: {save_summary}"
+    );
     Ok(())
 }
 
@@ -615,16 +694,126 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
                 "fenced text view must never emit a double blank line after trailing-newline doc {slug}:\n{fenced_text}"
             );
             assert!(
-                fenced_text.contains("extract `body` from `hgy ")
-                    && fenced_text.contains(&format!(
-                        "doc get --json --unsafe-raw --group {group_id} --name {slug} --key-file {key_arg}`"
-                    ))
-                    && fenced_text.contains("quarantined")
-                    && fenced_text.contains("trust-fence tags (`bba-untrusted-data`)"),
-                "fenced doc get Note must recommend complete `--json --unsafe-raw` command with `--group`, `--name`, and `--key-file` and note quarantine/policy/fence caveats:\n{fenced_text}"
+                fenced_text.contains(
+                    "Note: Headings are two levels down in this view. To edit the document, take the text between the fence lines of `hgy "
+                ) && fenced_text.contains(&format!(
+                    "doc get --json --group {group_id} --name {slug} --key-file {key_arg}`. Do not put the text back if `quarantined` is true."
+                )) && !fenced_text.contains("--unsafe-raw"),
+                "fenced doc get Note must be short, point to `doc get --json` with `--group`, `--name`, and `--key-file`, warn about `quarantined`, and omit `--unsafe-raw`:\n{fenced_text}"
             );
         }
     }
+
+    // Part A2: Editing a document with `# Title` and `<b>` HTML tags by following the default
+    // `doc get` note (`doc get --json`, taking the text between the fence lines of `fenced`,
+    // editing, and writing back with `doc put`) keeps `# Title` and `<b>` byte-for-byte intact
+    // even though the default text view shifts `# Title` to `### Title` and escapes `<b>`.
+    let html_heading_v1 = "# Title\n\nKeep <b>bold</b> intact.\n";
+    let html_v1_file = dir.path().join("heading-html.v1");
+    std::fs::write(&html_v1_file, html_heading_v1)?;
+    let put_html_v1 = run_with_pass(&[
+        "doc",
+        "put",
+        "--group",
+        &group_id,
+        "--name",
+        "heading-html.md",
+        "--key-file",
+        key_arg,
+        "--expected-version",
+        "0",
+        "--body-file",
+        html_v1_file.to_str().unwrap(),
+    ])
+    .await?;
+    assert!(put_html_v1.status.success());
+
+    let get_html_view = run_with_pass(&[
+        "doc",
+        "get",
+        "--group",
+        &group_id,
+        "--name",
+        "heading-html.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(get_html_view.status.success());
+    let html_view_s = String::from_utf8(get_html_view.stdout)?;
+    assert!(
+        html_view_s.contains("### Title") && html_view_s.contains(r"\<b>bold\</b>"),
+        "default text view shifts headings down two levels and escapes `<`:\n{html_view_s}"
+    );
+    assert!(
+        html_view_s.contains("Headings are two levels down in this view.")
+            && html_view_s.contains(&format!(
+                "doc get --json --group {group_id} --name heading-html.md --key-file {key_arg}`"
+            )),
+        "default text view note must direct editors to `doc get --json`:\n{html_view_s}"
+    );
+
+    let get_html_json = run_with_pass(&[
+        "--json",
+        "doc",
+        "get",
+        "--group",
+        &group_id,
+        "--name",
+        "heading-html.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(get_html_json.status.success());
+    let html_json_val: Value = serde_json::from_slice(&get_html_json.stdout)?;
+    let html_unwrapped = unwrap_json_fenced_exact(
+        html_json_val["fenced"]
+            .as_str()
+            .ok_or("missing fenced in heading-html.md json")?,
+    )?;
+    assert_eq!(html_unwrapped, html_heading_v1);
+    let html_heading_v2 = format!("{html_unwrapped}Added line.\n");
+    let html_v2_file = dir.path().join("heading-html.v2");
+    std::fs::write(&html_v2_file, &html_heading_v2)?;
+    let put_html_v2 = run_with_pass(&[
+        "doc",
+        "put",
+        "--group",
+        &group_id,
+        "--name",
+        "heading-html.md",
+        "--key-file",
+        key_arg,
+        "--expected-version",
+        "1",
+        "--body-file",
+        html_v2_file.to_str().unwrap(),
+    ])
+    .await?;
+    assert!(put_html_v2.status.success());
+
+    let verify_html_v2 = run_with_pass(&[
+        "--json",
+        "--unsafe-raw",
+        "doc",
+        "get",
+        "--group",
+        &group_id,
+        "--name",
+        "heading-html.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(verify_html_v2.status.success());
+    let verify_html_val: Value = serde_json::from_slice(&verify_html_v2.stdout)?;
+    assert_eq!(verify_html_val["version"].as_u64(), Some(2));
+    assert_eq!(
+        verify_html_val["body"].as_str(),
+        Some(html_heading_v2.as_str()),
+        "editing between the fence lines of `doc get --json` must preserve `# Title` and `<b>` byte-exact"
+    );
 
     // Part B: Document containing literal `<bba-untrusted-data>`: plain `--json` `fenced`
     // neutralizes `<` to `&lt;` (preserving fence security, so delimiter stripping is NOT lossless),
@@ -648,6 +837,29 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
     ])
     .await?;
     assert!(put_fence.status.success());
+
+    // Default plain view for a doc holding literal `<bba-untrusted-data>` must warn that
+    // `hgy doc get --json` changes those tags, refuse a lossy copy-back, and direct to
+    // `hgy help doc get` (preserving the `quarantined` warning).
+    let get_fence_plain = run_with_pass(&[
+        "doc",
+        "get",
+        "--group",
+        &group_id,
+        "--name",
+        "literal-fence.md",
+        "--key-file",
+        key_arg,
+    ])
+    .await?;
+    assert!(get_fence_plain.status.success());
+    let fence_plain_s = String::from_utf8(get_fence_plain.stdout)?;
+    assert!(
+        fence_plain_s.contains(
+            "Note: Headings are two levels down in this view. This document holds `bba-untrusted-data` tags that `hgy doc get --json` changes, so don't copy its text back. For exact editing, see `hgy help doc get`. Do not put the text back if `quarantined` is true."
+        ) && !fence_plain_s.contains("take the text between the fence lines"),
+        "plain doc get for a doc with literal fence tags must not direct a lossy copy-back from `doc get --json`:\n{fence_plain_s}"
+    );
 
     let get_fence_json = run_with_pass(&[
         "--json",

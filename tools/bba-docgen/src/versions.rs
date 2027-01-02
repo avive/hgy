@@ -569,6 +569,18 @@ pub const CHANGED: &[Change] = &[
         line: "Help text now names the locked paid message and the paid ask that it opens for free, and says that later messages are free until you end the DM, or until it has been quiet for 90 days.",
     },
     Change {
+        item: Item::Command("doc get"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "The note after default text output now states that headings are two levels down in this view and points editors to the text between the fence lines of `hgy doc get --json` (keeping your flags, and not putting the text back if `quarantined` is true); when a document itself holds literal `bba-untrusted-data` tags that `doc get --json` escapes, the note warns not to copy it back and directs to `hgy help doc get`, where the `--unsafe-raw` details live.",
+    },
+    Change {
+        item: Item::Command("save"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Help text now states that a saved note is deleted after 90 days (or sooner with `--auto-delete-ttl-ms`) and cannot be deleted earlier.",
+    },
+    Change {
         item: Item::Command("market post"),
         version: "0.1.34",
         release: "0.1.34",

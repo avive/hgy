@@ -1106,13 +1106,13 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
     );
     assert!(
         doc_lines.iter().any(|l| {
-            l.contains("to edit byte-exact, extract `body` from `hgy ")
-                && l.contains(&format!(
-                    "doc get --json --unsafe-raw --group {chn_a_s} --name plan.md`"
-                ))
-                && l.contains("shifts headings two levels down")
+            l.contains(
+                "Note: Headings are two levels down in this view. To edit the document, take the text between the fence lines of `hgy ",
+            ) && l.contains(&format!(
+                "doc get --json --group {chn_a_s} --name plan.md`. Do not put the text back if `quarantined` is true."
+            )) && !l.contains("--unsafe-raw")
         }),
-        "doc get text view must point editors to complete --json --unsafe-raw command:\n{doc_plain_s}"
+        "doc get text view must point editors to complete `doc get --json` command:\n{doc_plain_s}"
     );
 
     let bob_pol_ok = run_hgy(

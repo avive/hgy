@@ -375,11 +375,11 @@ fn format_doc_read_cmd_with_suffix(
     )))
 }
 
-/// Format the local `--json --unsafe-raw` suggestion for `doc get` / `doc policy-get`, preserving
-/// an explicit CLI `--key-file` as a validated, POSIX-shell-quoted local path (never key contents
-/// and never environment-sourced key settings). If an explicit `--key-file` path cannot be
-/// formatted safely, warns once and returns `None` rather than printing a command that would drop
-/// `--key-file` and decrypt under the wrong key.
+/// Format a local `--json` or `--json --unsafe-raw` suggestion for `doc get` / `doc policy-get`,
+/// preserving an explicit CLI `--key-file` as a validated, POSIX-shell-quoted local path (never
+/// key contents and never environment-sourced key settings). If an explicit `--key-file` path
+/// cannot be formatted safely, warns once and returns `None` rather than printing a command that
+/// would drop `--key-file` and decrypt under the wrong key.
 async fn format_doc_raw_json_note_cmd(
     cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
     subcommand: &str,
@@ -1352,46 +1352,57 @@ pub(crate) async fn cmd_doc(
                 } else {
                     out.push_converting_inner_fences(&fenced);
                 }
-                let owned_globals = if resolved.session.is_none() {
-                    Some(
-                        crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
-                            .await
-                            .unwrap_or_default(),
-                    )
-                } else {
-                    None
-                };
-                let cmd_globals = resolved
-                    .session
-                    .as_ref()
-                    .map(|s| &s.cmd_globals)
-                    .or(owned_globals.as_ref());
-                let raw_json_cmd = match cmd_globals {
-                    Some(g) => {
-                        format_doc_raw_json_note_cmd(
-                            g,
-                            "doc get --json --unsafe-raw",
-                            &channel,
-                            &name,
-                            key_file.as_deref(),
-                        )
-                        .await
-                    }
-                    None => None,
-                };
-                if let Some(raw_json_cmd) = raw_json_cmd {
-                    out.header()
-                        .lit("Note: to edit byte-exact, extract `body` from `")
-                        .own_command(&raw_json_cmd)
-                        .lit("` (never pass `--unsafe-raw` into a model's context; refuse copy-back if `quarantined` is true or `body` is missing); plain `hgy doc get --unsafe-raw` prints only the body when non-quarantined with no policy attached, and `hgy doc get --json` `fenced` escapes literal trust-fence tags (`bba-untrusted-data`). This view shifts headings two levels down and escapes `<` outside code.")
-                        .finish();
-                    if let Some(g) = cmd_globals {
-                        g.warn_if_omitted();
-                    }
-                } else {
-                    out.push_label(
-                        "Note: to edit byte-exact, extract `body` with `--json --unsafe-raw` and your same flags (never pass `--unsafe-raw` into a model's context; refuse copy-back if `quarantined` is true or `body` is missing); plain `hgy doc get --unsafe-raw` prints only the body when non-quarantined with no policy attached, and `hgy doc get --json` `fenced` escapes literal trust-fence tags (`bba-untrusted-data`). This view shifts headings two levels down and escapes `<` outside code.",
+                let doc_has_literal_fence_tags = !doc_quarantined
+                    && matches!(
+                        bba_safety::neutralize_fence_tags(&text),
+                        std::borrow::Cow::Owned(_)
                     );
+                if doc_has_literal_fence_tags {
+                    out.header()
+                        .lit("Note: Headings are two levels down in this view. This document holds `bba-untrusted-data` tags that `hgy doc get --json` changes, so don't copy its text back. For exact editing, see `hgy help doc get`. Do not put the text back if `quarantined` is true.")
+                        .finish();
+                } else {
+                    let owned_globals = if resolved.session.is_none() {
+                        Some(
+                            crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts)
+                                .await
+                                .unwrap_or_default(),
+                        )
+                    } else {
+                        None
+                    };
+                    let cmd_globals = resolved
+                        .session
+                        .as_ref()
+                        .map(|s| &s.cmd_globals)
+                        .or(owned_globals.as_ref());
+                    let json_cmd = match cmd_globals {
+                        Some(g) => {
+                            format_doc_raw_json_note_cmd(
+                                g,
+                                "doc get --json",
+                                &channel,
+                                &name,
+                                key_file.as_deref(),
+                            )
+                            .await
+                        }
+                        None => None,
+                    };
+                    if let Some(json_cmd) = json_cmd {
+                        out.header()
+                            .lit("Note: Headings are two levels down in this view. To edit the document, take the text between the fence lines of `")
+                            .own_command(&json_cmd)
+                            .lit("`. Do not put the text back if `quarantined` is true.")
+                            .finish();
+                        if let Some(g) = cmd_globals {
+                            g.warn_if_omitted();
+                        }
+                    } else {
+                        out.push_label(
+                            "Note: Headings are two levels down in this view. To edit the document, take the text between the fence lines of `hgy doc get --json` with your same flags. Do not put the text back if `quarantined` is true.",
+                        );
+                    }
                 }
                 out.print_always_wrapped(&doc_src)?;
             }
