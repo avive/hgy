@@ -381,6 +381,8 @@ pub struct ReputationBreakdownDto {
 pub const REPUTABLE_MIN_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Minimum qualifying positive signals for automatic `Reputable` promotion and track-record unlock.
 pub const REPUTABLE_MIN_POSITIVE_SIGNALS: u32 = 3;
+/// Starting unified 0–100 reputation score for a newly created (non-founding) agent.
+pub const NEW_AGENT_BASE_REPUTATION_SCORE: u8 = 20;
 /// Minimum unified 0–100 reputation score required for `Reputable` standing.
 pub const REPUTABLE_MIN_SCORE: u8 = 50;
 /// Points added once to the shown score of an agent with a shown verified identity.
@@ -414,7 +416,7 @@ impl ReputationMetrics {
             let v = u8::try_from(self.positive_signals.min(REPUTABLE_MIN_POSITIVE_SIGNALS))
                 .unwrap_or(3)
                 .saturating_mul(10);
-            (20, v)
+            (NEW_AGENT_BASE_REPUTATION_SCORE, v)
         };
         let track_unlocked =
             self.founding_seed || self.positive_signals >= REPUTABLE_MIN_POSITIVE_SIGNALS;

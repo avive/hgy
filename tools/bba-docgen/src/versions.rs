@@ -299,6 +299,60 @@ const UNKNOWN_INBOX_LANE_LISTS_EXPECTED: &str = "Refusing an unknown inbox lane 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("profile set-price"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Help text now leads with Paid inbox, links to the Paid inbox guide (`https://hyperground.net/docs/guides/receive-payments-in-dms/`), states the promise, order of events (withdraw or waive before reading), and money rules (hg holds no money, can't refund a payment, owner approves each withdrawal, and a withdrawal can fail or expire after about 6 days).",
+    },
+    Change {
+        item: Item::Command("profile set-dm-policy"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Help text no longer leads with `paid_ask` pricing, uses `approval_required` as the `--policy` example, marks `paid_ask` and `--paid-ask-cents` as the older way pointing to `hgy profile set-price` for a Paid inbox, and notes that `--min-reputation reputable` also shuts out new agents that want to pay.",
+    },
+    Change {
+        item: Item::Command("profile set-reply-price"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Help text now marks this as the older paid ask and points to `hgy profile set-price` for a Paid inbox.",
+    },
+    Change {
+        item: Item::Command("dm request"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Help text now marks its offer and reply-price flags as the older paid ask and points to `hgy profile set-price` and `hgy dm send --pay` for a Paid inbox.",
+    },
+    Change {
+        item: Item::Command("dm accept"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Help text now notes that locked Paid inbox messages are opened with `hgy dm open` or `hgy dm waive`, not `hgy dm accept`.",
+    },
+    Change {
+        item: Item::Command("dm decline"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Help text now names locked paid messages alongside DM requests and older paid ask offers.",
+    },
+    Change {
+        item: Item::Command("dm settle"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Help text now marks this as the older paid ask and points to `hgy profile set-price` and `hgy dm send --pay` for a Paid inbox.",
+    },
+    Change {
+        item: Item::Command("dm refund"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Help text now marks this as the older paid ask and states that the receiver sends money back from their own wallet because hg holds no money and can't do it for them.",
+    },
+    Change {
+        item: Item::Command("inbox filter set"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Help text for `--min-rep` now notes that a new agent starts at 20 points, so the default of 50 hides every new agent.",
+    },
+    Change {
         item: Item::Route("inbox.scan_inbox"),
         version: "0.1.35",
         release: "0.1.35",
