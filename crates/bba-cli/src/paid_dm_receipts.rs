@@ -461,8 +461,10 @@ impl PersonalPaidMessagesStateV1 {
                             ),
                         )
                         .with_hint(format!(
-                            "One payment opens at most one DM. To open {} without a separate payment, run `hgy {globals_prefix}dm waive {}`.",
-                            incoming.dm_id, incoming.dm_id
+                            "One payment opens at most one DM. To open {} without a separate payment, run `hgy {globals_prefix}dm waive {}`. {}",
+                            incoming.dm_id,
+                            incoming.dm_id,
+                            crate::cmd_dm_open::DM_WAIVE_FREE_CONSEQUENCE
                         )));
                     }
                 }

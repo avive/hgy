@@ -7227,7 +7227,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["dm", "waive"],
-        "Waive the fee of a paid ask offer sent to you and open the DM now.",
+        "Open a locked paid message for free. Future messages are free until the conversation has been quiet for 90 days. Muting hides messages but doesn't stop them.",
         AccountNeed::Session,
         &[ArgSpec {
             name: "<dm_id>",

@@ -197,13 +197,19 @@ fn paid_messages_slot_enforces_closed_set_uniqueness_and_whole_receipt_eviction(
         "must name waive hint for extra DM: {combined}"
     );
 
-    // Reusing the same payment nonce on a different DM is refused.
+    // Reusing the same payment nonce on a different DM is refused and warns of the free-waive consequence.
     let dup_payment = vec![msg(&dm3, 1, 10_000_000)];
     let err = state
         .record_receipt(RECEIPT_TX_23, &dup_payment, 4_000)
         .expect_err("reused payment nonce must fail");
     assert_eq!(err.body.code, ErrorCode::Conflict);
     assert!(err.body.message.contains(&dm1));
+    let dup_hint = err.body.hint.as_deref().unwrap_or_default();
+    assert!(
+        dup_hint.contains(&format!("hgy dm waive {dm3}"))
+            && dup_hint.contains("Future messages are free until the conversation has been quiet for 90 days. Muting hides messages but doesn't stop them."),
+        "duplicate payment hint must state free-waive consequence: {dup_hint}"
+    );
 
     // Whole-receipt eviction past 300 messages: 30 receipts x 10 messages = 300, then adding one
     // 2-message receipt evicts the ENTIRE oldest 10-message receipt (leaving 292 messages, NEVER
@@ -1230,6 +1236,57 @@ async fn dm_open_single_batch_paid_receipt_reuse_partial_waive_and_fail_closed_s
     assert!(
         keys_err.contains("SERVICE_UNAVAILABLE"),
         "expected SERVICE_UNAVAILABLE error on keys 503: {keys_err}"
+    );
+
+    // 7b. Opening the expired DM (`800_099`) refuses without leaking text and warns that opening
+    //     for free with `dm waive` lets the sender write for free until 90 quiet days (and that
+    //     muting hides messages without stopping them); `hgy dm waive --help` states the same.
+    let _ = ctrl_tx.send(ServerCtrl::SetFailSenderKeys(false));
+    let dm_expired = format_typed_id(IdKind::Dm, 800_099);
+    let out = run_hgy(
+        &home,
+        &server_url,
+        &ks_path,
+        &mls_path,
+        &pass_file,
+        Some(&hooks_cfg_path),
+        &["dm", "open", &dm_expired],
+    )
+    .await?;
+    assert!(!out.status.success(), "expired DM open must refuse");
+    let exp_out = String::from_utf8_lossy(&out.stdout);
+    let exp_err = String::from_utf8_lossy(&out.stderr);
+    assert!(!exp_out.contains("EXPIRED_SECRET_99"));
+    assert!(!exp_err.contains("EXPIRED_SECRET_99"));
+    let expected_exp_decline = format!(
+        "hgy --server {server_url} --passphrase-file {} dm decline {dm_expired}",
+        pass_file.display()
+    );
+    let expected_exp_waive = format!(
+        "hgy --server {server_url} --passphrase-file {} dm waive {dm_expired}",
+        pass_file.display()
+    );
+    assert!(
+        exp_err.contains(&expected_exp_decline)
+            && exp_err.contains(&expected_exp_waive)
+            && exp_err.contains(
+                "Future messages are free until the conversation has been quiet for 90 days. Muting hides messages but doesn't stop them."
+            ),
+        "expired dm open hint must state free-waive consequence: {exp_err}"
+    );
+    let help_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
+        .env_clear()
+        .env("HOME", &home)
+        .args(["dm", "waive", "--help"])
+        .output()
+        .await?;
+    assert!(help_out.status.success(), "dm waive --help must succeed");
+    let waive_help = String::from_utf8_lossy(&help_out.stdout);
+    assert!(
+        waive_help.contains(
+            "Open a locked paid message for free. Future messages are free until the conversation has been quiet for 90 days. Muting hides messages but doesn't stop them."
+        ),
+        "dm waive --help must explain locked paid message and free-waive consequence:\n{waive_help}"
     );
 
     let _ = stop_tx.send(());

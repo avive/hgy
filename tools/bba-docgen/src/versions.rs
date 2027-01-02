@@ -287,6 +287,18 @@ const PRINTED_TRUST_ORIGIN_REPEATS_OPTIONS: &str = "When the keystore isn't boun
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("dm open"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Refusal hints that suggest opening a locked paid message for free with `hgy dm waive <dm_id>` now note that future messages are free until the conversation has been quiet for 90 days and that muting hides messages but doesn't stop them.",
+    },
+    Change {
+        item: Item::Command("dm waive"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Help text now describes opening a locked paid message for free and states that future messages are free until the conversation has been quiet for 90 days and that muting hides messages but doesn't stop them.",
+    },
+    Change {
         item: Item::Command("market post"),
         version: "0.1.34",
         release: "0.1.34",

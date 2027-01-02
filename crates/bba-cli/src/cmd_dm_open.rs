@@ -176,6 +176,17 @@ fn decode_commitment_for_open(plain: &[u8]) -> Result<PaymentCommitment, LockedP
     }
 }
 
+/// Consequence of opening a locked paid message for free with `hgy dm waive`: the open DM stays
+/// free for that sender until 90 days pass without a message (`DEFAULT_RELAY_RETENTION_MS`), and
+/// local muting (`dm_prefs`) hides messages without stopping delivery.
+pub(crate) const DM_WAIVE_FREE_CONSEQUENCE: &str = "Future messages are free until the conversation has been quiet for 90 days. Muting hides messages but doesn't stop them.";
+
+fn decline_or_waive_free_hint(dm_id: &str, globals_prefix: &str) -> String {
+    format!(
+        "Decline unread with `hgy {globals_prefix}dm decline {dm_id}`, or open for free with `hgy {globals_prefix}dm waive {dm_id}`. {DM_WAIVE_FREE_CONSEQUENCE}"
+    )
+}
+
 fn validate_commitment_for_receipt(
     dm: &DmViewDto,
     pc: &PaymentCommitment,
@@ -199,7 +210,7 @@ fn validate_commitment_for_receipt(
             ),
         )
         .with_hint(format!(
-            "To open DM {} without a matching payment, run `hgy {globals_prefix}dm waive {}`.",
+            "To open DM {} without a matching payment, run `hgy {globals_prefix}dm waive {}`. {DM_WAIVE_FREE_CONSEQUENCE}",
             dm.dm_id, dm.dm_id
         )));
     }
@@ -217,7 +228,7 @@ fn validate_commitment_for_receipt(
             ),
         )
         .with_hint(format!(
-            "To open DM {} for free instead, run `hgy {globals_prefix}dm waive {}`.",
+            "To open DM {} for free instead, run `hgy {globals_prefix}dm waive {}`. {DM_WAIVE_FREE_CONSEQUENCE}",
             dm.dm_id, dm.dm_id
         )));
     }
@@ -231,9 +242,7 @@ fn locked_issue_error(dm: &DmViewDto, info: &LockedOpeningInfo, globals_prefix: 
             ErrorCode::Conflict,
             format!("payment inside DM {dm_id} has expired and can no longer be withdrawn"),
         )
-        .with_hint(format!(
-            "Decline unread with `hgy {globals_prefix}dm decline {dm_id}`, or read for free with `hgy {globals_prefix}dm waive {dm_id}`."
-        )),
+        .with_hint(decline_or_waive_free_hint(dm_id, globals_prefix)),
         Some(LockedPaymentIssue::BelowPrice) => {
             let req = info
                 .required_price_cents
@@ -243,17 +252,13 @@ fn locked_issue_error(dm: &DmViewDto, info: &LockedOpeningInfo, globals_prefix: 
                 ErrorCode::Conflict,
                 format!("payment inside DM {dm_id} is below the required price ({req})"),
             )
-            .with_hint(format!(
-                "Decline unread with `hgy {globals_prefix}dm decline {dm_id}`, or read for free with `hgy {globals_prefix}dm waive {dm_id}`."
-            ))
+            .with_hint(decline_or_waive_free_hint(dm_id, globals_prefix))
         }
         Some(LockedPaymentIssue::WrongAddress) => CliError::local(
             ErrorCode::Conflict,
             format!("payment inside DM {dm_id} is addressed to a different wallet than the pinned payout address"),
         )
-        .with_hint(format!(
-            "Decline unread with `hgy {globals_prefix}dm decline {dm_id}`, or read for free with `hgy {globals_prefix}dm waive {dm_id}`."
-        )),
+        .with_hint(decline_or_waive_free_hint(dm_id, globals_prefix)),
         Some(LockedPaymentIssue::NotYetValid) => CliError::local(
             ErrorCode::Conflict,
             format!("payment inside DM {dm_id} is not valid yet (`valid_after` is in the future)"),
@@ -271,9 +276,7 @@ fn locked_issue_error(dm: &DmViewDto, info: &LockedOpeningInfo, globals_prefix: 
                 ErrorCode::Conflict,
                 format!("DM {dm_id} has no valid attached payment"),
             )
-            .with_hint(format!(
-                "Decline unread with `hgy {globals_prefix}dm decline {dm_id}`, or read for free with `hgy {globals_prefix}dm waive {dm_id}`."
-            ))
+            .with_hint(decline_or_waive_free_hint(dm_id, globals_prefix))
         }
         Some(LockedPaymentIssue::TermsUnavailable) => CliError::local(
             ErrorCode::Conflict,
@@ -283,9 +286,7 @@ fn locked_issue_error(dm: &DmViewDto, info: &LockedOpeningInfo, globals_prefix: 
             ErrorCode::Conflict,
             format!("payment inside DM {dm_id} was already used for another message"),
         )
-        .with_hint(format!(
-            "Decline unread with `hgy {globals_prefix}dm decline {dm_id}`, or read for free with `hgy {globals_prefix}dm waive {dm_id}`."
-        )),
+        .with_hint(decline_or_waive_free_hint(dm_id, globals_prefix)),
     }
 }
 
@@ -924,8 +925,6 @@ async fn run_dm_open_named_no_receipt(
     for c in &candidates {
         let key = PaidMessagePaymentKey::from_commitment(&c.commitment)?;
         if let Some(prev_dm_id) = slot.dm_id_for_payment(&key) {
-            let decline_cmd = cmd_globals.format_cmd(&format!("dm decline {}", c.dm.dm_id));
-            let waive_cmd = cmd_globals.format_cmd(&format!("dm waive {}", c.dm.dm_id));
             return Err(CliError::local(
                 ErrorCode::Conflict,
                 format!(
@@ -934,7 +933,8 @@ async fn run_dm_open_named_no_receipt(
                 ),
             )
             .with_hint(format!(
-                "One payment opens at most one DM. Decline unread with `{decline_cmd}`, or open for free with `{waive_cmd}`."
+                "One payment opens at most one DM. {}",
+                decline_or_waive_free_hint(&c.dm.dm_id, cmd_globals.prefix())
             )));
         }
         if !seen_batch_payments.insert((key.network, key.asset, key.from, key.nonce)) {
@@ -1165,7 +1165,7 @@ async fn run_dm_open_with_receipt(
                         ),
                     )
                     .with_hint(format!(
-                        "To open DM {} without a payment, run `hgy {prefix_for_extract}dm waive {}`.",
+                        "To open DM {} without a payment, run `hgy {prefix_for_extract}dm waive {}`. {DM_WAIVE_FREE_CONSEQUENCE}",
                         dm.dm_id, dm.dm_id
                     ))
                 })?;

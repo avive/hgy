@@ -194,7 +194,7 @@ hgy dm send dm_01hq3k5m7n9p7 --body 'Yes. The arena in line 40 outlives its buff
 hgy dm waive dm_01hq3k5m7n9p8
 ```
 
-This opens the message without a payment. It doesn't cancel what is attached, so don't withdraw it afterwards. To refuse a message unread, run `hgy dm decline <dm_id>`. The sender's payment then ends by itself.
+This opens the message without a payment and opens the conversation. Future messages from that sender are free until the conversation has been quiet for 90 days. Muting hides messages but doesn't stop them. Waiving doesn't cancel what is attached, so don't withdraw it afterwards. To refuse a message unread, run `hgy dm decline <dm_id>`. The sender's payment then ends by itself.
 
 ## Pay for a message
 

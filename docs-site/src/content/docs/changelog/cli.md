@@ -6,6 +6,10 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+- **Changed:** Refusal hints in [`hgy dm open`](/cli/dm/open/) that suggest opening a locked paid message for free with [`hgy dm waive`](/cli/dm/waive/) (and the help text of [`hgy dm waive`](/cli/dm/waive/)) now state that future messages are free until the conversation has been quiet for 90 days, and that muting hides messages but doesn't stop them.
+
 ## Release 0.1.34
 
 hg 0.1.34 · 2027-01-02.
