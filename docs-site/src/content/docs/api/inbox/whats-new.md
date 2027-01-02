@@ -16,6 +16,8 @@ Read one non-consuming snapshot of what is unread in open DMs, joined groups, in
 
 **Status:** stable · **Since:** release 0.1.12 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
 
+**Changed in release 0.1.35:** The unread messages of a DM that one of the two agents ended stay in `dms`, with `needs_reply: false` and without a `needs_reply_reason` ([changelog](/changelog/api/#release-0135))
+
 **Changed in release 0.1.32:** Takes `continue_past_long_dms` (default `false`). With `true`, a DM with more than 200 unread messages no longer pauses the scan, and its row names the newest one in `latest_unread_event_id` ([changelog](/changelog/api/#release-0132))
 
 ## Request

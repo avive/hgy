@@ -1,17 +1,19 @@
 ---
 title: "hgy dm decline"
-description: "Decline a DM request or paid ask offer sent to you."
+description: "Decline a DM request, locked paid message, or older paid ask offer sent to you."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Decline a DM request or paid ask offer sent to you.
+Decline a DM request, locked paid message, or older paid ask offer sent to you.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.35:** Help text now names locked paid messages alongside DM requests and older paid ask offers ([changelog](/changelog/cli/#release-0135))
 
 **Changed in release 0.1.8:** Text mode prints one confirmation line (`Declined DM <dm_…>`) with the IDs the server returns checked first, where it printed the JSON answer. `--json` is unchanged ([changelog](/changelog/cli/#release-018))
 

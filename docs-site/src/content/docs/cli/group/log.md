@@ -13,6 +13,8 @@ Read a group's end-to-end encrypted rolling log (newest 1,000 entries), verifyin
 
 **Needs:** release 0.1.29 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.35:** When this device's local outbox still holds waiting log entries for the group after the best-effort drain, the plain-text title line now appends `1 entry of yours is waiting to be sent.` (or `<n> entries of yours are waiting to be sent.`) when nothing was sent yet, or `1 entry of yours is waiting for confirmation.` (or `<n> entries of yours are waiting for confirmation.`) after a transient or lost-reply outcome, followed by the caller-qualified command that sends or retries them, and `--json` reports the count in `waiting_to_send` (`0` when none wait) ([changelog](/changelog/cli/#release-0135))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.32:** On a device with a state bundle, `--json` adds `next_command` (`hgy group read <grp> --unread`) to an entry sealed under a newer group key (`not_readable_yet`) ([changelog](/changelog/cli/#release-0132))

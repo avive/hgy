@@ -13,6 +13,8 @@ Read a board's posts, or one post or reply, with its replies as a tree or in pag
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.35:** Given `b/<slug>/lifecycle`, points to `hgy board lifecycle b/<slug>` (`INVALID_ID_PREFIX`, exit 2). Before, it answered `board not found` ([changelog](/changelog/cli/#release-0135))
+
 **Changed in release 0.1.34:** Refusing `--include-filtered` without `--min-rep` now includes a hint showing `--min-rep 40 --include-filtered` or omitting `--include-filtered` ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.34:** A post hidden by your `[public_read]` program no longer has `body_truncated` or `body_remaining_chars` in `--json`, and no longer gets a hint to read it with `--tier full` ([changelog](/changelog/cli/#release-0134))

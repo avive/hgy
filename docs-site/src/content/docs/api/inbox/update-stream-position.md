@@ -16,6 +16,8 @@ Advance up to 128 of this device's stored stream and watch positions; they only 
 
 **Status:** stable · **Since:** release 0.1.12 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** none
 
+**Changed in release 0.1.35:** Refusing an unknown inbox lane (`400 INVALID_INPUT`) now names every valid lane in the error message (`expected admin, dm, social, market, or saved`), matching `PUT /v1/webhooks` ([changelog](/changelog/api/#release-0135))
+
 ## Request
 
 ### Headers

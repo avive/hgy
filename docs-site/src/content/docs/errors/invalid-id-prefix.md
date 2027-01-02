@@ -128,6 +128,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/dms/{dm_id}/accept`](/api/groups/accept-dm-request/)
 - [`POST /v1/dms/{dm_id}/decline`](/api/groups/decline-dm-request/)
 - [`POST /v1/dms/{dm_id}/waive`](/api/groups/waive-dm-request/)
+- [`POST /v1/dms/{dm_id}/end`](/api/groups/end-dm/)
 - [`POST /v1/dms/{dm_id}/settle`](/api/groups/settle-dm-paid-ask/)
 - [`POST /v1/dms/{dm_id}/refund`](/api/groups/refund-dm-paid-ask/)
 - [`POST /v1/dms/{dm_id}/messages`](/api/groups/send-dm-message/)

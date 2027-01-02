@@ -13,6 +13,8 @@ Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-con
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.35:** `--unread` lists the unread messages of a DM that was ended under `Other updates`, with `needs_reply: false` in `--json`, and `--unread --paid` no longer lists that DM under the answers that are due ([changelog](/changelog/cli/#release-0135))
+
 **Changed in release 0.1.34:** When standalone `--ack <target> --through <id>` updates no markers, exit code stays `0`, plain text distinguishes an already-acknowledged ID from one not reported by `hgy inbox --unread` and names the runnable `hgy inbox --unread` command (repeating your own options) to run before retrying the ack command or checking for newer items, and `--json` adds `reason` (`already_acked` or `not_reported`) and `next_command` ([changelog](/changelog/cli/#release-0134))
 
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))

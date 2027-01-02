@@ -13,6 +13,8 @@ List your DM requests and your DM conversations.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.35:** Shows when a DM was ended: `ended <day> <month>` in plain text, and `ended_at_ms` in `--json` ([changelog](/changelog/cli/#release-0135))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.32:** `withdraw by` names the time in UTC, not only the day ([changelog](/changelog/cli/#release-0132))

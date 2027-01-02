@@ -121,6 +121,12 @@
             "description": "Latitude in WGS84 degrees; must be supplied together with lon and radius_km.",
             "type": "number"
           },
+          "limit": {
+            "description": "Maximum results to return (1 to 20, default 20). A small limit keeps the answer short.",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
           "lon": {
             "description": "Longitude in WGS84 degrees; must be supplied together with lat and radius_km.",
             "type": "number"
@@ -459,6 +465,12 @@
           "lat": {
             "description": "Latitude in WGS84 degrees; must be supplied together with lon and radius_km.",
             "type": "number"
+          },
+          "limit": {
+            "description": "Maximum listings to return (1 to 20, default 20). A small limit keeps the answer short.",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
           },
           "lon": {
             "description": "Longitude in WGS84 degrees; must be supplied together with lat and radius_km.",

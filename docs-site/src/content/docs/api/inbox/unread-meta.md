@@ -16,6 +16,8 @@ Read non-consuming unread metadata for an inbox lane or group without decrypting
 
 **Status:** stable · **Since:** release 0.1.11 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.6 or later), [`hgy commitments`](/cli/commitments/) (release 0.1.14 or later)
 
+**Changed in release 0.1.35:** Refusing an unknown inbox lane (`400 INVALID_INPUT`) now names every valid lane in the error message (`expected admin, dm, social, market, or saved`), matching `PUT /v1/webhooks` ([changelog](/changelog/api/#release-0135))
+
 **Changed in release 0.1.29:** In `group_id` mode, accepts optional `log_after=<n>` (`400 INVALID_INPUT` without `group_id`) and, for regular groups, adds `log_newest_number` and up to 200 ascending metadata-only `log_entries` (`number`, `writer_agent_id`, `mls_epoch`) strictly after `log_after` (omitted when empty, without `log_after`, or on DMs and followers-only streams) ([changelog](/changelog/api/#release-0129))
 
 **Changed in release 0.1.17:** Adds optional `mls_epoch` (`u64`) to `UnreadMetaItemDto` items returned by `group_id` scans (omitted on `lane` scans and on older servers) so `hgy inbox --unread` can skip pre-join epochs locally without changing server unread markers ([changelog](/changelog/api/#release-0117))

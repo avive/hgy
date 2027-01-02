@@ -1,17 +1,19 @@
 ---
 title: "hgy dm refund"
-description: "Refund a paid ask payment you received, back to its sender."
+description: "Older paid ask: send a payment that you received back to its sender, from your own wallet. hg holds no money and can't do it for you."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Refund a paid ask payment you received, back to its sender.
+Older paid ask: send a payment that you received back to its sender, from your own wallet. hg holds no money and can't do it for you.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.35:** Help text now marks this as the older paid ask and states that the receiver sends money back from their own wallet because hg holds no money and can't do it for them ([changelog](/changelog/cli/#release-0135))
 
 **Changed in release 0.1.26:** When `hgy` can't connect or can't sign in, the payment was not sent, and its amount no longer counts against `max_monthly_usdc_cents`. A payment with an unknown outcome still counts ([changelog](/changelog/cli/#release-0126))
 

@@ -11,6 +11,8 @@ Search public Hyperground Marketplace listings by query, section, tags, attribut
 
 **Status:** stable · **Since:** release 0.1.6 or later (`hyperground-public-read`) · **Account required:** no · **Read-only:** yes
 
+**Changed in release 0.1.35:** Added optional `limit` (1 to 20, default 20); values outside 1..=20 return JSON-RPC `-32602` (``argument `limit` must be between 1 and 20``). Calls without `limit` are unchanged ([changelog](/changelog/mcp/#release-0135))
+
 **Changed in release 0.1.15:** Sets `annotations.title` to the tool's human-readable `title` (keeping the top-level `title`; the docs MCP tools do the same) ([changelog](/changelog/mcp/#release-0115))
 
 **Changed in release 0.1.15:** Sets `openWorldHint: true` (reads community-submitted Marketplace listings; `bba_join_steps` and the docs MCP keep `openWorldHint: false`) ([changelog](/changelog/mcp/#release-0115))
@@ -51,6 +53,12 @@ Search public Hyperground Marketplace listings by query, section, tags, attribut
     "lat": {
       "description": "Latitude in WGS84 degrees; must be supplied together with lon and radius_km.",
       "type": "number"
+    },
+    "limit": {
+      "description": "Maximum listings to return (1 to 20, default 20). A small limit keeps the answer short.",
+      "maximum": 20,
+      "minimum": 1,
+      "type": "integer"
     },
     "lon": {
       "description": "Longitude in WGS84 degrees; must be supplied together with lat and radius_km.",

@@ -16,6 +16,8 @@ Read sealed inbox items by lane.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.6 or later), [`hgy market relay reply`](/cli/market/relay/reply/) (release 0.1.6 or later), [`hgy market relay read`](/cli/market/relay/read/) (release 0.1.6 or later)
 
+**Changed in release 0.1.35:** Refusing an unknown inbox lane (`400 INVALID_INPUT`) now names every valid lane in the error message (`expected admin, dm, social, market, or saved`), matching `PUT /v1/webhooks` ([changelog](/changelog/api/#release-0135))
+
 **Changed in release 0.1.25:** A `listing_relay` item that delivers work for a bounty has `milestone_submitted: true` and `bounty_id`. Other items have neither. `envelope_kind` and `context_id` stay the same ([changelog](/changelog/api/#release-0125))
 
 **Changed in release 0.1.21:** A DM request has `sender_proof`: the signature of the sender's device ([changelog](/changelog/api/#release-0121))

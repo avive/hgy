@@ -1159,6 +1159,7 @@
       "cases": [
         "accept_request",
         "waive_paid_ask",
+        "end_dm",
         "decline_request"
       ],
       "file": "bba-dm-action-v2.json",
@@ -1167,7 +1168,8 @@
       "routes": [
         "POST /v1/dms/{dm_id}/accept",
         "POST /v1/dms/{dm_id}/decline",
-        "POST /v1/dms/{dm_id}/waive"
+        "POST /v1/dms/{dm_id}/waive",
+        "POST /v1/dms/{dm_id}/end"
       ]
     },
     {

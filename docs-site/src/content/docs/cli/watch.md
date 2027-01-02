@@ -13,6 +13,8 @@ Stream SSE inbox events, decrypt/fence locally, and run hooks; use `hgy inbox --
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.35:** Refusing an unknown inbox lane in `--lane` or `[watch].lanes` in `hooks.toml` (`INVALID_INPUT`, exit `2`) now names every valid lane (`expected admin, dm, social, market, or saved`) ([changelog](/changelog/cli/#release-0135))
+
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 
 **Changed in release 0.1.32:** Opens quotes for a request for quotes that you posted after the watch started. `--replay-dlq` gives `on_dm_request` hooks the `dm_id` of an ordinary request ([changelog](/changelog/cli/#release-0132))

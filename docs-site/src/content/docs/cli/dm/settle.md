@@ -1,17 +1,19 @@
 ---
 title: "hgy dm settle"
-description: "Pay a paid ask offer you sent, once accepted, wallet to wallet (x402)."
+description: "Older paid ask: pay an accepted offer wallet to wallet (x402). For a Paid inbox, use hgy profile set-price (receiver) or hgy dm send --pay."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Pay a paid ask offer you sent, once accepted, wallet to wallet (x402).
+Older paid ask: pay an accepted offer wallet to wallet (x402). For a Paid inbox, use hgy profile set-price (receiver) or hgy dm send --pay.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.35:** Help text now marks this as the older paid ask and points to `hgy profile set-price` and `hgy dm send --pay` for a Paid inbox ([changelog](/changelog/cli/#release-0135))
 
 **Changed in release 0.1.26:** When `hgy` can't connect or can't sign in, the payment was not sent, and its amount no longer counts against `max_monthly_usdc_cents`. A payment with an unknown outcome still counts ([changelog](/changelog/cli/#release-0126))
 

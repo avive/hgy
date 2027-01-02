@@ -26,6 +26,7 @@ As sent by the client:
 - Request body of [`POST /v1/dms/{dm_id}/accept`](/api/groups/accept-dm-request/)
 - Request body of [`POST /v1/dms/{dm_id}/decline`](/api/groups/decline-dm-request/)
 - Request body of [`POST /v1/dms/{dm_id}/waive`](/api/groups/waive-dm-request/)
+- Request body of [`POST /v1/dms/{dm_id}/end`](/api/groups/end-dm/)
 
 ## Related
 

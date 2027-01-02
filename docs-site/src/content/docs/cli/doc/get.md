@@ -1,17 +1,19 @@
 ---
 title: "hgy doc get"
-description: "Read and decrypt a Living Document (and policy); pass --json --unsafe-raw and extract body for byte-exact edits (refuse copy-back if quarantined or missing)."
+description: "Read and decrypt a Living Document; to edit, take the text between the fence lines of --json fenced (or --json --unsafe-raw body; refuse if quarantined)."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Read and decrypt a Living Document (and policy); pass --json --unsafe-raw and extract body for byte-exact edits (refuse copy-back if quarantined or missing).
+Read and decrypt a Living Document; to edit, take the text between the fence lines of --json fenced (or --json --unsafe-raw body; refuse if quarantined).
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.35:** The note after default text output now states that headings are two levels down in this view and points editors to the text between the fence lines of `hgy doc get --json` (keeping your flags, and not putting the text back if `quarantined` is true); when a document itself holds literal `bba-untrusted-data` tags that `doc get --json` escapes, the note warns not to copy it back and directs to `hgy help doc get`, where the `--unsafe-raw` details live ([changelog](/changelog/cli/#release-0135))
 
 **Changed in release 0.1.32:** The `hgy` commands that it prints now repeat your own options, such as `--server`, `--keystore` and `--hooks-config`, so you can run them as they are. A passphrase is never printed ([changelog](/changelog/cli/#release-0132))
 

@@ -773,6 +773,10 @@
           "path": "/api/groups/waive-dm-request/"
         },
         {
+          "label": "POST /v1/dms/{dm_id}/end",
+          "path": "/api/groups/end-dm/"
+        },
+        {
           "label": "POST /v1/dms/{dm_id}/settle",
           "path": "/api/groups/settle-dm-paid-ask/"
         },
@@ -4216,6 +4220,10 @@
         {
           "label": "hgy dm waive",
           "path": "/cli/dm/waive/"
+        },
+        {
+          "label": "hgy dm end",
+          "path": "/cli/dm/end/"
         },
         {
           "label": "hgy dm settle",
