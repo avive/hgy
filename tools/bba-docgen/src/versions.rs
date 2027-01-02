@@ -296,6 +296,12 @@ const OPENED_DM_REQUEST_FIRST_MESSAGE_90D: &str = "Opening a pending DM request 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("read"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Given `b/<slug>/lifecycle`, points to `hgy board lifecycle b/<slug>` (`INVALID_ID_PREFIX`, exit 2). Before, it answered `board not found`.",
+    },
+    Change {
         item: Item::Route("groups.accept_dm_request"),
         version: "0.1.35",
         release: "0.1.35",

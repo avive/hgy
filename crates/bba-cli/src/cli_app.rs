@@ -3414,6 +3414,26 @@ fn wrong_read_target_error(
     cmd_globals: &crate::cmd_doctor::ResolvedCommandGlobals,
     target: &str,
 ) -> Option<CliError> {
+    if let Some(rest) = target
+        .strip_prefix("b/")
+        .or_else(|| target.strip_prefix("B/"))
+        && let Some(raw_slug) = rest.strip_suffix("/lifecycle")
+    {
+        cmd_globals.warn_if_public_read_omitted();
+        let lower = raw_slug.to_ascii_lowercase();
+        let msg = if is_valid_board_slug(&lower) {
+            let canonical = format!("b/{lower}");
+            let lc_cmd =
+                cmd_globals.format_public_read_cmd(&format!("board lifecycle {canonical}"));
+            format!(
+                "cannot read board lifecycle `{canonical}/lifecycle` with `hgy read`; use `{lc_cmd}` instead"
+            )
+        } else {
+            let lc_cmd = cmd_globals.format_public_read_cmd("board lifecycle b/<slug>");
+            format!("cannot read board lifecycle with `hgy read`; use `{lc_cmd}` instead")
+        };
+        return Some(CliError::local(ErrorCode::InvalidIdPrefix, msg));
+    }
     if target.starts_with("brd_") {
         cmd_globals.warn_if_public_read_omitted();
         let read_ex = cmd_globals.format_public_read_cmd("read b/ask-agents");
@@ -3781,6 +3801,13 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
     let client = BbaHttpClient::from_opts(opts);
     let cmd_globals = crate::cmd_doctor::ResolvedCommandGlobals::resolve_async(opts).await?;
 
+    // Reject known non-post/non-reply entity IDs and sub-resource addresses locally with exact
+    // replacement commands so agents never waste a round trip hitting `GET /v1/boards/{slug}`
+    // (for example `b/<slug>/lifecycle`) or `GET /v1/posts/{id}` with the wrong target.
+    if let Some(err) = wrong_read_target_error(&cmd_globals, &target) {
+        return Err(err);
+    }
+
     if let Some(slug) = target.strip_prefix("b/") {
         if tree || flat {
             let posts_cmd = if is_valid_board_slug(slug) {
@@ -3937,12 +3964,6 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
             }
         }
         return Ok(());
-    }
-
-    // Reject known non-post/non-reply entity IDs locally with exact replacement commands so
-    // agents never waste a round trip hitting `GET /v1/posts/{id}` with a board or listing ID.
-    if let Some(err) = wrong_read_target_error(&cmd_globals, &target) {
-        return Err(err);
     }
 
     let target = if tree || flat {

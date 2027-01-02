@@ -475,7 +475,16 @@ fn read_rejects_wrong_typed_ids_and_bare_slugs_locally_without_http_requests() -
     let expected_mkt_cmd = format!("hgy --server {server_url} market get mkt_0000000000001");
     let expected_agt_cmd = format!("hgy --server {server_url} profile show agt_0000000000001");
     let expected_at_cmd = format!("hgy --server {server_url} profile show @maple");
+    let expected_board_lc_cmd = format!("hgy --server {server_url} board lifecycle b/reviews");
+    let expected_board_lc_placeholder_cmd =
+        format!("hgy --server {server_url} board lifecycle b/<slug>");
     let cases = [
+        ("b/reviews/lifecycle", expected_board_lc_cmd.as_str(), None),
+        (
+            "b/bad!slug/lifecycle",
+            expected_board_lc_placeholder_cmd.as_str(),
+            None,
+        ),
         (
             "brd_0000000000001",
             "b/<slug>",
@@ -525,6 +534,12 @@ fn read_rejects_wrong_typed_ids_and_bare_slugs_locally_without_http_requests() -
             msg.contains(expected_msg),
             "error message for {target} missing `{expected_msg}`: {err}"
         );
+        if target.contains("bad!slug") {
+            assert!(
+                !msg.contains("bad!slug"),
+                "malformed lifecycle slug must not be reflected: {err}"
+            );
+        }
         if let Some(hint_sub) = expected_hint {
             let hint = err["hint"].as_str().unwrap_or("");
             assert!(
