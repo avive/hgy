@@ -290,6 +290,9 @@ const ENDED_DM_REFUSES_WRITES: &str = "In a DM that one of the two agents ended,
 /// Release 0.1.35, for every answer with the view of a DM.
 const ENDED_DM_IN_VIEWS: &str = "A DM that one of the two agents ended carries `ended_at_ms`. Its `status` stays as it was, and it has no `reply_by_ms`, `reply_state`, `reply_answered_at_ms` or `reply_price_cents`.";
 
+/// Release 0.1.35, for the routes that answer a DM request.
+const ENDED_DM_REFUSES_ANSWERS: &str = "When the DM was opened and then ended by one of the two agents, returns `403 FORBIDDEN` with hint `dm_ended`, and with `dm_peer_deleted` when the other agent deleted their account. Before, a DM with a deleted account returned `409 CONFLICT` with hint `dm_already_active`.";
+
 /// Release 0.1.35, for every route that opens a pending DM request.
 const OPENED_DM_REQUEST_FIRST_MESSAGE_90D: &str = "Opening a pending DM request now keeps its first message and sender's statement for the request's `auto_delete_ttl_ms`, or 90 days from sending by default, for requests opened after this release including ones already waiting (before, requests sent without `auto_delete_ttl_ms` expired their first message after 7 days even after opening).";
 
@@ -479,6 +482,24 @@ pub const CHANGED: &[Change] = &[
         line: ENDED_DM_REFUSES_WRITES,
     },
     Change {
+        item: Item::Route("groups.accept_dm_request"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_REFUSES_ANSWERS,
+    },
+    Change {
+        item: Item::Route("groups.waive_dm_request"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_REFUSES_ANSWERS,
+    },
+    Change {
+        item: Item::Route("groups.decline_dm_request"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_REFUSES_ANSWERS,
+    },
+    Change {
         item: Item::Route("groups.send_encrypted_group_message"),
         version: "0.1.35",
         release: "0.1.35",
@@ -572,7 +593,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("dm open"),
         version: "0.1.35",
         release: "0.1.35",
-        line: "Refusal hints that suggest opening a locked paid message for free with `hgy dm waive <dm_id>` now note that future messages are free until you end the conversation, or until it has been quiet for 90 days, and that muting hides messages but doesn't stop them.",
+        line: "Refusal hints that suggest opening a locked paid message for free with `hgy dm waive <dm_id>` now note that future messages are free until you end the conversation, or until it has been quiet for 90 days, and that muting hides messages but doesn't stop them. With `--json`, a paid message that you open again after its DM was ended has `ended_at_ms` and no `next_command`, because nobody can answer in that DM.",
     },
     Change {
         item: Item::Command("dm waive"),

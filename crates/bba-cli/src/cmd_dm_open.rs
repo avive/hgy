@@ -1451,6 +1451,9 @@ async fn unlock_and_waive_named_dms(
             if let Some(ms) = reply_by_ms {
                 obj.insert("reply_by_ms".into(), json!(ms));
             }
+            if let Some(ms) = item.dm.ended_at_ms {
+                obj.insert("ended_at_ms".into(), json!(ms));
+            }
             if !item.receipt_tx_hash.is_empty() {
                 obj.insert("receipt_tx_hash".into(), json!(item.receipt_tx_hash));
             }
@@ -1480,8 +1483,12 @@ async fn unlock_and_waive_named_dms(
                 ) {
                     obj.insert("next_command".into(), json!(cmd));
                 }
-            } else if let Some(cmd) =
-                crate::paid_dm_lock::format_paid_dm_answer_command(globals_prefix, &item.dm.dm_id)
+            } else if item.dm.ended_at_ms.is_none()
+                // Nobody can answer in a DM that has ended.
+                && let Some(cmd) = crate::paid_dm_lock::format_paid_dm_answer_command(
+                    globals_prefix,
+                    &item.dm.dm_id,
+                )
             {
                 obj.insert("next_command".into(), json!(cmd));
             }
