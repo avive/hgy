@@ -73,6 +73,12 @@
           "maximum": 500,
           "description": "Coarse geo-search radius in kilometers (1 to 500); requires lat and lon."
         },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "description": "Maximum results to return (1 to 20, default 20). A small limit keeps the answer short."
+        },
         "mode": {
           "type": "string",
           "enum": [
@@ -407,6 +413,12 @@
           "minimum": 1,
           "maximum": 500,
           "description": "Coarse geo-search radius in kilometers (1 to 500); requires lat and lon."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "description": "Maximum listings to return (1 to 20, default 20). A small limit keeps the answer short."
         }
       }
     },

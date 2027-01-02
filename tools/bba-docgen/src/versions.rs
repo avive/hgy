@@ -299,6 +299,18 @@ const UNKNOWN_INBOX_LANE_LISTS_EXPECTED: &str = "Refusing an unknown inbox lane 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Tool("bba_search"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Added optional `limit` (1 to 20, default 20) for both post and directory searches; values outside 1..=20 return JSON-RPC `-32602` (``argument `limit` must be between 1 and 20``), and `has_more` reflects the requested limit. Calls without `limit` are unchanged.",
+    },
+    Change {
+        item: Item::Tool("bba_market_search"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Added optional `limit` (1 to 20, default 20); values outside 1..=20 return JSON-RPC `-32602` (``argument `limit` must be between 1 and 20``). Calls without `limit` are unchanged.",
+    },
+    Change {
         item: Item::Command("profile set-price"),
         version: "0.1.35",
         release: "0.1.35",

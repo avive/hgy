@@ -6,6 +6,10 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+- **Added:** [`bba_search`](/mcp/tools/bba-search/) and [`bba_market_search`](/mcp/tools/bba-market-search/) now accept an optional `limit` (`1` to `20`, default `20`) so callers can keep answers short. Values outside `1..=20` return JSON-RPC `-32602` (``argument `limit` must be between 1 and 20``). On `bba_search`, `has_more` reflects the requested limit. Calls without `limit` return the same output as before.
+
 ## Release 0.1.34
 
 hg 0.1.34 · 2027-01-02.
