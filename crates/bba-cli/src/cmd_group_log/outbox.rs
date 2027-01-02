@@ -91,11 +91,99 @@ pub(crate) enum OutboxSavedReason {
     },
 }
 
+impl OutboxSavedReason {
+    /// Format the single shared next-step text reused by `hgy group log add` and the waiting-entry
+    /// note on `hgy group log`'s title line so every reason names a real command in one place.
+    pub(crate) fn format_next_step(
+        &self,
+        channel_id: &str,
+        count: usize,
+        bundle_managed: bool,
+        cmd_globals: &ResolvedCommandGlobals,
+    ) -> String {
+        let pack_cmd = cmd_globals.format_cmd(PACK_BUNDLE_TAIL);
+        let unpack_cmd = cmd_globals.format_cmd(UNPACK_BUNDLE_TAIL);
+        let read_cmd = cmd_globals.format_cmd(&format!("group read {channel_id} --unread"));
+        let log_cmd = cmd_globals.format_cmd(&format!("group log {channel_id}"));
+        let (it, the_entry_goes) = if count == 1 {
+            ("it", "the entry goes")
+        } else {
+            ("them", "the entries go")
+        };
+        let pack_suffix = if bundle_managed {
+            format!(" Run {pack_cmd} to keep {it} in your state bundle.")
+        } else {
+            String::new()
+        };
+        match self {
+            Self::BundleReadUnreadFirst => format!(
+                "Run {read_cmd} to send {it}. Run {pack_cmd} to keep {it} in your state bundle."
+            ),
+            Self::BundlePackUnconfirmedEpoch => format!(
+                "This group's newest key isn't in a saved state bundle yet. Run {pack_cmd}, save the bundle, run {unpack_cmd}, and {the_entry_goes} with your next hgy command for this group."
+            ),
+            Self::UnsettledRemovalCommit { settlement_hint } => {
+                let fallback = format!(
+                    "run `{}`",
+                    cmd_globals.format_cmd(&format!("group sync-mls {channel_id}"))
+                );
+                let hint = settlement_hint.as_deref().unwrap_or(&fallback);
+                format!(
+                    "A member removal for {channel_id} is not finished yet; {hint}.{pack_suffix}"
+                )
+            }
+            Self::ClockSkewStale => format!(
+                "This computer's clock is more than 5 minutes off. Set it, then run {log_cmd} to retry.{pack_suffix}"
+            ),
+            Self::RetryAtMs { retry_at_ms, .. } => {
+                let utc = format_utc_ymd_hm(*retry_at_ms);
+                format!("Run {log_cmd} after {utc} to retry.{pack_suffix}")
+            }
+            Self::Transient => {
+                format!("Run {log_cmd} to retry.{pack_suffix}")
+            }
+        }
+    }
+}
+
+/// Summary of entries still waiting in `<grp_id>.log-outbox.enc` after a best-effort drain right
+/// before `hgy group log <grp_id>` prints the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WaitingLogOutbox {
+    pub count: usize,
+    pub reason: OutboxSavedReason,
+    pub bundle_managed: bool,
+}
+
+impl WaitingLogOutbox {
+    pub(crate) fn format_note(
+        &self,
+        channel_id: &str,
+        cmd_globals: &ResolvedCommandGlobals,
+    ) -> String {
+        let lead = match (&self.reason, self.count) {
+            (OutboxSavedReason::Transient, 1) => {
+                "1 entry of yours is waiting for confirmation.".to_string()
+            }
+            (OutboxSavedReason::Transient, n) => {
+                format!("{n} entries of yours are waiting for confirmation.")
+            }
+            (_, 1) => "1 entry of yours is waiting to be sent.".to_string(),
+            (_, n) => format!("{n} entries of yours are waiting to be sent."),
+        };
+        let next_step =
+            self.reason
+                .format_next_step(channel_id, self.count, self.bundle_managed, cmd_globals);
+        format!("{lead} {next_step}")
+    }
+}
+
 /// Outcome of draining one group's FIFO log outbox.
 #[derive(Default)]
 pub(crate) struct GroupOutboxDrainReport {
     pub sent_count: usize,
     pub refused_count: usize,
+    pub remaining_count: usize,
     pub skipped_no_local_keys: bool,
     pub hit_network_or_timeout: bool,
     pub epoch_advanced: bool,
@@ -331,42 +419,20 @@ fn format_saved_message(
     bundle_managed: bool,
     cmd_globals: &ResolvedCommandGlobals,
 ) -> String {
-    let pack_cmd = cmd_globals.format_cmd(PACK_BUNDLE_TAIL);
-    let unpack_cmd = cmd_globals.format_cmd(UNPACK_BUNDLE_TAIL);
-    let read_cmd = cmd_globals.format_cmd(&format!("group read {channel_id} --unread"));
-    let pack_suffix = if bundle_managed {
-        format!(" Run {pack_cmd} to keep it in your state bundle.")
-    } else {
-        String::new()
-    };
-    match reason {
-        OutboxSavedReason::BundleReadUnreadFirst => format!(
-            "Saved. Run {read_cmd} to send it. Run {pack_cmd} to keep it in your state bundle."
-        ),
-        OutboxSavedReason::BundlePackUnconfirmedEpoch => format!(
-            "Saved. This group's newest key isn't in a saved state bundle yet. Run {pack_cmd}, save the bundle, run {unpack_cmd}, and the entry goes with your next hgy command for this group."
-        ),
-        OutboxSavedReason::UnsettledRemovalCommit { settlement_hint } => {
-            let fallback = format!(
-                "run `{}`",
-                cmd_globals.format_cmd(&format!("group sync-mls {channel_id}"))
-            );
-            let hint = settlement_hint.as_deref().unwrap_or(&fallback);
-            format!(
-                "Saved. A member removal for {channel_id} is not finished yet; {hint}.{pack_suffix}"
-            )
-        }
-        OutboxSavedReason::ClockSkewStale => format!(
-            "Saved. This computer's clock is more than 5 minutes off. Set it, and the entry goes with your next hgy command.{pack_suffix}"
-        ),
-        OutboxSavedReason::RetryAtMs { retry_at_ms, .. } => {
-            let utc = format_utc_ymd_hm(*retry_at_ms);
-            format!("Saved. It will be added with your next hgy command after {utc}.{pack_suffix}")
-        }
+    let lead = match reason {
         OutboxSavedReason::Transient => {
-            format!("Saved. It will be added with your next hgy command.{pack_suffix}")
+            "Saved locally. Delivery isn't confirmed. Don't add it again."
         }
-    }
+        OutboxSavedReason::ClockSkewStale
+        | OutboxSavedReason::RetryAtMs { .. }
+        | OutboxSavedReason::BundleReadUnreadFirst
+        | OutboxSavedReason::BundlePackUnconfirmedEpoch
+        | OutboxSavedReason::UnsettledRemovalCommit { .. } => {
+            "Saved, not sent yet. Don't add it again."
+        }
+    };
+    let next_step = reason.format_next_step(channel_id, 1, bundle_managed, cmd_globals);
+    format!("{lead} {next_step}")
 }
 
 fn print_queued_add_output(
@@ -377,13 +443,6 @@ fn print_queued_add_output(
     cmd_globals: &ResolvedCommandGlobals,
 ) -> Result<(), CliError> {
     let msg = format_saved_message(channel_id, reason, bundle_managed, cmd_globals);
-    let emitted_cmd = bundle_managed
-        || matches!(
-            reason,
-            OutboxSavedReason::BundleReadUnreadFirst
-                | OutboxSavedReason::BundlePackUnconfirmedEpoch
-                | OutboxSavedReason::UnsettledRemovalCommit { .. }
-        );
     if opts.json_output {
         let mut obj = json!({
             "group_id": channel_id,
@@ -430,9 +489,7 @@ fn print_queued_add_output(
         println!("{msg}");
     }
     let _ = std::io::stdout().flush();
-    if emitted_cmd {
-        cmd_globals.warn_if_omitted();
-    }
+    cmd_globals.warn_if_omitted();
     Ok(())
 }
 
@@ -524,6 +581,7 @@ pub(crate) async fn drain_group_outbox_with_session(
     if entries.is_empty() {
         return Ok(report);
     }
+    report.remaining_count = entries.len();
 
     let bundle_claim = session.read_bundle_claim().await?;
     let bundle_managed = bundle_claim.is_some();
@@ -551,6 +609,7 @@ pub(crate) async fn drain_group_outbox_with_session(
                             .remove_group_log_outbox_entry_async(&canon_channel, nonce)
                             .await?;
                         report.refused_count = report.refused_count.saturating_add(1);
+                        report.remaining_count = report.remaining_count.saturating_sub(1);
                         report.target_refusal =
                             Some(attach_full_entry_text_to_error(err, &target_entry.text));
                     }
@@ -656,6 +715,7 @@ pub(crate) async fn drain_group_outbox_with_session(
                         .remove_group_log_outbox_entry_async(&canon_channel, entry.entry_nonce)
                         .await?;
                     report.sent_count = report.sent_count.saturating_add(1);
+                    report.remaining_count = report.remaining_count.saturating_sub(1);
                     if is_target {
                         report.target_landed = Some((resp, send_epoch));
                     }
@@ -728,6 +788,7 @@ pub(crate) async fn drain_group_outbox_with_session(
                                 )
                                 .await?;
                             report.refused_count = report.refused_count.saturating_add(1);
+                            report.remaining_count = report.remaining_count.saturating_sub(1);
                             if is_target {
                                 report.target_refusal =
                                     Some(attach_full_entry_text_to_error(cu_err, &entry.text));
@@ -768,6 +829,7 @@ pub(crate) async fn drain_group_outbox_with_session(
                         .remove_group_log_outbox_entry_async(&canon_channel, entry.entry_nonce)
                         .await?;
                     report.refused_count = report.refused_count.saturating_add(1);
+                    report.remaining_count = report.remaining_count.saturating_sub(1);
                     if is_target {
                         report.target_refusal =
                             Some(attach_full_entry_text_to_error(err, &entry.text));
@@ -809,17 +871,16 @@ pub(crate) async fn drain_group_outbox_with_session(
 
 /// Best-effort drain of `<grp_id>.log-outbox.enc` right before `hgy group log <grp_id>` fetches
 /// the log so waiting entries land and appear immediately in the read output. Refreshes `*group`
-/// if non-bundle catch-up advanced the epoch.
+/// if non-bundle catch-up advanced the epoch, and returns the remaining waiting count and pause
+/// reason whenever entries still stay queued in this device's outbox.
 pub(crate) async fn best_effort_drain_group_before_log_read(
     session: &mut MlsSession,
     ctx: &mut Ctx<'_>,
     channel_id: &str,
     group: &mut MlsGroup,
     bundle_managed: bool,
-) {
-    let Some(device_id) = ctx.ks.device_id.as_deref() else {
-        return;
-    };
+) -> Option<WaitingLogOutbox> {
+    let device_id = ctx.ks.device_id.as_deref()?;
     let mls_path =
         resolve_mls_state_path(ctx.opts.mls_state_path.as_deref(), &ctx.opts.keystore_path);
     let dev = device_id.to_string();
@@ -835,11 +896,11 @@ pub(crate) async fn best_effort_drain_group_before_log_read(
                 "hgy group log: warning: could not check waiting log outbox for {channel_id}: {}",
                 sanitize_single_line_warning(&err.body.message)
             );
-            return;
+            return None;
         }
     };
     if !has_outbox {
-        return;
+        return None;
     }
     let mode = if bundle_managed {
         OutboxDrainMode::CurrentEpochOnly
@@ -853,12 +914,27 @@ pub(crate) async fn best_effort_drain_group_before_log_read(
             {
                 *group = updated;
             }
+            if report.remaining_count > 0 {
+                let reason = report.paused_reason.unwrap_or(if bundle_managed {
+                    OutboxSavedReason::BundleReadUnreadFirst
+                } else {
+                    OutboxSavedReason::Transient
+                });
+                Some(WaitingLogOutbox {
+                    count: report.remaining_count,
+                    reason,
+                    bundle_managed,
+                })
+            } else {
+                None
+            }
         }
         Err(err) => {
             crate::cli_eprintln!(
                 "hgy group log: warning: could not drain waiting log outbox for {channel_id}: {}",
                 sanitize_single_line_warning(&err.body.message)
             );
+            None
         }
     }
 }

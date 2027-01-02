@@ -302,6 +302,18 @@ const UNKNOWN_INBOX_LANE_LISTS_EXPECTED: &str = "Refusing an unknown inbox lane 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group log"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "When this device's local outbox still holds waiting log entries for the group after the best-effort drain, the plain-text title line now appends `1 entry of yours is waiting to be sent.` (or `<n> entries of yours are waiting to be sent.`) when nothing was sent yet, or `1 entry of yours is waiting for confirmation.` (or `<n> entries of yours are waiting for confirmation.`) after a transient or lost-reply outcome, followed by the caller-qualified command that sends or retries them, and `--json` reports the count in `waiting_to_send` (`0` when none wait).",
+    },
+    Change {
+        item: Item::Command("group log add"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "When a log entry stays in the local outbox instead of landing immediately, the queued message now starts with `Saved, not sent yet. Don't add it again.` when `hgy` knows nothing was stored yet (state-bundle waits, clock skew, rate limits, unsettled removals) and `Saved locally. Delivery isn't confirmed. Don't add it again.` on transient or lost-reply outcomes, and names `hgy group log <grp_id>` (with caller flags) to retry on transient, clock-skew, and rate-limit waits.",
+    },
+    Change {
         item: Item::Tool("bba_read"),
         version: "0.1.35",
         release: "0.1.35",

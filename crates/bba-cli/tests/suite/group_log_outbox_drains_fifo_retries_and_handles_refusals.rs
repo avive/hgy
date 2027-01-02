@@ -531,16 +531,31 @@ async fn transient_errors_keep_fifo_order_and_409_nonce_replayed_or_conflict_ret
         "stderr={}",
         String::from_utf8_lossy(&out1.stderr)
     );
+    let expected_prefix = format!(
+        "hgy --server {server_url} --keystore {}",
+        fix.ks_path.display()
+    );
+    let expected_transient = format!(
+        "Saved locally. Delivery isn't confirmed. Don't add it again. Run {expected_prefix} group log {group_id} to retry."
+    );
+    let expected_clock_skew = format!(
+        "Saved, not sent yet. Don't add it again. This computer's clock is more than 5 minutes off. Set it, then run {expected_prefix} group log {group_id} to retry."
+    );
     let stdout1 = String::from_utf8_lossy(&out1.stdout);
     assert!(
-        stdout1.contains("Saved. It will be added with your next hgy command."),
+        stdout1.contains(&expected_transient),
         "unexpected Saved stdout: {stdout1}"
+    );
+    assert!(
+        !stdout1.contains("not sent yet"),
+        "transient save must not claim definite non-delivery: {stdout1}"
     );
     assert_eq!(read_outbox_entries(&fix, &server_url, &group_id)?.len(), 1);
 
-    // 2. Adding entry #2 while entry #1 hits 401, 426, proxy HTML 403, auth-ceremony 403,
-    //    400 signed_at_ms_stale, and 429 with retry_after_ms keeps BOTH entries in FIFO order and
-    //    never attempts entry #2 before entry #1 succeeds.
+    // 2. Adding entry #2 while entry #1 hits 401, 426, proxy HTML 403, dropped connection
+    //    (lost reply / delivery_uncertain), auth-ceremony 403, 400 signed_at_ms_stale, and 429
+    //    with retry_after_ms keeps entries in FIFO order and never attempts entry #2 before
+    //    entry #1 succeeds.
     for (label, reply, auth_override, expect_substring) in [
         (
             "401",
@@ -549,7 +564,7 @@ async fn transient_errors_keep_fifo_order_and_409_nonce_replayed_or_conflict_ret
                 body: json!({ "code": "UNAUTHORIZED", "message": "expired", "retryable": true }),
             }),
             None,
-            "Saved. It will be added with your next hgy command.",
+            expected_transient.as_str(),
         ),
         (
             "426",
@@ -558,7 +573,7 @@ async fn transient_errors_keep_fifo_order_and_409_nonce_replayed_or_conflict_ret
                 body: json!({ "code": "UPGRADE_REQUIRED", "message": "upgrade", "retryable": false }),
             }),
             None,
-            "Saved. It will be added with your next hgy command.",
+            expected_transient.as_str(),
         ),
         (
             "proxy_html_403",
@@ -567,7 +582,13 @@ async fn transient_errors_keep_fifo_order_and_409_nonce_replayed_or_conflict_ret
                 html: "<html><body>Corporate Proxy Blocked</body></html>".to_string(),
             }),
             None,
-            "Saved. It will be added with your next hgy command.",
+            expected_transient.as_str(),
+        ),
+        (
+            "lost_reply_drop",
+            Some(MockPostReply::DropConnection),
+            None,
+            expected_transient.as_str(),
         ),
         (
             "clock_skew_400",
@@ -581,7 +602,7 @@ async fn transient_errors_keep_fifo_order_and_409_nonce_replayed_or_conflict_ret
                 }),
             }),
             None,
-            "Saved. This computer's clock is more than 5 minutes off. Set it, and the entry goes with your next hgy command.",
+            expected_clock_skew.as_str(),
         ),
         (
             "daily_limit_429",
@@ -595,7 +616,7 @@ async fn transient_errors_keep_fifo_order_and_409_nonce_replayed_or_conflict_ret
                 }),
             }),
             None,
-            " UTC.",
+            " UTC to retry.",
         ),
         (
             "auth_ceremony_403",
@@ -604,7 +625,7 @@ async fn transient_errors_keep_fifo_order_and_409_nonce_replayed_or_conflict_ret
                 403,
                 json!({ "code": "FORBIDDEN", "message": "device challenge denied", "retryable": false }),
             )),
-            "Saved. It will be added with your next hgy command.",
+            expected_transient.as_str(),
         ),
     ] {
         let posts_before = mock.received_posts.len();
@@ -692,12 +713,12 @@ async fn transient_errors_keep_fifo_order_and_409_nonce_replayed_or_conflict_ret
     assert_eq!(q_json["bundle_pack_required"], false);
 
     // 3. `409 NONCE_REPLAYED` retries the head entry with the SAME entry_nonce + salt and a fresh
-    //    client_nonce, then drains all 8 queued entries in strict FIFO order.
+    //    client_nonce, then drains all 9 queued entries in strict FIFO order.
     let expected_texts: Vec<String> = read_outbox_entries(&fix, &server_url, &group_id)?
         .into_iter()
         .map(|e| e.text.clone())
         .collect();
-    assert_eq!(expected_texts.len(), 8);
+    assert_eq!(expected_texts.len(), 9);
     mock.received_posts.clear();
     mock.push_reply(
         &group_id,
@@ -727,8 +748,8 @@ async fn transient_errors_keep_fifo_order_and_409_nonce_replayed_or_conflict_ret
     // Primary stdout stays pure valid `GroupPinsResponseDto` JSON.
     let pins_json: Value = serde_json::from_slice(&out_drain.stdout)?;
     assert_eq!(pins_json["group_id"], group_id);
-    // 1 replayed attempt + 8 successful sends = 9 POSTs total.
-    assert_eq!(mock.received_posts.len(), 9);
+    // 1 replayed attempt + 9 successful sends = 10 POSTs total.
+    assert_eq!(mock.received_posts.len(), 10);
     let first_attempt = &mock.received_posts[0].1;
     let second_attempt = &mock.received_posts[1].1;
     assert_eq!(
@@ -781,7 +802,7 @@ async fn transient_errors_keep_fifo_order_and_409_nonce_replayed_or_conflict_ret
     )
     .await?;
     assert!(out_conflict.status.success());
-    assert!(String::from_utf8_lossy(&out_conflict.stdout).contains("Saved."));
+    assert!(String::from_utf8_lossy(&out_conflict.stdout).contains(&expected_transient));
     assert_eq!(
         mock.received_posts.len(),
         3,
@@ -1206,7 +1227,7 @@ async fn bundle_device_pauses_on_epoch_conflict_and_drains_on_group_read()
     let stdout = String::from_utf8_lossy(&out_add.stdout);
     assert!(
         stdout.contains(&format!(
-            "Saved. Run {expected_prefix} group read {group_id} --unread to send it."
+            "Saved, not sent yet. Don't add it again. Run {expected_prefix} group read {group_id} --unread to send it."
         )),
         "missing bundle Saved read hint: {stdout}"
     );
@@ -1342,7 +1363,7 @@ async fn bundle_device_pauses_on_epoch_conflict_and_drains_on_group_read()
     assert_eq!(
         unconf_stdout.trim(),
         format!(
-            "Saved. This group's newest key isn't in a saved state bundle yet. Run {expected_prefix} bundle pack --out <path>, save the bundle, run {expected_prefix} bundle unpack --in <path>, and the entry goes with your next hgy command for this group."
+            "Saved, not sent yet. Don't add it again. This group's newest key isn't in a saved state bundle yet. Run {expected_prefix} bundle pack --out <path>, save the bundle, run {expected_prefix} bundle unpack --in <path>, and the entry goes with your next hgy command for this group."
         )
     );
     assert_eq!(
@@ -1756,10 +1777,11 @@ async fn keyless_group_log_add_refuses_not_found_preserving_earlier_waiting_entr
         "503 while keyless must exit 0 Saved: stderr={}",
         String::from_utf8_lossy(&out_503.stderr)
     );
-    assert!(
-        String::from_utf8_lossy(&out_503.stdout)
-            .contains("Saved. It will be added with your next hgy command.")
+    let expected_keyless_transient = format!(
+        "Saved locally. Delivery isn't confirmed. Don't add it again. Run hgy --server {server_url} --keystore {} group log {grp_keyless} to retry.",
+        fix.ks_path.display()
     );
+    assert!(String::from_utf8_lossy(&out_503.stdout).contains(&expected_keyless_transient));
     let after_503 = read_outbox_entries(&fix, &server_url, &grp_keyless)?;
     assert_eq!(after_503.len(), 2);
     assert_eq!(after_503[0].text, "EARLIER_CARRIED_WAITING_ENTRY");
@@ -1796,10 +1818,7 @@ async fn keyless_group_log_add_refuses_not_found_preserving_earlier_waiting_entr
         "unparsed proxy HTML 404 while keyless must exit 0 Saved: stderr={}",
         String::from_utf8_lossy(&out_proxy_404.stderr)
     );
-    assert!(
-        String::from_utf8_lossy(&out_proxy_404.stdout)
-            .contains("Saved. It will be added with your next hgy command.")
-    );
+    assert!(String::from_utf8_lossy(&out_proxy_404.stdout).contains(&expected_keyless_transient));
     let after_proxy_404 = read_outbox_entries(&fix, &server_url, &grp_keyless)?;
     assert_eq!(after_proxy_404.len(), 3);
     assert_eq!(after_proxy_404[0].text, "EARLIER_CARRIED_WAITING_ENTRY");

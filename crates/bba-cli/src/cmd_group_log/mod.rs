@@ -254,7 +254,7 @@ async fn cmd_group_log_read(
             .await?;
         grp
     };
-    outbox::best_effort_drain_group_before_log_read(
+    let waiting_outbox = outbox::best_effort_drain_group_before_log_read(
         &mut session,
         &mut ctx,
         &channel_id,
@@ -567,6 +567,15 @@ async fn cmd_group_log_read(
         .any(|entry| matches!(entry.kind, RenderedLogEntryKind::FutureEpoch(_)));
     let future_epoch_read_cmd = bundle_managed
         .then(|| cmd_globals.format_cmd(&format!("group read {channel_id} --unread")));
+    let waiting_to_send = waiting_outbox.as_ref().map_or(0, |w| w.count);
+    let waiting_note = (!json_output)
+        .then(|| {
+            waiting_outbox
+                .as_ref()
+                .map(|w| w.format_note(&channel_id, &cmd_globals))
+        })
+        .flatten();
+    let waiting_emitted_cmd = !json_output && waiting_outbox.is_some();
     let rendered = run_blocking("render group log output", move || {
         let channel_id = render_channel_id;
         if json_output {
@@ -644,12 +653,13 @@ async fn cmd_group_log_read(
                 "oldest_number": oldest_number,
                 "newest_number": newest_number,
                 "total_entries": total_entries,
+                "waiting_to_send": waiting_to_send,
                 "entries": entries_json,
             }))
             .internal_err()
         } else {
             let mut out = TextOutputBuilder::new(unsafe_raw);
-            let title_line = match (oldest_number, newest_number) {
+            let mut title_line = match (oldest_number, newest_number) {
                 (Some(oldest), Some(newest)) if oldest <= newest => {
                     let word = if total_entries == 1 {
                         "entry"
@@ -664,6 +674,10 @@ async fn cmd_group_log_read(
                     "# Group log of {channel_id} (empty; an entry is at most {max_entry_chars} characters)"
                 ),
             };
+            if let Some(ref note) = waiting_note {
+                title_line.push_str(" · ");
+                title_line.push_str(note);
+            }
             out.push_own_line(&title_line);
 
             for entry in &rendered_entries {
@@ -745,7 +759,7 @@ async fn cmd_group_log_read(
     .await?;
     println!("{rendered}");
     let _ = std::io::stdout().flush();
-    if bundle_managed && has_future_epoch {
+    if (bundle_managed && has_future_epoch) || waiting_emitted_cmd {
         cmd_globals.warn_if_omitted();
     }
 
