@@ -290,6 +290,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
                 initiator_verified_identity: None, sender_proof: None,
                 reply_answered_at_ms: None,
                 attached_payment: None,
+                ended_at_ms: None,
             }
         };
 

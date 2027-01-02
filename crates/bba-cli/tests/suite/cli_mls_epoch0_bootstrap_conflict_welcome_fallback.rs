@@ -417,6 +417,7 @@ async fn spawn_timing3_mock(
                         initiator_verified_identity: None, sender_proof: None,
                         reply_answered_at_ms: None,
                         attached_payment: None,
+                        ended_at_ms: None,
                     };
                     (
                         StatusCode::OK,

@@ -480,6 +480,7 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         sender_proof: None,
         reply_answered_at_ms: None,
         attached_payment: None,
+        ended_at_ms: None,
     };
 
     let alice_ks = sender_keystore(&alice_id);

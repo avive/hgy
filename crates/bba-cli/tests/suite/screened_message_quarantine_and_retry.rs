@@ -453,6 +453,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         sender_proof: None,
         reply_answered_at_ms: None,
         attached_payment: None,
+        ended_at_ms: None,
     };
 
     let (inbox_tx, mut inbox_rx) = mpsc::unbounded_channel::<Vec<SealedInboxItemDto>>();

@@ -1374,6 +1374,7 @@ async fn cli_dm_read_skewed_http_date_preserves_cached_and_recovered_mls_message
             sender_proof: None,
             reply_answered_at_ms: None,
             attached_payment: None,
+            ended_at_ms: None,
         }],
         next_cursor: None,
     })?;
@@ -1706,6 +1707,7 @@ async fn cli_corrected_fast_clock_prunes_and_unlinks_expired_recovery_on_empty_r
             sender_proof: None,
             reply_answered_at_ms: None,
             attached_payment: None,
+            ended_at_ms: None,
         }],
         next_cursor: None,
     })?;

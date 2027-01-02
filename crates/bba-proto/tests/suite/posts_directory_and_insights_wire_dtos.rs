@@ -643,6 +643,7 @@ fn verified_identity_slice2_fields_roundtrip_and_omit_when_none() {
         silent: false,
         sender_proof: None,
         attached_payment: None,
+        ended_at_ms: None,
     };
     assert!(
         serde_json::to_value(&dm)

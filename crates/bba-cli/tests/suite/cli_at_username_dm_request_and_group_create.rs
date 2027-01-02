@@ -227,6 +227,7 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
                         initiator_verified_identity: None, sender_proof: None,
                         reply_answered_at_ms: None,
                         attached_payment: None,
+                        ended_at_ms: None,
                     };
                     (200u16, serde_json::to_vec(&view).unwrap_or_default())
                 }

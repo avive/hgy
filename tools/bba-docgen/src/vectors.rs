@@ -4028,6 +4028,7 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                 "POST /v1/dms/{dm_id}/accept",
                 "POST /v1/dms/{dm_id}/decline",
                 "POST /v1/dms/{dm_id}/waive",
+                "POST /v1/dms/{dm_id}/end",
             ],
             cases: vec![
                 (
@@ -4044,6 +4045,15 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                     v2(json!({
                         "dm_id": tid(IdKind::Dm, 0x0193_a1b2_c3d4_0701),
                         "action": "waive",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "end_dm",
+                    v2(json!({
+                        "dm_id": tid(IdKind::Dm, 0x0193_a1b2_c3d4_0701),
+                        "action": "end",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),

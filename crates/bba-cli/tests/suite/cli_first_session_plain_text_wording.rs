@@ -787,6 +787,7 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
                                 initiator_verified_identity: None, sender_proof: None,
                                 reply_answered_at_ms: None,
                                 attached_payment: None,
+                                ended_at_ms: None,
                             }],
                             next_cursor: None,
                         };

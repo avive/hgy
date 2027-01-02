@@ -30,7 +30,7 @@ pub const PLANNED_ERRORS: &[(ErrorCode, &str)] = &[];
 pub const PLANNED_SCHEMAS: &[(&str, &str)] = &[];
 
 /// Additive fields on existing wire schemas that remain unset until their target server release.
-pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[];
+pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[("DmViewDto", "ended_at_ms", "0.1.35")];
 
 /// Additive parameters of query-string types, which OpenAPI lists on the route and not among the
 /// schemas, that the live server does not read yet.

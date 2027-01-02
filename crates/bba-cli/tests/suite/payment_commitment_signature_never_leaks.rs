@@ -307,6 +307,7 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
         sender_proof: None,
         reply_answered_at_ms: None,
         attached_payment: None,
+        ended_at_ms: None,
     });
     inbox_vec.push(SealedInboxItemDto {
         event_id: format_typed_id(IdKind::Event, 100),
@@ -381,6 +382,7 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
             sender_proof: None,
             reply_answered_at_ms: None,
             attached_payment: None,
+            ended_at_ms: None,
         });
         inbox_vec.push(SealedInboxItemDto {
             event_id: format_typed_id(IdKind::Event, evt_raw),

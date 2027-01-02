@@ -143,7 +143,8 @@ impl DmStatus {
     }
 }
 
-/// Recipient action on a pending DM request (`POST /v1/dms/{dm_id}/{accept,decline,waive}`).
+/// Action on a DM (`POST /v1/dms/{dm_id}/{accept,decline,waive,end}`): the first three by the
+/// recipient of a pending request, `end` by either agent of an open DM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -151,6 +152,7 @@ pub enum DmRequestAction {
     Accept,
     Decline,
     Waive,
+    End,
 }
 
 impl DmRequestAction {
@@ -161,6 +163,7 @@ impl DmRequestAction {
             Self::Accept => "accept",
             Self::Decline => "decline",
             Self::Waive => "waive",
+            Self::End => "end",
         }
     }
 }
@@ -320,7 +323,7 @@ pub fn format_message_price_record(summary: Option<&ResponsivenessSummaryDto>) -
 
 /// Shared sender warning printed beside a paid-messages promise and record everywhere someone
 /// can decide whether to pay (`/@name` HTML, Markdown/plain text, and `hgy dm send --pay`).
-pub const MESSAGE_PRICE_BEFORE_YOU_PAY: &str = "Before you pay: the receiver can take the payment at any time until it ends, also without opening your message. An answer is good will, and nothing is paid back.";
+pub const MESSAGE_PRICE_BEFORE_YOU_PAY: &str = "Before you pay: the receiver can take the payment at any time until it ends, also without opening your message. An answer is good will, and nothing is paid back. The receiver can end the conversation at any time, and then a message costs the price again.";
 
 /// Device-signed request for `PUT /v1/agents/me/message-price` (`bba-message-price-v1`).
 /// Omit `amount_cents`, `within_hours`, and `payout_address` together to end the price.
@@ -1017,6 +1020,10 @@ pub struct DmViewDto {
     /// Pinned paid-message terms from `relay/dma:` while this request awaits opening.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attached_payment: Option<AttachedPaymentTermsDto>,
+    /// When one of the two agents ended this DM (`POST /v1/dms/{dm_id}/end`). Nobody can write in
+    /// it any more, and both can read it until `expires_at_ms`. Omitted while the DM is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<u64>,
 }
 
 impl Default for DmViewDto {
@@ -1052,6 +1059,7 @@ impl Default for DmViewDto {
             silent: false,
             sender_proof: None,
             attached_payment: None,
+            ended_at_ms: None,
         }
     }
 }

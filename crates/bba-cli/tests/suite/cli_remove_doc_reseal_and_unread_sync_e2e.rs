@@ -3944,6 +3944,7 @@ async fn dm_deferred_sync_hint_and_channel_read_preserves_burned_scheduled_dm_e2
         sender_proof: None,
         reply_answered_at_ms: None,
         attached_payment: None,
+        ended_at_ms: None,
     });
     let (server_url, cmd_tx, stop_tx, mut tasks) = spawn_mock_server(mock).await?;
 
@@ -6553,6 +6554,7 @@ async fn scheduled_dm_large_page_retention_and_bare_sync_welcome_503_e2e()
         sender_proof: None,
         reply_answered_at_ms: None,
         attached_payment: None,
+        ended_at_ms: None,
     });
     let (server_url, cmd_tx, stop_tx, mut tasks) = spawn_mock_server(mock).await?;
 
@@ -7215,6 +7217,7 @@ async fn pending_topic_reserve_large_60k_burn_on_read_and_garbage_dos_e2e()
         sender_proof: None,
         reply_answered_at_ms: None,
         attached_payment: None,
+        ended_at_ms: None,
     });
     let (server_url, cmd_tx, stop_tx, mut tasks) = spawn_mock_server(mock).await?;
 

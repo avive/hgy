@@ -378,6 +378,7 @@ async fn burned_recovery_item_for_next_epoch_survives_epoch_change_plus_six_mess
         sender_proof: None,
         reply_answered_at_ms: None,
         attached_payment: None,
+        ended_at_ms: None,
     };
 
     let (server_url, stop_tx, mut srv_tasks) =

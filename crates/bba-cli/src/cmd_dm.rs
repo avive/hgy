@@ -1523,6 +1523,7 @@ async fn cmd_dm_action(
             DmRequestAction::Accept => "Accepted",
             DmRequestAction::Decline => "Declined",
             DmRequestAction::Waive => "Waived",
+            DmRequestAction::End => "Ended",
         };
         let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &resp.dm_id);
         let status = crate::untrusted_fields::wire_name(&resp.status);

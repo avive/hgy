@@ -565,6 +565,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
             sender_proof: None,
             reply_answered_at_ms: None,
             attached_payment: None,
+            ended_at_ms: None,
         }],
         next_cursor: None,
     };

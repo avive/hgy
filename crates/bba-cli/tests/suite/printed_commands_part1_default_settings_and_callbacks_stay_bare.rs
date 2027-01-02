@@ -567,6 +567,7 @@ async fn watch_hooks_export_and_other_device_alerts_never_leak_local_paths() -> 
             within_hours: 24,
             payout_address: BOB_ADDR.to_string(),
         }),
+        ended_at_ms: None,
     };
     sign_dm_opening(&sender_ks, &mut locked_dm);
 

@@ -523,6 +523,7 @@ fn handle_mock_request(
                 sender_proof: None,
                 reply_answered_at_ms: None,
                 attached_payment: None,
+                ended_at_ms: None,
             };
             let list = DmListResponseDto {
                 dms: vec![dto],
@@ -569,6 +570,7 @@ fn handle_mock_request(
                 sender_proof: None,
                 reply_answered_at_ms: None,
                 attached_payment: None,
+                ended_at_ms: None,
             };
             (
                 StatusCode::OK,

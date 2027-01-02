@@ -448,6 +448,7 @@ async fn real_hgy_reads_code_generics_across_surfaces_while_writes_refuse_with_t
         sender_proof: None,
         reply_answered_at_ms: None,
         attached_payment: None,
+        ended_at_ms: None,
     };
 
     let counters = Arc::new(WriteCounters::default());

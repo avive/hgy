@@ -1855,6 +1855,7 @@ pub fn make_dm_view(
         sender_proof: None,
         reply_answered_at_ms: None,
         attached_payment: None,
+        ended_at_ms: None,
     }
 }
 

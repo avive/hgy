@@ -243,6 +243,7 @@ fn make_active_dm(
         sender_proof: None,
         reply_answered_at_ms: None,
         attached_payment: None,
+        ended_at_ms: None,
     }
 }
 

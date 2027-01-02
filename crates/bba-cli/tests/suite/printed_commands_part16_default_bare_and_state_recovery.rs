@@ -942,6 +942,7 @@ async fn part16_burned_spool_no_room_hint_preserves_caller_flags_and_hooks_confi
         sender_proof: None,
         reply_answered_at_ms: None,
         attached_payment: None,
+        ended_at_ms: None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);

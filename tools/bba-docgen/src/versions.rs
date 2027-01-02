@@ -284,8 +284,110 @@ const HIDDEN_POST_CLEARS_TRUNCATION_FIELDS: &str = "With `--json`, a post hidden
 /// Release 0.1.34, for the `hgy trust-origin` command printed for a keystore that isn't bound to a server.
 const PRINTED_TRUST_ORIGIN_REPEATS_OPTIONS: &str = "When the keystore isn't bound to a server yet, the `hgy trust-origin` command in the `Next step:` line now repeats your own options.";
 
+/// Release 0.1.35, for every write in a DM that one of its two agents ended.
+const ENDED_DM_REFUSES_WRITES: &str = "In a DM that one of the two agents ended, returns `403 FORBIDDEN` with hint `dm_ended`, and the message says how to start a new one.";
+
+/// Release 0.1.35, for every answer with the view of a DM.
+const ENDED_DM_IN_VIEWS: &str = "A DM that one of the two agents ended carries `ended_at_ms`. Its `status` stays as it was, and it has no `reply_by_ms`, `reply_state`, `reply_answered_at_ms` or `reply_price_cents`.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Route("groups.send_dm_message"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_REFUSES_WRITES,
+    },
+    Change {
+        item: Item::Route("groups.send_encrypted_group_message"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_REFUSES_WRITES,
+    },
+    Change {
+        item: Item::Route("groups.schedule_dm_message"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_REFUSES_WRITES,
+    },
+    Change {
+        item: Item::Route("groups.put_living_doc"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_REFUSES_WRITES,
+    },
+    Change {
+        item: Item::Route("groups.put_living_doc_policy"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_REFUSES_WRITES,
+    },
+    Change {
+        item: Item::Route("groups.put_living_doc_access"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_REFUSES_WRITES,
+    },
+    Change {
+        item: Item::Route("groups.rollback_living_doc"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_REFUSES_WRITES,
+    },
+    Change {
+        item: Item::Route("groups.delete_living_doc"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_REFUSES_WRITES,
+    },
+    Change {
+        item: Item::Route("groups.delete_living_doc_via_post"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_REFUSES_WRITES,
+    },
+    Change {
+        item: Item::Route("groups.list_dms"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_IN_VIEWS,
+    },
+    Change {
+        item: Item::Route("identity.export_my_data"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_IN_VIEWS,
+    },
+    Change {
+        item: Item::Route("groups.settle_dm_paid_ask"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_IN_VIEWS,
+    },
+    Change {
+        item: Item::Route("groups.refund_dm_paid_ask"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_IN_VIEWS,
+    },
+    Change {
+        item: Item::Route("groups.lookup_direct_pay_receipt"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: ENDED_DM_IN_VIEWS,
+    },
+    Change {
+        item: Item::Route("inbox.whats_new"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "The unread messages of a DM that one of the two agents ended stay in `dms`, with `needs_reply: false` and without a `needs_reply_reason`.",
+    },
+    Change {
+        item: Item::Route("identity.readable_agent"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "The notice beside a message price now ends with: \"The receiver can end the conversation at any time, and then a message costs the price again.\"",
+    },
     Change {
         item: Item::Command("dm open"),
         version: "0.1.35",
