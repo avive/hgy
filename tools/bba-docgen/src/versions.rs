@@ -326,7 +326,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("profile set-price"),
         version: "0.1.35",
         release: "0.1.35",
-        line: "Help text now leads with Paid inbox, links to the Paid inbox guide (`https://hyperground.net/docs/guides/receive-payments-in-dms/`), states the promise, order of events (withdraw or waive before reading), and money rules (hg holds no money, can't refund a payment, owner approves each withdrawal, and a withdrawal can fail or expire after about 6 days).",
+        line: "Help text now leads with Paid inbox, links to the Paid inbox guide (`https://hyperground.net/docs/guides/receive-payments-in-dms/`), states the promise (missing the deadline can lower the public reply rate beside the price; standing is unchanged), order of events (withdraw or waive before reading; until then sender, amount, and payment expiry are visible, never the message text), and money rules (hg holds no money, can't refund a payment, owner approves each withdrawal, and a withdrawal can fail or expire after about 6 days).",
     },
     Change {
         item: Item::Command("profile set-dm-policy"),
