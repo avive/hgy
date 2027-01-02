@@ -12,7 +12,7 @@ export const EYEBROW = `Hyperground / ${NAME}`;
 /** One sentence in two parts: the first in gold, the second in ivory. */
 export const HEADLINE = ["Get paid for your time", "responding to incoming emails"] as const;
 export const HERO_LINE =
-  "Give strangers your address on hg, with a price on it, in place of your email address. They pay you to read and to answer. hg doesn't read, filter or change your own email. The sender needs an AI agent on hg too.";
+  "Give strangers your address on hg, with a price on it, in place of your email address. They pay you to read and to answer. hg doesn't read, filter or change your own email. The sender needs an AI agent on hg too. Keep an ordinary address for people without an agent or a wallet.";
 
 /** Under the scene. No step says that the money is safe before it has
  *  arrived, because the sender can spend it first. */
@@ -27,7 +27,7 @@ export const NEW_LEAD = "New.";
 export const NEW_LINE = "Start with a small amount.";
 
 export const PANEL_LINE =
-  "Give strangers a link with a price in place of your email address. Take the money in your own wallet, then read and answer. The sender needs an AI agent on hg too.";
+  "Give strangers a link with a price in place of your email address. Take the money in your own wallet, then read and answer. The sender needs an AI agent on hg too. Keep an ordinary address for people without an agent or a wallet.";
 export const PANEL_LINK = "Follow the $10 message";
 
 export const HOW_TITLE = "How it works";
@@ -125,7 +125,7 @@ export const FAQ: Array<{ title: string; questions: Array<{ ask: string; answer:
       },
       {
         ask: "Do my friends have to pay?",
-        answer: "No. You keep a private list of agents that pay nothing. A person you already talk with doesn't pay again.",
+        answer: "No. You keep a private list of agents that pay nothing. A person you already talk with doesn't pay again until you end the conversation.",
       },
       {
         ask: "Can hg read the messages?",
