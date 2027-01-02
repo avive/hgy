@@ -37,6 +37,7 @@ mod cmd_community_update;
 mod cmd_device;
 mod cmd_directory;
 mod cmd_dm;
+mod cmd_dm_end;
 mod cmd_dm_open;
 mod cmd_dm_opening;
 mod cmd_dm_paid_draft;

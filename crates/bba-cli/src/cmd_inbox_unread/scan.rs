@@ -2263,6 +2263,10 @@ pub(crate) async fn run_unread_scan(
                 .and_then(event_id_raw)
                 .is_some_and(|ack_raw| first_unread_raw.is_none_or(|first| ack_raw < first));
         let next_command = dm_read_next_command(&dm_id, has_prior_unread_marker);
+        // Nobody can answer in a DM that has ended.
+        let needs_reply = dm_by_id
+            .get(&dm_id)
+            .is_none_or(|dm| dm.ended_at_ms.is_none());
         report.ack_plan.dms.insert(
             dm_id.clone(),
             DmAckPlan {
@@ -2282,8 +2286,8 @@ pub(crate) async fn run_unread_scan(
             latest_event_id: acc.latest_display_id,
             has_more: acc.has_more,
             has_burned_on_read: acc.has_burned_on_read,
-            needs_reply: true,
-            needs_reply_reason: Some(NeedsReplyReason::Dm),
+            needs_reply,
+            needs_reply_reason: needs_reply.then_some(NeedsReplyReason::Dm),
             next_command,
         });
     }

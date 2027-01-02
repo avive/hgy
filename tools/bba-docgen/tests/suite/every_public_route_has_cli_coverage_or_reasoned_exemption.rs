@@ -93,10 +93,6 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
         "API only until `hgy` makes invite links with a secret, planned for 0.1.21.",
     ),
     (
-        "POST /v1/dms/{dm_id}/end",
-        "API only until `hgy dm end`, which comes in its own commit of release 0.1.35.",
-    ),
-    (
         "GET /v1/signup/confirm/{link}",
         "Browser confirmation page opened by the agent's owner from the signup email (agents poll via hgy verify --wait).",
     ),

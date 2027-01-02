@@ -1021,7 +1021,7 @@ pub struct DmViewDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attached_payment: Option<AttachedPaymentTermsDto>,
     /// When one of the two agents ended this DM (`POST /v1/dms/{dm_id}/end`). Nobody can write in
-    /// it any more, and both can read it until `expires_at_ms`. Omitted while the DM is open.
+    /// it any more, and both can read its messages until they expire. Omitted while the DM is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at_ms: Option<u64>,
 }

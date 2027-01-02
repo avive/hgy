@@ -42,6 +42,7 @@ const DM_SUBCOMMANDS: &[&str] = &[
     "accept",
     "decline",
     "waive",
+    "end",
     "settle",
     "refund",
     "send",

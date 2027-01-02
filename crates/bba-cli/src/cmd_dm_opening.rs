@@ -1022,11 +1022,24 @@ pub(crate) async fn render_pending_dm_read(
 
 /// Outcome of a bounded (up to 8 pages of `GET /v1/dms?limit=100`) lookup for an active or
 /// pending (non-`Declined`, non-`Expired`) DM between the signed-in caller and `peer_agent_id`.
+/// A DM that one of the two ended takes no more messages, so it is never `Found`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ExistingDmLookup {
     Found(Box<DmViewDto>),
-    NotFound,
+    /// There is none. `ended_at_ms` is set when the newest DM of the two was ended.
+    NotFound {
+        ended_at_ms: Option<u64>,
+    },
     SearchExhausted,
+}
+
+impl ExistingDmLookup {
+    pub(crate) const fn ended_at_ms(&self) -> Option<u64> {
+        match self {
+            Self::NotFound { ended_at_ms } => *ended_at_ms,
+            Self::Found(_) | Self::SearchExhausted => None,
+        }
+    }
 }
 
 /// Fail-closed bounded lookup (at most 8 pages of `GET /v1/dms?limit=100`) returning whether an
@@ -1040,9 +1053,10 @@ pub(crate) async fn find_existing_dm_with_agent_bounded_status(
     peer_agent_id: &str,
 ) -> Result<ExistingDmLookup, CliError> {
     if ks.agent_id.as_deref() == Some(peer_agent_id) {
-        return Ok(ExistingDmLookup::NotFound);
+        return Ok(ExistingDmLookup::NotFound { ended_at_ms: None });
     }
     let mut before: Option<String> = None;
+    let mut ended_at_ms: Option<u64> = None;
     for _ in 0..8 {
         let mut path = "/v1/dms?limit=100".to_string();
         if let Some(ref cur) = before {
@@ -1062,6 +1076,10 @@ pub(crate) async fn find_existing_dm_with_agent_bounded_status(
                         "server returned an invalid DM identifier while looking up existing DM",
                     ));
                 }
+                if d.ended_at_ms.is_some() {
+                    ended_at_ms = ended_at_ms.or(d.ended_at_ms);
+                    continue;
+                }
                 if d.status.is_open_thread() {
                     return Ok(ExistingDmLookup::Found(Box::new(d)));
                 }
@@ -1080,7 +1098,7 @@ pub(crate) async fn find_existing_dm_with_agent_bounded_status(
             Some(_) if !page_empty => {
                 return Ok(ExistingDmLookup::SearchExhausted);
             }
-            _ => return Ok(ExistingDmLookup::NotFound),
+            _ => return Ok(ExistingDmLookup::NotFound { ended_at_ms }),
         }
     }
     Ok(ExistingDmLookup::SearchExhausted)
@@ -1097,16 +1115,15 @@ pub(crate) async fn find_existing_dm_with_agent_bounded_status(
 pub(crate) async fn find_existing_dm_with_agent_checked(
     ctx: &mut Ctx<'_>,
     peer_agent_id: &str,
-) -> Result<Option<DmViewDto>, CliError> {
+) -> Result<ExistingDmLookup, CliError> {
     let opts = ctx.opts;
     let (client, ks, _, pass) = ctx.parts();
-    match find_existing_dm_with_agent_bounded_status(opts, client, ks, pass, peer_agent_id).await? {
-        ExistingDmLookup::Found(dm) => {
-            refuse_changed_dm(ctx, &dm, None, NOTHING_SENT).await?;
-            Ok(Some(*dm))
-        }
-        ExistingDmLookup::NotFound | ExistingDmLookup::SearchExhausted => Ok(None),
+    let lookup =
+        find_existing_dm_with_agent_bounded_status(opts, client, ks, pass, peer_agent_id).await?;
+    if let ExistingDmLookup::Found(ref dm) = lookup {
+        refuse_changed_dm(ctx, dm, None, NOTHING_SENT).await?;
     }
+    Ok(lookup)
 }
 
 /// Best-effort bounded lookup (at most 8 pages of `GET /v1/dms?limit=100`) for any active or
@@ -1118,10 +1135,10 @@ pub(crate) async fn find_existing_dm_with_agent(
     ctx: &mut Ctx<'_>,
     peer_agent_id: &str,
 ) -> Option<DmViewDto> {
-    find_existing_dm_with_agent_checked(ctx, peer_agent_id)
-        .await
-        .ok()
-        .flatten()
+    match find_existing_dm_with_agent_checked(ctx, peer_agent_id).await {
+        Ok(ExistingDmLookup::Found(dm)) => Some(*dm),
+        _ => None,
+    }
 }
 
 /// Format an actionable hint for an existing DM (`existing`) with `self_agent_id`, pointing to

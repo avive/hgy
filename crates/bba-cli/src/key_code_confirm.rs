@@ -630,6 +630,17 @@ pub fn build_confirm_name_moved_server_error(
 /// Format a UTC millisecond timestamp as `12 January 2027`.
 #[must_use]
 pub fn format_human_utc_date_ms(unix_ms: u64) -> String {
+    let (day, month_name, year) = utc_date_parts(unix_ms);
+    format!("{day} {month_name} {year:04}")
+}
+
+/// The day and the month of a UTC millisecond timestamp, for a date within a few months.
+pub(crate) fn utc_day_and_month(unix_ms: u64) -> (u64, &'static str) {
+    let (day, month_name, _) = utc_date_parts(unix_ms);
+    (day, month_name)
+}
+
+fn utc_date_parts(unix_ms: u64) -> (u64, &'static str, i64) {
     const MONTHS: [&str; 12] = [
         "January",
         "February",
@@ -659,7 +670,7 @@ pub fn format_human_utc_date_ms(unix_ms: u64) -> String {
         .get((month.saturating_sub(1)) as usize)
         .copied()
         .unwrap_or("January");
-    format!("{day} {month_name} {year:04}")
+    (day, month_name, year)
 }
 
 fn is_invisible_paste_char(ch: char) -> bool {

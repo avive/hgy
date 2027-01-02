@@ -177,9 +177,9 @@ fn decode_commitment_for_open(plain: &[u8]) -> Result<PaymentCommitment, LockedP
 }
 
 /// Consequence of opening a locked paid message for free with `hgy dm waive`: the open DM stays
-/// free for that sender until 90 days pass without a message (`DEFAULT_RELAY_RETENTION_MS`), and
-/// local muting (`dm_prefs`) hides messages without stopping delivery.
-pub(crate) const DM_WAIVE_FREE_CONSEQUENCE: &str = "Future messages are free until the conversation has been quiet for 90 days. Muting hides messages but doesn't stop them.";
+/// free for that sender until one of the two ends it, or until 90 days pass without a message
+/// (`DEFAULT_RELAY_RETENTION_MS`), and local muting (`dm_prefs`) hides messages without stopping delivery.
+pub(crate) const DM_WAIVE_FREE_CONSEQUENCE: &str = "Future messages are free until you end the conversation, or until it has been quiet for 90 days. Muting hides messages but doesn't stop them.";
 
 fn decline_or_waive_free_hint(dm_id: &str, globals_prefix: &str) -> String {
     format!(

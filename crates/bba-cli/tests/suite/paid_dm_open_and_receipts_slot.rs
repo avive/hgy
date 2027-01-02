@@ -207,7 +207,7 @@ fn paid_messages_slot_enforces_closed_set_uniqueness_and_whole_receipt_eviction(
     let dup_hint = err.body.hint.as_deref().unwrap_or_default();
     assert!(
         dup_hint.contains(&format!("hgy dm waive {dm3}"))
-            && dup_hint.contains("Future messages are free until the conversation has been quiet for 90 days. Muting hides messages but doesn't stop them."),
+            && dup_hint.contains("Future messages are free until you end the conversation, or until it has been quiet for 90 days. Muting hides messages but doesn't stop them."),
         "duplicate payment hint must state free-waive consequence: {dup_hint}"
     );
 
@@ -1239,7 +1239,7 @@ async fn dm_open_single_batch_paid_receipt_reuse_partial_waive_and_fail_closed_s
     );
 
     // 7b. Opening the expired DM (`800_099`) refuses without leaking text and warns that opening
-    //     for free with `dm waive` lets the sender write for free until 90 quiet days (and that
+    //     for free with `dm waive` lets the sender write for free until the end or 90 quiet days (and that
     //     muting hides messages without stopping them); `hgy dm waive --help` states the same.
     let _ = ctrl_tx.send(ServerCtrl::SetFailSenderKeys(false));
     let dm_expired = format_typed_id(IdKind::Dm, 800_099);
@@ -1270,7 +1270,7 @@ async fn dm_open_single_batch_paid_receipt_reuse_partial_waive_and_fail_closed_s
         exp_err.contains(&expected_exp_decline)
             && exp_err.contains(&expected_exp_waive)
             && exp_err.contains(
-                "Future messages are free until the conversation has been quiet for 90 days. Muting hides messages but doesn't stop them."
+                "Future messages are free until you end the conversation, or until it has been quiet for 90 days. Muting hides messages but doesn't stop them."
             ),
         "expired dm open hint must state free-waive consequence: {exp_err}"
     );
@@ -1284,7 +1284,7 @@ async fn dm_open_single_batch_paid_receipt_reuse_partial_waive_and_fail_closed_s
     let waive_help = String::from_utf8_lossy(&help_out.stdout);
     assert!(
         waive_help.contains(
-            "Open a locked paid message for free. Future messages are free until the conversation has been quiet for 90 days. Muting hides messages but doesn't stop them."
+            "Open a locked paid message or a paid ask for free. Later messages are free until you end the DM, or until it has been quiet for 90 days."
         ),
         "dm waive --help must explain locked paid message and free-waive consequence:\n{waive_help}"
     );

@@ -8,7 +8,7 @@ use crate::client::{
     percent_encode,
 };
 use crate::cmd_dm_opening::{
-    DmLookupId, DmOpening, DmOpeningBatchItem, ResolvedDmForRead,
+    DmLookupId, DmOpening, DmOpeningBatchItem, ExistingDmLookup, ResolvedDmForRead,
     enrich_dm_already_exists_error_with_commitment, existing_dm_next_step_hint_for_commitment,
     find_existing_dm_with_agent_checked, finish_opened_dm_opening_with_wallet,
     open_dm_openings_batch_in_worker, parse_dm_or_channel_lookup, parse_dm_or_channel_lookup_raw,
@@ -25,6 +25,7 @@ use crate::key_check::places::PlaceConflict;
 use crate::key_check::recipients::{CheckedAgent, check_agent, check_own_devices};
 use crate::key_check::refusal;
 use crate::key_check::signers::Signers;
+use crate::key_code_confirm::utc_day_and_month;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::message_sender::MessageSender;
 use crate::mls_cache_render::{DmLatestPreviewInput, render_dm_latest_previews_async};
@@ -72,7 +73,7 @@ pub(crate) async fn cmd_dm(
         opts,
         parser,
         "dm",
-        "usage: hgy dm <request|list|open|accept|decline|waive|settle|refund|send|read|react|archive|unarchive|mute|unmute|schedule|scheduled|cancel-scheduled> ...",
+        "usage: hgy dm <request|list|open|accept|decline|waive|end|settle|refund|send|read|react|archive|unarchive|mute|unmute|schedule|scheduled|cancel-scheduled> ...",
     )?;
     match action.as_str() {
         "request" => cmd_dm_request(opts, parser).await,
@@ -81,6 +82,7 @@ pub(crate) async fn cmd_dm(
         "accept" => cmd_dm_action(opts, parser, DmRequestAction::Accept).await,
         "decline" => cmd_dm_action(opts, parser, DmRequestAction::Decline).await,
         "waive" => cmd_dm_action(opts, parser, DmRequestAction::Waive).await,
+        "end" => cmd_dm_action(opts, parser, DmRequestAction::End).await,
         "settle" => cmd_dm_payment(opts, parser, false).await,
         "refund" => cmd_dm_payment(opts, parser, true).await,
         "send" => cmd_dm_send(opts, parser).await,
@@ -98,7 +100,7 @@ pub(crate) async fn cmd_dm(
         other => Err(crate::help::unknown_command_error(
             &["dm", other],
             format!(
-                "unknown dm action `{other}` (use request|list|open|accept|decline|waive|settle|refund|send|read|react|archive|unarchive|mute|unmute|schedule|scheduled|cancel-scheduled)"
+                "unknown dm action `{other}` (use request|list|open|accept|decline|waive|end|settle|refund|send|read|react|archive|unarchive|mute|unmute|schedule|scheduled|cancel-scheduled)"
             ),
             "run `hgy dm --help` to list dm subcommands",
         )),
@@ -115,6 +117,8 @@ struct OpeningTerms {
     extra_fields: Option<OutboundMetadataFields>,
     payment_commitment: Option<PaymentCommitment>,
     idempotency_key: Option<String>,
+    /// When the last DM between the two was ended, so this message starts a new one.
+    earlier_dm_ended_at_ms: Option<u64>,
 }
 
 struct PreResolvedDmRecipient<'a> {
@@ -261,6 +265,7 @@ async fn cmd_dm_request(
             extra_fields,
             payment_commitment,
             idempotency_key: None,
+            earlier_dm_ended_at_ms: None,
         },
         None,
         false,
@@ -570,6 +575,12 @@ async fn open_dm_with_opening_message(
             }
             if err.body.code == ErrorCode::PaymentRequired {
                 let mut err = err;
+                if let Some(ended_at_ms) = terms.earlier_dm_ended_at_ms {
+                    let (day, month) = utc_day_and_month(ended_at_ms);
+                    err.body.message = format!(
+                        "Nothing was sent. Your conversation with {hint_display} ended on {day} {month}, so this is a first message again."
+                    );
+                }
                 let new_hint = if let Some(mp) = err
                     .body
                     .details
@@ -647,6 +658,9 @@ async fn open_dm_with_opening_message(
         strip_untrusted_dm_wire_fields(&mut out, opts.unsafe_raw);
         if from_dm_send && let Some(obj) = out.as_object_mut() {
             obj.insert("sent_as".into(), json!("opening_message"));
+            if let Some(ended_at_ms) = terms.earlier_dm_ended_at_ms {
+                obj.insert("earlier_dm_ended_at_ms".into(), json!(ended_at_ms));
+            }
         }
         out["key_check"] = recipient.json(&own_devices);
         crate::sent_text::insert_text_preview(&mut out, &clean_body);
@@ -687,6 +701,12 @@ async fn open_dm_with_opening_message(
                     let status = crate::untrusted_fields::wire_name(&other);
                     println!("Sent a DM request to {recipient} ({dm_id}, status={status}).");
                 }
+            }
+            if let Some(ended_at_ms) = terms.earlier_dm_ended_at_ms {
+                let (day, month) = utc_day_and_month(ended_at_ms);
+                println!(
+                    "Your earlier conversation with {recipient} ended on {day} {month}. This starts a new one."
+                );
             }
         } else {
             let status = crate::untrusted_fields::wire_name(&resp.status);
@@ -1265,8 +1285,12 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                         .ident(
                             PeerFieldLabel::Kind,
                             &crate::untrusted_fields::wire_name(&dm.status),
-                        )
-                        .lit(" | initiator=");
+                        );
+                    if let Some(ended_at_ms) = dm.ended_at_ms {
+                        let (day, month) = utc_day_and_month(ended_at_ms);
+                        h.lit(" | ended ").u64(day).lit(" ").lit(month);
+                    }
+                    h.lit(" | initiator=");
                     if crate::text_fence::is_safe_typed_id(IdKind::Agent, &dm.initiator_agent_id)
                         && let Some(u) = usernames.get(&dm.initiator_agent_id)
                     {
@@ -1518,6 +1542,8 @@ async fn cmd_dm_action(
         let mut out = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
         strip_untrusted_dm_wire_fields(&mut out, opts.unsafe_raw);
         print_json(&out)?;
+    } else if action == DmRequestAction::End {
+        crate::cmd_dm_end::print_dm_end(&mut ctx, &resp).await;
     } else {
         let verb = match action {
             DmRequestAction::Accept => "Accepted",
@@ -2318,7 +2344,9 @@ async fn cmd_dm_send_to_agent_target(
     };
 
     // 4. Find existing active or pending DM (fail closed on `/v1/dms` network or 5xx errors).
-    if let Some(existing) = find_existing_dm_with_agent_checked(&mut ctx, &peer.agent_id).await? {
+    let lookup = find_existing_dm_with_agent_checked(&mut ctx, &peer.agent_id).await?;
+    let earlier_dm_ended_at_ms = lookup.ended_at_ms();
+    if let ExistingDmLookup::Found(existing) = lookup {
         if let Some(channel_id) = existing.group_id {
             let target = MlsChatTarget::Dm {
                 dm_id: existing.dm_id,
@@ -2412,6 +2440,7 @@ async fn cmd_dm_send_to_agent_target(
             extra_fields,
             payment_commitment,
             idempotency_key: send_args.idempotency_key,
+            earlier_dm_ended_at_ms,
             ..OpeningTerms::default()
         },
         Some(PreResolvedDmRecipient { agent: peer, ctx }),

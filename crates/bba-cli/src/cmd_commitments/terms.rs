@@ -136,7 +136,7 @@ async fn resolve_dm_carrier_bounds_for_terms_with(
                 Ok((MAX_DM_REQUEST_COMMITMENT_SECS, "DM request".to_string()))
             }
         }
-        Ok(ExistingDmLookup::NotFound) => {
+        Ok(ExistingDmLookup::NotFound { .. }) => {
             Ok((MAX_DM_REQUEST_COMMITMENT_SECS, "DM request".to_string()))
         }
         Ok(ExistingDmLookup::SearchExhausted) => Err(dm_bounds_unknown_err(format!(

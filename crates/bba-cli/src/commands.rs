@@ -7227,7 +7227,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["dm", "waive"],
-        "Open a locked paid message for free. Future messages are free until the conversation has been quiet for 90 days. Muting hides messages but doesn't stop them.",
+        "Open a locked paid message or a paid ask for free. Later messages are free until you end the DM, or until it has been quiet for 90 days.",
         AccountNeed::Session,
         &[ArgSpec {
             name: "<dm_id>",
@@ -7243,6 +7243,28 @@ pub const COMMANDS: &[CommandSpec] = &[
             "DM request ID.",
         )],
         &["POST /v1/dms/{dm_id}/waive"],
+    ),
+    with_since(
+        cmd(
+            &["dm", "end"],
+            "End an open DM for both agents. Both can still read it, and the next message is a first message again, under the receiver's price and DM policy.",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<dm_id>",
+                required: false,
+                example: "dm_01hq3k5m7n9p5",
+                description: "ID of an open DM (or pass --dm). A request that still waits is declined, not ended.",
+            }],
+            &[flag(
+                "--dm",
+                Some("<dm_id>"),
+                false,
+                Some("dm_01hq3k5m7n9p5"),
+                "ID of the open DM.",
+            )],
+            &["POST /v1/dms/{dm_id}/end"],
+        ),
+        "0.1.35",
     ),
     cmd(
         &["dm", "settle"],

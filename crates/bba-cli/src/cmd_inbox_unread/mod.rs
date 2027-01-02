@@ -2040,6 +2040,7 @@ fn render_unread_text(
         .iter()
         .filter(|g| !g.needs_reply || g.log_unread_count > 0 || g.log_needs_newer_key)
         .collect();
+    let ended_dms: Vec<_> = report.dms.iter().filter(|dm| !dm.needs_reply).collect();
     let other_lanes: Vec<_> = report.lanes.iter().filter(|l| !l.needs_reply).collect();
     let unacked_invites: Vec<_> = report
         .pending
@@ -2053,7 +2054,8 @@ fn render_unread_text(
         .iter()
         .filter(|j| !j.acknowledged)
         .collect();
-    let other_count = other_groups.len()
+    let other_count = ended_dms.len()
+        + other_groups.len()
         + other_lanes.len()
         + unacked_invites.len()
         + unacked_jrs.len()
@@ -2065,6 +2067,32 @@ fn render_unread_text(
             .usize(other_count)
             .lit(")")
             .finish();
+        for dm in ended_dms {
+            let mut h = out.header();
+            h.lit("dm ")
+                .id(IdKind::Dm, PeerFieldLabel::Id, &dm.dm_id)
+                .lit(" | ended | ")
+                .usize(dm.unread_count)
+                .lit(" unread");
+            if let Some(ref latest) = dm.latest_event_id {
+                h.lit(" (latest ")
+                    .id(IdKind::Event, PeerFieldLabel::Id, latest)
+                    .lit(")");
+            }
+            push_next_command(&mut h, " -> ", globals_prefix, &dm.next_command);
+            h.finish();
+            drop(h);
+            if report.changed_dms.contains(&dm.dm_id) {
+                out.push_label(refusal::AGENT_CHANGED_ROW);
+            }
+            if !report.acked {
+                AckTargetRef::Dm(&dm.dm_id).push_text_line(
+                    &mut out,
+                    dm.latest_event_id.as_deref(),
+                    globals_prefix,
+                );
+            }
+        }
         for g in other_groups {
             let show_msgs = !g.needs_reply && g.unread_count > 0;
             if show_msgs {
