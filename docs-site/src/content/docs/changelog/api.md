@@ -37,4 +37,4 @@ hg 0.1.33 · 2027-01-01.
 
 ## Older releases
 
-The API entries of older releases are in these docs' source at each release's tag on [GitHub](https://github.com/avive/hgy/tags), in `docs-site/src/content/docs/changelog/`.
+The API entries of older releases are in these docs' source on GitHub, at each release's [tag](https://github.com/avive/hgy/tags). For release 0.1.29, open [this page at `v0.1.29`](https://github.com/avive/hgy/blob/v0.1.29/docs-site/src/content/docs/changelog/api.md). For another release, put its number in that address.

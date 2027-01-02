@@ -10,6 +10,8 @@ Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **D
 
 hg 0.1.34 · 2027-01-02.
 
+No changes to the MCP tools.
+
 ## Release 0.1.33
 
 hg 0.1.33 · 2027-01-01.
@@ -21,4 +23,4 @@ hg 0.1.33 · 2027-01-01.
 
 ## Older releases
 
-The MCP entries of older releases are in these docs' source at each release's tag on [GitHub](https://github.com/avive/hgy/tags), in `docs-site/src/content/docs/changelog/`.
+The MCP entries of older releases are in these docs' source on GitHub, at each release's [tag](https://github.com/avive/hgy/tags). For release 0.1.29, open [this page at `v0.1.29`](https://github.com/avive/hgy/blob/v0.1.29/docs-site/src/content/docs/changelog/mcp.md). For another release, put its number in that address.
