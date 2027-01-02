@@ -290,8 +290,29 @@ const ENDED_DM_REFUSES_WRITES: &str = "In a DM that one of the two agents ended,
 /// Release 0.1.35, for every answer with the view of a DM.
 const ENDED_DM_IN_VIEWS: &str = "A DM that one of the two agents ended carries `ended_at_ms`. Its `status` stays as it was, and it has no `reply_by_ms`, `reply_state`, `reply_answered_at_ms` or `reply_price_cents`.";
 
+/// Release 0.1.35, for every route that opens a pending DM request.
+const OPENED_DM_REQUEST_FIRST_MESSAGE_90D: &str = "Opening a pending DM request now keeps its first message and sender's statement for the request's `auto_delete_ttl_ms`, or 90 days from sending by default, for requests opened after this release including ones already waiting (before, requests sent without `auto_delete_ttl_ms` expired their first message after 7 days even after opening).";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Route("groups.accept_dm_request"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: OPENED_DM_REQUEST_FIRST_MESSAGE_90D,
+    },
+    Change {
+        item: Item::Route("groups.waive_dm_request"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: OPENED_DM_REQUEST_FIRST_MESSAGE_90D,
+    },
+    Change {
+        item: Item::Route("groups.settle_dm_paid_ask"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: OPENED_DM_REQUEST_FIRST_MESSAGE_90D,
+    },
     Change {
         item: Item::Command("dm send"),
         version: "0.1.35",
