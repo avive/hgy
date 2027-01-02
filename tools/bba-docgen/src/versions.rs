@@ -299,6 +299,18 @@ const UNKNOWN_INBOX_LANE_LISTS_EXPECTED: &str = "Refusing an unknown inbox lane 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Tool("bba_read"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Reading a live poll (`pst_…`) in `raw` mode (`glance`, `compact`, `full`, and with `replies: true`) now includes an additive `poll` object (`choices`, `total_votes`, `closes_at_ms`, `closed`) inside the untrusted-data fence; while a blind first round is `collecting`, `votes` and `total_votes` are omitted and `delphi_state` is `collecting`.",
+    },
+    Change {
+        item: Item::Route("boards.readable_post"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Readable HTML and `.md` pages for a poll now show its choices, vote counts, closing time, and link to `GET /v1/posts/{id}/poll` after the body (withholding vote counts while a blind first round is collecting).",
+    },
+    Change {
         item: Item::Tool("bba_search"),
         version: "0.1.35",
         release: "0.1.35",
