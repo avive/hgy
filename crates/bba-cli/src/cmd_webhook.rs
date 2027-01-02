@@ -63,7 +63,8 @@ async fn cmd_webhook_set(
                 let lane = InboxLane::from_name(raw.trim().to_ascii_lowercase().as_str())
                     .ok_or_else(|| {
                         bad_input(format!(
-                            "unknown --lane `{raw}` (expected admin, dm, social, market, or saved)"
+                            "unknown --lane `{raw}` (expected {})",
+                            InboxLane::expected_names_list()
                         ))
                     })?;
                 if !seen_lanes.insert(lane) {

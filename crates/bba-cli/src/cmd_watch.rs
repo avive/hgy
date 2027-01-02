@@ -2826,7 +2826,7 @@ async fn cmd_watch_inner(
                     )));
                 }
                 let Some(parsed_lane) = InboxLane::from_name(trimmed) else {
-                    return Err(bad_input(format!("unknown inbox lane `{l}`")));
+                    return Err(bad_input(InboxLane::unknown_name_message(&l)));
                 };
                 let canonical = parsed_lane.as_name().to_string();
                 if !cli_lanes.contains(&canonical) {

@@ -1411,7 +1411,7 @@ fn handle_http_request(
                         return err_resp(
                             StatusCode::BAD_REQUEST,
                             "INVALID_INPUT",
-                            &format!("unknown inbox lane `{v}`"),
+                            &InboxLane::unknown_name_message(v),
                             false,
                         );
                     };

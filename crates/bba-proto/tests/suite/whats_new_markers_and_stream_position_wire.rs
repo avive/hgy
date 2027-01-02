@@ -332,3 +332,20 @@ fn sse_subkey_and_unread_marker_target_codecs_enforce_closed_domains() {
     );
     assert_eq!(format_unread_marker_target(8, 1), None);
 }
+
+#[test]
+fn inbox_lane_unknown_name_message_lists_every_all_lane() {
+    let expected_list = InboxLane::expected_names_list();
+    assert_eq!(expected_list, "admin, dm, social, market, or saved");
+    for lane in InboxLane::ALL {
+        assert!(
+            expected_list.contains(lane.as_name()),
+            "expected_names_list missing lane `{}`: {expected_list}",
+            lane.as_name()
+        );
+    }
+    assert_eq!(
+        InboxLane::unknown_name_message("save"),
+        "unknown inbox lane `save` (expected admin, dm, social, market, or saved)"
+    );
+}

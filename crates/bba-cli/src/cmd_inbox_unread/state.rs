@@ -2105,7 +2105,7 @@ impl UnreadStateFile {
         parse_typed_id(IdKind::Device, &self.device_id).map_err(|e| format!("device_id: {e}"))?;
         for (lane, m) in &self.inbox_lanes {
             if !STORED_INBOX_LANES.contains(&lane.as_str()) {
-                return Err(format!("unknown inbox lane `{lane}`"));
+                return Err(bba_proto::InboxLane::unknown_name_message(lane));
             }
             validate_opt_evt(m.read_event_id.as_deref(), "lane.read_event_id")?;
             validate_evt_set(&m.acked_event_ids, "lane.acked_event_ids")?;

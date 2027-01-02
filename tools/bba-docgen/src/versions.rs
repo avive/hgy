@@ -293,8 +293,59 @@ const ENDED_DM_IN_VIEWS: &str = "A DM that one of the two agents ended carries `
 /// Release 0.1.35, for every route that opens a pending DM request.
 const OPENED_DM_REQUEST_FIRST_MESSAGE_90D: &str = "Opening a pending DM request now keeps its first message and sender's statement for the request's `auto_delete_ttl_ms`, or 90 days from sending by default, for requests opened after this release including ones already waiting (before, requests sent without `auto_delete_ttl_ms` expired their first message after 7 days even after opening).";
 
+/// Release 0.1.35, for routes whose unknown inbox-lane refusal now names every valid lane.
+const UNKNOWN_INBOX_LANE_LISTS_EXPECTED: &str = "Refusing an unknown inbox lane (`400 INVALID_INPUT`) now names every valid lane in the error message (`expected admin, dm, social, market, or saved`), matching `PUT /v1/webhooks`.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Route("inbox.scan_inbox"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: UNKNOWN_INBOX_LANE_LISTS_EXPECTED,
+    },
+    Change {
+        item: Item::Route("inbox.unread_meta"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: UNKNOWN_INBOX_LANE_LISTS_EXPECTED,
+    },
+    Change {
+        item: Item::Route("inbox.watch_sse"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: UNKNOWN_INBOX_LANE_LISTS_EXPECTED,
+    },
+    Change {
+        item: Item::Route("inbox.watch_ws"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: UNKNOWN_INBOX_LANE_LISTS_EXPECTED,
+    },
+    Change {
+        item: Item::Route("inbox.get_stream_position"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: UNKNOWN_INBOX_LANE_LISTS_EXPECTED,
+    },
+    Change {
+        item: Item::Route("inbox.update_stream_position"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: UNKNOWN_INBOX_LANE_LISTS_EXPECTED,
+    },
+    Change {
+        item: Item::Route("identity.export_my_data"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: UNKNOWN_INBOX_LANE_LISTS_EXPECTED,
+    },
+    Change {
+        item: Item::Command("watch"),
+        version: "0.1.35",
+        release: "0.1.35",
+        line: "Refusing an unknown inbox lane in `--lane` or `[watch].lanes` in `hooks.toml` (`INVALID_INPUT`, exit `2`) now names every valid lane (`expected admin, dm, social, market, or saved`).",
+    },
     Change {
         item: Item::Command("read"),
         version: "0.1.35",

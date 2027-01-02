@@ -242,6 +242,29 @@ impl InboxLane {
         }
     }
 
+    /// Human-readable list of every canonical lane name derived from [`Self::ALL`]
+    /// (for example `"admin, dm, social, market, or saved"`).
+    #[must_use]
+    pub fn expected_names_list() -> String {
+        let names: Vec<&'static str> = Self::ALL.iter().map(|l| l.as_name()).collect();
+        match names.as_slice() {
+            [] => String::new(),
+            [only] => (*only).to_string(),
+            [first, second] => format!("{first} or {second}"),
+            [head @ .., last] => format!("{}, or {last}", head.join(", ")),
+        }
+    }
+
+    /// Standard error message for an unknown inbox lane name, listing every valid lane from
+    /// [`Self::ALL`].
+    #[must_use]
+    pub fn unknown_name_message(raw: &str) -> String {
+        format!(
+            "unknown inbox lane `{raw}` (expected {})",
+            Self::expected_names_list()
+        )
+    }
+
     /// Canonical numeric lane tag used in `bba-webhook-put-v3` signing layouts
     /// (`1=admin, 2=dm, 3=social, 4=market, 5=saved`).
     #[must_use]

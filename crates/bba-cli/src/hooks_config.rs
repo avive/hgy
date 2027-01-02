@@ -4034,7 +4034,8 @@ fn build_watch(
         }
         let Some(parsed_lane) = InboxLane::from_name(trimmed) else {
             return Err(format!(
-                "`[watch].lanes` contains unknown inbox lane `{lane}`"
+                "`[watch].lanes` contains {}",
+                InboxLane::unknown_name_message(&lane)
             ));
         };
         let canonical = parsed_lane.as_name().to_string();
